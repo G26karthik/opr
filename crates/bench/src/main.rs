@@ -1,4 +1,6 @@
 mod h264;
+#[cfg(windows)]
+mod live;
 
 use opr_bench::convert::{bgra_to_yuv, bgra_to_yuv_mt, frame_size, Pix, Range};
 use opr_bench::scenes::{Kind, Scene};
@@ -22,6 +24,10 @@ fn usage() -> ! {
         per-second fraction of frames with changes and dirty area (dirty-rect statistics)
   opr-bench chroma <scene> <w> <h> [--frames 0,100,200]
         RGB error of limited/full range and 4:2:0 chroma subsampling (no codec)
+  opr-bench play <scene> --seconds N --fps 30|60 [--display \\\\.\\DISPLAYn] [--log file.csv]
+        shows the scene in real time in a borderless topmost window over a whole display, with a frame marker (Windows)
+  opr-bench analyze <scene> <w> <h> <fps> [--threads N]
+        reads decoded NV12 frames on stdin; per frame: marker found, quality against the reference picture (CSV on stdout)
   opr-bench oh264 <scene> <w> <h> <fps> <seconds> [options]
         encode with the openh264 crate (see src/h264.rs)
 scenes: {}",
@@ -86,6 +92,8 @@ fn main() {
         "plan" => cmd_plan(&a),
         "dirty" => cmd_dirty(&a),
         "chroma" => cmd_chroma(&a),
+        "play" => cmd_play(&a),
+        "analyze" => cmd_analyze(&a),
         "oh264" => h264::run(&a.pos, &a.flags),
         "affinity" => h264::affinity(&argv[1..]),
         _ => usage(),
@@ -322,5 +330,36 @@ fn cmd_chroma(a: &Args) {
             "{},{},psnr_all={:.2},psnr_edge={:.2},mae_edge={:.3},bad_edge={:.4},psnr_coloredge={:.2},mae_coloredge={:.3},bad_coloredge={:.4}",
             scene.kind.name(), r.variant, r.all.psnr(), r.edge.psnr(), r.edge.mae(), r.edge.bad_frac(), r.color_edge.psnr(), r.color_edge.mae(), r.color_edge.bad_frac()
         );
+    }
+}
+
+#[cfg(windows)]
+fn cmd_play(a: &Args) {
+    let options = live::Options {
+        kind: Kind::parse(a.pos.first().map_or("", |s| s)).unwrap_or_else(|| usage()),
+        seconds: a.f("seconds", 10.0),
+        fps: a.f("fps", 30),
+        display: a.flags.get("display").cloned(),
+        log: a.flags.get("log").cloned(),
+    };
+    if let Err(e) = live::play(options) {
+        eprintln!("play: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn cmd_play(_: &Args) {
+    eprintln!("play: only on Windows");
+    std::process::exit(1);
+}
+
+fn cmd_analyze(a: &Args) {
+    let scene = a.scene();
+    let out = std::io::stdout().lock();
+    let result = opr_bench::analyze::run(&scene, a.p(3), a.f("threads", 2usize), std::io::stdin().lock(), std::io::BufWriter::new(out));
+    if let Err(e) = result {
+        eprintln!("analyze: {e}");
+        std::process::exit(1);
     }
 }
