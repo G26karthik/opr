@@ -101,3 +101,41 @@ Commands (scripts in `scratchpad/unix`: wsl_check.sh, wsl_build.sh, x11ns.sh + x
 
 ## 4. Open questions / next experiments
 macOS: run mac-spike on a real Mac (idle frame contents, VT Quality on H.264, TCC re-prompt behaviour, restart-after-grant); Linux: Wayland session (GNOME + KDE VM) for portal, DMA-BUF, GlobalShortcuts support; VA-API on the Radeon 780M in a real Linux boot; chelys-aac listening test + MF decode; whether `cidre` checks with clang+SDK; libpipewire helper-process design.
+
+## 5. Linux: verification status (2026-12-12)
+
+Code: `crates/engine/src/platform/linux/` and `platform/openh264.rs`. Tests ran in WSL2 Ubuntu 24.04 (Xvfb 1920x1080x24 in a private mount namespace, a private PipeWire 1.0.5 + pipewire-pulse + wireplumber stack with a null sink, ffmpeg 6.1.1 to decode). Libraries needed at run time: `libpipewire-0.3` only (linked by the `pipewire` crate); build time `libpipewire-0.3-dev libspa-0.2-dev libclang-dev clang pkg-config nasm`.
+
+| Part | Status | Evidence |
+|---|---|---|
+| `now`, `free_space`, `prioritize_thread` (nice -10 on the thread, ignored when refused) | ran | clock is CLOCK_MONOTONIC via rustix; no unsafe |
+| X11 `displays` (RandR monitors, Xft.dpi scale), `windows` (_NET_CLIENT_LIST, own pid and untitled windows skipped), `screenshot` | ran under Xvfb | 8 tests in `x11/tests.rs` |
+| X11 capture: XShm (memfd) + XDamage regions + XFixes cursor drawn into the frame; display, region, window (follows move and resize, closed or unmapped -> `SourceClosed`) | ran under Xvfb | dirty rects equal the drawn rects; damage outside the region ignored; cursor drawn, moved and erased without trace |
+| X11 end to end: `open_video` -> `SoftwarePath` -> OpenH264 -> `Mp4Writer` -> ffmpeg decode | ran | packet times equal the 4 scheduled pts (< 2 ms), decoded colours within 16 levels |
+| OpenH264 adapter (screen content, constant QP per frame, 2 slices, IDR on hint) | ran, also on Windows | slice QPs read back with ffmpeg `trace_headers` equal `hint.qp` for every slice of every frame |
+| AAC (chelys-aac, 128 kbit/s CBR) | ran | ffmpeg decode: priming 1024 samples at the start and at the end of the stream, chirps intact (> 0.9 of energy) |
+| System audio (monitor of the default output), microphones (monitors excluded), default-device change reported as `DeviceLost` | ran against pipewire-pulse | 440 Hz tone: level within 0.02 of expected, pitch within 10%; stamps contiguous; test needs `OPR_TEST_TONE=1` because it plays a tone |
+| PipeWire half of Wayland capture (format negotiation, shared-memory buffers with stride, crop, stop) | ran against a live PipeWire video source (gst `videotestsrc ! pipewiresink`) | test needs `OPR_TEST_PIPEWIRE_NODE=<node id>` |
+| **Portal ScreenCast flow** (dialog, restore token, session close, cancelled -> `PermissionDenied`) | **compiled only** | no compositor or xdg-desktop-portal in WSL |
+| **V4L2 cameras** (`cameras`, `open_camera`, mode choice, capture thread) | **compiled only**; mode choice and MJPEG decoding are unit tested | no `/dev/video*` in WSL |
+| Wayland `displays` pseudo display, empty `windows`, `screenshot` unsupported | compiled only | trivial branches |
+| VA-API / NVENC | not implemented | no `/dev/dri` in WSL |
+
+How to run: `XDG_SESSION_TYPE=x11` and `DISPLAY` must point at the test server (WSLg exports `XDG_SESSION_TYPE=wayland`, and the X tests would otherwise skip or hit the WSLg display). Session type selects the backend at run time: `XDG_SESSION_TYPE` wayland or x11, else `WAYLAND_DISPLAY`.
+
+### CPU of 1080p30 capture and encode (WSL2, Xvfb, 2 OpenH264 slice threads, nice 19)
+The machine was at 100% CPU from other work, so these are pessimistic and noisy. Capture, conversion, scheduler and encoder run in one process; Xvfb and the scrolling client are separate processes and not counted. Scrolling: a client scrolls the 1920x1080 window by 10 px per frame, 30 times per second, and draws a text line every second frame (damage is the whole window). 10 s per run, final build.
+
+| | runs | CPU, % of one core | frames encoded per second (30 offered) | encode + convert per frame | bitrate |
+|---|---|---|---|---|---|
+| static screen | 3 | 5.0, 5.6, 5.7 (median 5.6) | 1.1 | 26-31 ms (key frame, refinement) | 5 kbit/s |
+| scrolling | 5 | 80, 103, 104, 104, 106 (median 104) | 8.6, 13.1, 13.9, 17.4, 25.2 (median 13.9) | 19, 37, 48, 51, 79 ms (median 48) | 210-365 kbit/s |
+
+So on this loaded machine 1080p30 scrolling is **not** sustained: the encoder saturates one core and the video thread skips ticks (the session's backpressure rule), keeping time. The best run encoded 25.2 frames per second at 80% of a core. Slices did not give a clean win under load (in a stand-alone probe on the same noisy host, wall time per frame fell from about 75 to 53 ms with 2 slices while CPU time rose). Alternatives measured with the same loop (2 runs each, OPR scheduler QPs): camera mode (`CameraVideoRealTime`, low complexity) 13-18 ms per frame but 1.0-2.8 Mbit/s against 0.35 Mbit/s, so screen content mode stays. Not tried: fewer pixels (output is 1080p at most in software mode), a hardware encoder, frame-parallel encoding. A first-order cost is OpenH264 itself (screen content mode scans for scrolling): a VA-API or NVENC path is the way to 30 fps scrolling at 1080p with a low CPU load.
+
+### Findings worth knowing
+- OpenH264 changes QP of a running encoder only through the raw option `ENCODER_OPTION_SVC_ENCODE_PARAM_EXT` (`iDLayerQp`, rate control off); that is the one unsafe block. The encoder needs one picture before options can be read, so the adapter encodes a blank picture of the final size first and drops its packet. In screen content mode scene change detection cannot be switched off, so a large change can produce an IDR the scheduler did not ask for (`key` is reported truthfully).
+- PulseAudio-protocol `latency` in cpal's callback info swings by about 100 ms in a sawtooth (5 to 108 ms); using it as the capture time made the mixer insert false gaps. Block time is therefore callback time minus the block length, smoothed so that callback jitter does not stretch the audio and a drifting device clock is still followed.
+- cpal's stream type is not `Send`, so each capture owns a thread that holds the stream; the same holds for the V4L2 stream and the PipeWire loop.
+- Wayland: no damage rectangles are used (PipeWire's damage meta is not requested), DMA-BUF is not requested, windows are chosen in the portal dialog, `screenshot` is unsupported, the region is cropped from the monitor stream. Restore tokens are kept in memory for the run (persist mode "application"), not on disk.
+- OpenH264 is built from source (`source` feature, needs nasm): no Cisco patent coverage, see 2.3.

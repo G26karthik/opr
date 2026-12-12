@@ -4,6 +4,7 @@
 mod aac;
 mod audio;
 mod camera;
+mod portal;
 mod x11;
 
 pub use aac::aac_encoder;
@@ -12,10 +13,10 @@ pub use camera::{cameras, open_camera};
 
 use super::{Display, OpenH264, VideoRequest, Window};
 use crate::{
-    Result,
-    frame::Image,
+    Error, Result,
+    frame::{FrameView, Image, Rect},
     soft::SoftwarePath,
-    video::{VideoPath, output_size},
+    video::{CpuCapture, VideoPath, output_size},
 };
 use std::path::Path;
 
@@ -38,22 +39,75 @@ pub fn free_space(path: &Path) -> Option<u64> {
     Some(s.f_bavail * s.f_frsize)
 }
 
+/// A Wayland session has no screen access outside the portal, even for X11 clients. The session
+/// type decides; `WAYLAND_DISPLAY` alone is not reliable, for it can be left over in an X11 session.
+fn wayland() -> bool {
+    match std::env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("wayland") => true,
+        Ok("x11") => false,
+        _ => std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()),
+    }
+}
+
 pub fn displays() -> Result<Vec<Display>> {
+    if wayland() {
+        // The portal's dialog is where the user picks a display or a window.
+        let name = "Choose in the system dialog".to_owned();
+        return Ok(vec![Display {
+            id: portal::DISPLAY.into(),
+            name,
+            rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+            scale: 1.0,
+            primary: true,
+        }]);
+    }
     x11::displays()
 }
 
 pub fn windows() -> Result<Vec<Window>> {
-    x11::windows()
+    if wayland() { Ok(Vec::new()) } else { x11::windows() }
 }
 
 pub fn screenshot(display: &str) -> Result<Image> {
+    if wayland() {
+        return Err(Error::Unsupported("Wayland offers no screenshot without a dialog".into()));
+    }
     x11::screenshot(display)
 }
 
-/// Capture, conversion and OpenH264 on the video thread; the X server does the copying.
+enum Screen {
+    X11(Box<x11::Capture>),
+    Portal(portal::Capture),
+}
+
+impl CpuCapture for Screen {
+    fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
+        match self {
+            Self::X11(c) => c.latest(lend),
+            Self::Portal(c) => c.latest(lend),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::X11(c) => c.name(),
+            Self::Portal(c) => c.name(),
+        }
+    }
+}
+
+/// Capture, conversion and OpenH264 on the video thread; the display server does the copying.
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
-    let capture = x11::Capture::open(request)?;
-    let (w, h) = output_size(capture.size(), request.quality, true);
+    let (capture, size) = if wayland() {
+        let c = portal::Capture::open(request)?;
+        let size = c.size();
+        (Screen::Portal(c), size)
+    } else {
+        let c = x11::Capture::open(request)?;
+        let size = c.size();
+        (Screen::X11(Box::new(c)), size)
+    };
+    let (w, h) = output_size(size, request.quality, true);
     let encoder = OpenH264::new(w, h, request.fps)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
 }
@@ -73,7 +127,9 @@ mod tests {
     const SIZE: (u32, u32) = (640, 360);
 
     fn tool(name: &str) -> Option<String> {
-        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()].into_iter().find(|t| Command::new(t).arg("-version").output().is_ok())
+        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()]
+            .into_iter()
+            .find(|t| Command::new(t).arg("-version").output().is_ok())
     }
 
     /// Records a window that changes at known ticks, through capture, conversion, OpenH264 and the
@@ -84,11 +140,19 @@ mod tests {
         let (Some(ffmpeg), Some(ffprobe)) = (tool("ffmpeg"), tool("ffprobe")) else {
             return eprintln!("skipped: no ffmpeg");
         };
-        let Some(x) = x11::tests::Client::connect() else { return eprintln!("skipped: no X server") };
+        let Some(x) = x11::tests::Client::connect().filter(|_| !wayland()) else {
+            return eprintln!("skipped: no X session");
+        };
         let at = Rect { x: 200, y: 200, w: SIZE.0, h: SIZE.1 };
         let window = x.window("OPR recording", at, 0xff_00_00);
         let display = displays().unwrap().remove(0);
-        let request = VideoRequest { source: Source::Region(display.id, at), quality: Quality::Automatic, fps: 30, cursor: false, software: true };
+        let request = VideoRequest {
+            source: Source::Region(display.id, at),
+            quality: Quality::Automatic,
+            fps: 30,
+            cursor: false,
+            software: true,
+        };
         let mut path = open_video(&request).unwrap();
         assert_eq!(path.size(), SIZE);
 
@@ -120,10 +184,10 @@ mod tests {
                 _ => continue,
             };
             let pts = tick * TICK;
-            path.encode(&[], pts, hint, &mut |p| Ok(writer.video(p)?)).unwrap();
+            path.encode(&[], pts, hint, &mut |p| writer.video(p)).unwrap();
             sent.push(pts);
         }
-        path.finish(&mut |p| Ok(writer.video(p)?)).unwrap();
+        path.finish(&mut |p| writer.video(p)).unwrap();
         writer.finish(30 * TICK).unwrap();
         assert_eq!(sent, [0, 10 * TICK, 20 * TICK, 25 * TICK]);
 

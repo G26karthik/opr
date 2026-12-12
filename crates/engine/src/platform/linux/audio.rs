@@ -128,7 +128,9 @@ impl Capture {
         let (ready, started) = mpsc::channel();
         let thread = {
             let queue = queue.clone();
-            thread::Builder::new().name("opr-audio-capture".into()).spawn(move || run(&pick, &queue, &ready, &stopped))?
+            thread::Builder::new()
+                .name("opr-audio-capture".into())
+                .spawn(move || run(&pick, &queue, &ready, &stopped))?
         };
         match started.recv() {
             Ok(Ok(())) => Ok(Self { queue, stop: Some(stop), thread: Some(thread) }),
@@ -237,7 +239,7 @@ mod tests {
         let config = StreamConfig { channels: 2, sample_rate: RATE, buffer_size: BufferSize::Default };
         let mut n = 0_u64;
         let fill = move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            for frame in out.chunks_exact_mut(2) {
+            for frame in out.as_chunks_mut::<2>().0 {
                 frame.fill(0.25 * (TAU * 440.0 * n as f32 / RATE as f32).sin());
                 n += 1;
             }
@@ -281,7 +283,11 @@ mod tests {
         drop(tone);
         let recorded = blocks.iter().map(|b| b.1 as i64).sum::<i64>() * SECOND / i64::from(RATE);
         // The stream was started a little before `open` returned.
-        assert!((recorded - (now() - opened)).abs() < SECOND * 2 / 5, "{recorded} ns recorded of {} ns", now() - opened);
+        assert!(
+            (recorded - (now() - opened)).abs() < SECOND * 2 / 5,
+            "{recorded} ns recorded of {} ns",
+            now() - opened
+        );
         // Stamps lie within the recording, and each block starts where the previous one ended.
         assert!(blocks[0].0 >= opened - SECOND / 2 && blocks.last().unwrap().0 <= now());
         for w in blocks.windows(2) {

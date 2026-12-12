@@ -71,7 +71,11 @@ fn choose(modes: &[Mode]) -> Option<Mode> {
         modes.iter().filter(enough).filter(|m| (m.kind != Kind::Mjpeg) == raw).min_by_key(rank)
     };
     let moving = modes.iter().filter(|m| m.fps >= MIN_FPS);
-    smallest(true).or_else(|| smallest(false)).or_else(|| moving.max_by_key(|m| m.w * m.h)).or_else(|| modes.iter().max_by_key(|m| m.w * m.h)).copied()
+    smallest(true)
+        .or_else(|| smallest(false))
+        .or_else(|| moving.max_by_key(|m| m.w * m.h))
+        .or_else(|| modes.iter().max_by_key(|m| m.w * m.h))
+        .copied()
 }
 
 /// What the camera at `dev` offers in the formats that are used.
@@ -84,14 +88,17 @@ fn modes(dev: &V4l) -> Vec<Mode> {
                 FrameSizeEnum::Discrete(d) => vec![(d.width, d.height)],
                 // Continuous ranges are rare; 720p if it fits, else the largest.
                 FrameSizeEnum::Stepwise(s) => {
-                    let fits = (s.min_width..=s.max_width).contains(&1280) && (s.min_height..=s.max_height).contains(&720);
+                    let fits =
+                        (s.min_width..=s.max_width).contains(&1280) && (s.min_height..=s.max_height).contains(&720);
                     vec![if fits { (1280, 720) } else { (s.max_width, s.max_height) }]
                 }
             };
             for (w, h) in candidates {
                 let intervals = dev.enum_frameintervals(kind.fourcc(), w, h).unwrap_or_default();
                 let fastest = intervals.iter().filter_map(|i| match &i.interval {
-                    v4l::frameinterval::FrameIntervalEnum::Discrete(f) if f.numerator > 0 => Some(f.denominator / f.numerator),
+                    v4l::frameinterval::FrameIntervalEnum::Discrete(f) if f.numerator > 0 => {
+                        Some(f.denominator / f.numerator)
+                    }
                     _ => None,
                 });
                 modes.push(Mode { kind, w, h, fps: fastest.max().unwrap_or(MAX_FPS).min(MAX_FPS) });
@@ -119,7 +126,11 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 /// An empty `id` is the first camera.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
-    let id = if id.is_empty() { cameras()?.into_iter().next().ok_or(Error::DeviceLost("camera"))?.id } else { id.to_owned() };
+    let id = if id.is_empty() {
+        cameras()?.into_iter().next().ok_or(Error::DeviceLost("camera"))?.id
+    } else {
+        id.to_owned()
+    };
     let shared = Arc::new(Mutex::new(None));
     let stop = Arc::new(AtomicBool::new(false));
     let (ready, started) = mpsc::channel();
@@ -170,7 +181,8 @@ fn io_error(e: std::io::Error) -> Error {
 fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Result<()>>) {
     let opened = (|| {
         let dev = V4l::with_path(path).map_err(io_error)?;
-        let mode = choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
+        let mode =
+            choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
         let format = dev.set_format(&v4l::Format::new(mode.w, mode.h, mode.kind.fourcc())).map_err(io_error)?;
         let kind = [Kind::Nv12, Kind::Yuyv, Kind::Mjpeg].into_iter().find(|k| k.fourcc() == format.fourcc);
         let kind = kind.ok_or_else(|| Error::Unsupported(format!("the camera switched to {}", format.fourcc)))?;
@@ -232,10 +244,20 @@ mod tests {
     fn raw_formats_win_when_they_are_good_enough_else_mjpeg() {
         use Kind::*;
         // A typical USB 2 camera: raw video is slow at 720p, MJPEG is fast.
-        let usb2 = [mode(Yuyv, 640, 480, 30), mode(Yuyv, 1280, 720, 10), mode(Mjpeg, 1280, 720, 30), mode(Mjpeg, 1920, 1080, 30)];
+        let usb2 = [
+            mode(Yuyv, 640, 480, 30),
+            mode(Yuyv, 1280, 720, 10),
+            mode(Mjpeg, 1280, 720, 30),
+            mode(Mjpeg, 1920, 1080, 30),
+        ];
         assert_eq!(choose(&usb2), Some(mode(Mjpeg, 1280, 720, 30)));
         // A camera with fast raw 720p and 1080p uses the smaller raw size, NV12 before YUYV.
-        let fast = [mode(Yuyv, 1920, 1080, 30), mode(Yuyv, 1280, 720, 30), mode(Nv12, 1280, 720, 30), mode(Mjpeg, 1280, 720, 30)];
+        let fast = [
+            mode(Yuyv, 1920, 1080, 30),
+            mode(Yuyv, 1280, 720, 30),
+            mode(Nv12, 1280, 720, 30),
+            mode(Mjpeg, 1280, 720, 30),
+        ];
         assert_eq!(choose(&fast), Some(mode(Nv12, 1280, 720, 30)));
         // Nothing reaches 720p15: the largest mode that moves.
         let old = [mode(Yuyv, 320, 240, 30), mode(Yuyv, 640, 480, 30), mode(Yuyv, 800, 600, 5)];
@@ -252,7 +274,19 @@ mod tests {
             return eprintln!("skipped: no ffmpeg to make a JPEG with");
         };
         let jpeg = Command::new(ffmpeg)
-            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=0x2060e0:s=64x48", "-frames:v", "1", "-f", "mjpeg", "-"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x2060e0:s=64x48",
+                "-frames:v",
+                "1",
+                "-f",
+                "mjpeg",
+                "-",
+            ])
             .output()
             .unwrap()
             .stdout;

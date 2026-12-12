@@ -36,12 +36,29 @@ impl Client {
         let (conn, id) = (&self.conn, self.conn.generate_id().unwrap());
         let (w, h) = (at.w as u16, at.h as u16);
         let args = CreateWindowAux::new().background_pixel(rgb);
-        conn.create_window(COPY_DEPTH_FROM_PARENT, id, self.root, at.x as i16, at.y as i16, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &args).unwrap();
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            id,
+            self.root,
+            at.x as i16,
+            at.y as i16,
+            w,
+            h,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &args,
+        )
+        .unwrap();
         let atoms = Atoms::new(conn).unwrap().reply().unwrap();
         conn.change_property8(PropMode::REPLACE, id, atoms._NET_WM_NAME, atoms.UTF8_STRING, title.as_bytes()).unwrap();
         conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"opr\0OprTest\0").unwrap();
         conn.map_window(id).unwrap();
-        let list = conn.get_property(false, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, 1 << 10).unwrap().reply().unwrap();
+        let list = conn
+            .get_property(false, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, 1 << 10)
+            .unwrap()
+            .reply()
+            .unwrap();
         let mut ids: Vec<u32> = list.value32().into_iter().flatten().collect();
         ids.push(id);
         conn.change_property32(PropMode::REPLACE, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, &ids).unwrap();
@@ -170,8 +187,15 @@ fn a_region_reports_exactly_what_changed() {
     x.fill(win, rect(10, 20, 30, 40), GREEN);
     x.fill(win, rect(150, 5, 20, 10), GREEN);
     let next = frame(&mut capture).unwrap().unwrap();
-    assert!(next.dirty.contains(&rect(10, 20, 30, 40)) && next.dirty.contains(&rect(150, 5, 20, 10)), "{:?}", next.dirty);
-    assert_eq!((next.px(10, 20), next.px(39, 59), next.px(9, 20), next.px(40, 60)), (BGR_GREEN, BGR_GREEN, BGR_RED, BGR_RED));
+    assert!(
+        next.dirty.contains(&rect(10, 20, 30, 40)) && next.dirty.contains(&rect(150, 5, 20, 10)),
+        "{:?}",
+        next.dirty
+    );
+    assert_eq!(
+        (next.px(10, 20), next.px(39, 59), next.px(9, 20), next.px(40, 60)),
+        (BGR_GREEN, BGR_GREEN, BGR_RED, BGR_RED)
+    );
     x.destroy(win);
 }
 
@@ -200,7 +224,10 @@ fn the_cursor_is_drawn_moved_and_removed() {
     x.pointer(350, 350);
     let with = frame(&mut capture).unwrap().unwrap();
     assert!(!plain(&with), "the cursor is in the picture");
-    assert!(!with.dirty.is_empty() && with.dirty.iter().all(|r| r.x >= 0 && r.x + r.w as i32 <= 100 && r.y + r.h as i32 <= 100));
+    assert!(
+        !with.dirty.is_empty()
+            && with.dirty.iter().all(|r| r.x >= 0 && r.x + r.w as i32 <= 100 && r.y + r.h as i32 <= 100)
+    );
 
     x.pointer(5, 5);
     let without = frame(&mut capture).unwrap().unwrap();

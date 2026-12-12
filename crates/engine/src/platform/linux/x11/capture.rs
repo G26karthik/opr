@@ -75,7 +75,9 @@ impl Capture {
         let screen = &conn.setup().roots[0];
         let root_size = (screen.width_in_pixels.into(), screen.height_in_pixels.into());
         let format = conn.setup().pixmap_formats.iter().find(|f| f.depth == screen.root_depth);
-        if format.is_none_or(|f| f.bits_per_pixel != 32) || conn.setup().image_byte_order != x11rb::protocol::xproto::ImageOrder::LSB_FIRST {
+        if format.is_none_or(|f| f.bits_per_pixel != 32)
+            || conn.setup().image_byte_order != x11rb::protocol::xproto::ImageOrder::LSB_FIRST
+        {
             return Err(Error::Unsupported("the X screen is not 32 bits per pixel".into()));
         }
         let (area, rect) = match &request.source {
@@ -93,9 +95,18 @@ impl Capture {
             return Err(Error::SourceClosed);
         }
 
-        conn.shm_query_version().map_err(fail)?.reply().map_err(|_| Error::Unsupported("the X server has no MIT-SHM".into()))?;
-        conn.damage_query_version(1, 1).map_err(fail)?.reply().map_err(|_| Error::Unsupported("the X server has no DAMAGE".into()))?;
-        conn.xfixes_query_version(4, 0).map_err(fail)?.reply().map_err(|_| Error::Unsupported("the X server has no XFIXES".into()))?;
+        conn.shm_query_version()
+            .map_err(fail)?
+            .reply()
+            .map_err(|_| Error::Unsupported("the X server has no MIT-SHM".into()))?;
+        conn.damage_query_version(1, 1)
+            .map_err(fail)?
+            .reply()
+            .map_err(|_| Error::Unsupported("the X server has no DAMAGE".into()))?;
+        conn.xfixes_query_version(4, 0)
+            .map_err(fail)?
+            .reply()
+            .map_err(|_| Error::Unsupported("the X server has no XFIXES".into()))?;
 
         // The segment fits the whole screen, so any rectangle can be read into it.
         let size = u64::from(root_size.0) * u64::from(root_size.1) * 4;
@@ -162,7 +173,9 @@ impl Capture {
         let mut rects: Vec<Rect> = region
             .rectangles
             .iter()
-            .filter_map(|r| to_picture(self.rect, Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() }))
+            .filter_map(|r| {
+                to_picture(self.rect, Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() })
+            })
             .collect();
         if rects.len() > MAX_RECTS {
             rects = vec![bounds(&rects)];
@@ -196,7 +209,10 @@ impl Capture {
     /// The cursor's sprite and position, if either differs from what is drawn.
     fn cursor_moved(&mut self) -> Result<bool> {
         let image = self.conn.xfixes_get_cursor_image().map_err(fail)?.reply().map_err(fail)?;
-        let at = (i32::from(image.x) - i32::from(image.xhot) - self.rect.x, i32::from(image.y) - i32::from(image.yhot) - self.rect.y);
+        let at = (
+            i32::from(image.x) - i32::from(image.xhot) - self.rect.x,
+            i32::from(image.y) - i32::from(image.yhot) - self.rect.y,
+        );
         if self.cursor.as_ref().is_some_and(|c| c.serial == image.cursor_serial && c.at == at) {
             return Ok(false);
         }
@@ -242,9 +258,8 @@ impl CpuCapture for Capture {
         let damage = self.damaged()?;
         // A moved or changed cursor, or damage under it, means drawing it anew after the grab.
         let moved = self.show_cursor && self.cursor_moved()?;
-        let covered = |c: &Cursor| {
-            c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| overlaps(*a, *d)))
-        };
+        let covered =
+            |c: &Cursor| c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| overlaps(*a, *d)));
         let redraw = self.show_cursor && (self.all || moved || self.cursor.as_ref().is_some_and(covered));
         if redraw {
             self.erase_cursor();
@@ -296,11 +311,13 @@ fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id: u32) -> R
     let attributes = conn.get_window_attributes(id).map_err(closed)?;
     let geometry = conn.get_geometry(id).map_err(closed)?;
     let origin = conn.translate_coordinates(id, root, 0, 0).map_err(closed)?;
-    let (attributes, geometry, origin) = (attributes.reply().map_err(closed)?, geometry.reply().map_err(closed)?, origin.reply().map_err(closed)?);
+    let (attributes, geometry, origin) =
+        (attributes.reply().map_err(closed)?, geometry.reply().map_err(closed)?, origin.reply().map_err(closed)?);
     if attributes.map_state != MapState::VIEWABLE {
         return Err(Error::SourceClosed);
     }
-    let rect = Rect { x: origin.dst_x.into(), y: origin.dst_y.into(), w: geometry.width.into(), h: geometry.height.into() };
+    let rect =
+        Rect { x: origin.dst_x.into(), y: origin.dst_y.into(), w: geometry.width.into(), h: geometry.height.into() };
     let rect = clip(rect, size, None);
     Ok((rect.w > 0 && rect.h > 0).then_some(rect))
 }
@@ -337,7 +354,7 @@ fn bounds(rects: &[Rect]) -> Rect {
 
 /// Draws premultiplied BGRA `src` over opaque `dst`.
 fn blend(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
         let keep = 255 - u32::from(s[3]);
         for c in 0..3 {
             d[c] = (u32::from(s[c]) + (u32::from(d[c]) * keep + 127) / 255).min(255) as u8;

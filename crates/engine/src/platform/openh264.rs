@@ -205,7 +205,12 @@ mod tests {
         let mut packets = Vec::new();
         for (i, &(key, qp)) in hints.iter().enumerate() {
             let pts = i as i64 * 33_333_333;
-            encoder.encode(&picture(w, h, i as u32), pts, FrameHint { key, qp }, &mut |p| Ok(packets.push(p))).unwrap();
+            encoder
+                .encode(&picture(w, h, i as u32), pts, FrameHint { key, qp }, &mut |p| {
+                    packets.push(p);
+                    Ok(())
+                })
+                .unwrap();
         }
         encoder.finish(&mut |_| unreachable!()).unwrap();
 

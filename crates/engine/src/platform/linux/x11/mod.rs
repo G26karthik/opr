@@ -105,7 +105,7 @@ pub fn windows() -> Result<Vec<Window>> {
         }
         // WM_CLASS holds the instance and the class name; the class is the one people know.
         let class = text(&conn, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into())?.unwrap_or_default();
-        let app = class.split('\0').filter(|s| !s.is_empty()).next_back().unwrap_or_default().to_owned();
+        let app = class.split('\0').rfind(|s| !s.is_empty()).unwrap_or_default().to_owned();
         windows.push(Window { id: id.into(), title, app });
     }
     Ok(windows)
