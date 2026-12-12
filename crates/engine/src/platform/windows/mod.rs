@@ -2,9 +2,11 @@
 
 mod aac;
 mod audio;
+mod video;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
+pub use video::open_video;
 
 use std::{path::Path, sync::OnceLock};
 use windows::{

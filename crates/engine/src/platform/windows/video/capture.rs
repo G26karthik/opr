@@ -1,0 +1,199 @@
+//! Windows.Graphics.Capture of a monitor or a window, kept as the newest picture in an own texture.
+
+use super::{
+    compose::texture,
+    device::{Gpu, fail},
+};
+use crate::{Error, Result, frame::Rect};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
+use windows::{
+    Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
+    Graphics::{
+        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        SizeInt32,
+    },
+    Win32::{
+        Foundation::HWND,
+        Graphics::{
+            Direct3D11::*,
+            Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+            Gdi::HMONITOR,
+        },
+        System::WinRT::{
+            Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+            Graphics::Capture::IGraphicsCaptureItemInterop,
+        },
+        UI::WindowsAndMessaging::IsWindow,
+    },
+    core::{HSTRING, Interface, factory},
+};
+
+/// Frames the pool holds. More than the callers need, so that a late tick still finds the newest.
+const BUFFERS: i32 = 3;
+
+#[derive(Clone, Copy)]
+pub(super) enum Item {
+    Monitor(HMONITOR),
+    Window(HWND),
+}
+
+impl Item {
+    pub fn create(&self) -> Result<GraphicsCaptureItem> {
+        let supported = GraphicsCaptureSession::IsSupported().unwrap_or(false);
+        if !supported {
+            return Err(Error::Unsupported("Windows.Graphics.Capture needs Windows 10 version 1903".into()));
+        }
+        let interop =
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(fail("Starting the capture"))?;
+        match self {
+            Self::Monitor(m) => unsafe { interop.CreateForMonitor(*m) },
+            // A window that is gone or cannot be captured, such as a protected one.
+            Self::Window(w) => unsafe { interop.CreateForWindow(*w) },
+        }
+        .map_err(|_| Error::SourceClosed)
+    }
+}
+
+/// The newest screen picture.
+pub(super) struct Screen {
+    pub tex: ID3D11Texture2D,
+    pub srv: ID3D11ShaderResourceView,
+    pub size: (u32, u32),
+}
+
+impl Screen {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+        let err = fail("Creating the screen texture");
+        let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        let tex = texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None)?;
+        let (mut srv, mut rtv) = (None, None);
+        unsafe {
+            gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)).map_err(&err)?;
+            gpu.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv)).map_err(&err)?;
+            // Black until the first frame arrives.
+            gpu.ctx.ClearRenderTargetView(&rtv.expect("set on success"), &[0.0, 0.0, 0.0, 1.0]);
+        }
+        Ok(Self { tex, srv: srv.expect("set on success"), size })
+    }
+}
+
+pub(super) struct Capture {
+    _item: GraphicsCaptureItem,
+    window: Option<HWND>,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    d3d: IDirect3DDevice,
+    closed: Arc<AtomicBool>,
+    /// Pool size, which follows the content of a window that is resized.
+    pool_size: SizeInt32,
+    /// The part of the frame to keep; `None` is all of it.
+    crop: Option<Rect>,
+    pub screen: Screen,
+}
+
+fn has(property: &str) -> bool {
+    let class = HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession");
+    ApiInformation::IsPropertyPresent(&class, &HSTRING::from(property)).unwrap_or(false)
+}
+
+impl Capture {
+    pub fn open(gpu: &Gpu, source: Item, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
+        let err = fail("Starting the capture");
+        let item = source.create()?;
+        let dxgi = gpu.dev.cast::<IDXGIDevice>().map_err(&err)?;
+        let d3d = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+            .map_err(&err)?
+            .cast::<IDirect3DDevice>()
+            .map_err(&err)?;
+        let pool_size = item.Size().map_err(&err)?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &d3d,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            BUFFERS,
+            pool_size,
+        )
+        .map_err(&err)?;
+        let session = pool.CreateCaptureSession(&item).map_err(&err)?;
+        // Older Windows lacks these switches; the capture then shows the cursor and a border.
+        if has("IsCursorCaptureEnabled") {
+            session.SetIsCursorCaptureEnabled(cursor).map_err(&err)?;
+        }
+        if has("IsBorderRequired") {
+            let _ = session.SetIsBorderRequired(false); // refused where the user has not allowed it
+        }
+        if has("MinUpdateInterval") {
+            // The default delivers every third refresh of a 144 Hz panel: 48 pictures per second.
+            let interval = 800 * 10_000 / i64::from(fps.max(1));
+            session.SetMinUpdateInterval(TimeSpan { duration: interval }).map_err(&err)?;
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            flag.store(true, Relaxed);
+            Ok(())
+        }))
+        .map_err(&err)?;
+        session.StartCapture().map_err(&err)?;
+        let size = crop.map_or((pool_size.Width as u32, pool_size.Height as u32), |c| (c.w, c.h));
+        let window = if let Item::Window(w) = source { Some(w) } else { None };
+        Ok(Self { _item: item, window, pool, session, d3d, closed, pool_size, crop, screen: Screen::new(gpu, size)? })
+    }
+
+    /// Takes the newest frame, if any, into the screen texture. `SourceClosed` ends the recording.
+    pub fn update(&mut self, gpu: &Gpu) -> Result<bool> {
+        let err = fail("Capturing the screen");
+        // A destroyed window raised no Closed event within seconds on Windows 11 (build 26300).
+        let gone = self.window.is_some_and(|w| !unsafe { IsWindow(Some(w)) }.as_bool());
+        if gone || self.closed.load(Relaxed) {
+            return Err(Error::SourceClosed);
+        }
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(frame) {
+                let _ = old.Close();
+            }
+        }
+        let Some(frame) = newest else { return Ok(false) };
+        let content = frame.ContentSize().map_err(&err)?;
+        // A minimised window reports an empty picture; the last one stays.
+        if content.Width <= 0 || content.Height <= 0 {
+            let _ = frame.Close();
+            return Ok(false);
+        }
+        if (content.Width, content.Height) != (self.pool_size.Width, self.pool_size.Height) {
+            self.pool
+                .Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, content)
+                .map_err(&err)?;
+            self.pool_size = content;
+            if self.crop.is_none() {
+                self.screen = Screen::new(gpu, (content.Width as u32, content.Height as u32))?;
+            }
+        }
+        let frame_tex = frame
+            .Surface()
+            .and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
+            .and_then(|a| unsafe { a.GetInterface::<ID3D11Texture2D>() })
+            .map_err(&err)?;
+        let (w, h) = self.screen.size;
+        let (x, y) = self.crop.map_or((0, 0), |c| (c.x as u32, c.y as u32));
+        // The part of the frame inside the content, which may be smaller than the crop.
+        let (right, bottom) = ((x + w).min(content.Width as u32), (y + h).min(content.Height as u32));
+        if x < right && y < bottom {
+            let part = D3D11_BOX { left: x, top: y, front: 0, right, bottom, back: 1 };
+            unsafe { gpu.ctx.CopySubresourceRegion(&self.screen.tex, 0, 0, 0, 0, &frame_tex, 0, Some(&part)) };
+        }
+        let _ = frame.Close();
+        Ok(true)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
