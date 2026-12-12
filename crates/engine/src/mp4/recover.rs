@@ -21,6 +21,7 @@ const MAX_MOOF: u64 = 16 << 20;
 /// Finalises a recording that was interrupted. Returns false if the file was already complete.
 pub fn recover(path: &Path) -> Result<bool> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
+    f.try_lock().map_err(std::io::Error::from)?; // fails while the file is being recorded
     let len = f.metadata()?.len();
     let unfit = |why: &'static str| Error::platform("recover", why);
 

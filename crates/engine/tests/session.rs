@@ -27,7 +27,7 @@ const H264: &[u8] = include_bytes!("data/video.h264");
 fn key_frame() -> Vec<u8> {
     let starts: Vec<usize> = (0..H264.len() - 4).filter(|&i| H264[i..i + 3] == [0, 0, 1]).collect();
     let slices: Vec<usize> = starts.into_iter().filter(|&i| matches!(H264[i + 3] & 31, 1 | 5)).collect();
-    H264[..slices[1]].iter().copied().collect::<Vec<_>>()
+    H264[..slices[1]].to_vec()
 }
 
 /// Encodes every frame as the same key frame. Fails with `Platform` after `fail_after` frames.
@@ -157,6 +157,7 @@ fn a_pause_is_cut_out_of_both_streams() {
         Recorder::start(Config { microphone: tone(u32::MAX), ..config(&path, Box::new(|| Ok(Box::new(replay())))) })
             .unwrap();
     sleep(Duration::from_millis(700));
+    assert!(opr_engine::mp4::recover(&path).is_err(), "a live recording is protected");
     assert!(recorder.status().level > 0.2);
     recorder.pause();
     let paused = recorder.status();
@@ -224,7 +225,7 @@ fn a_closed_window_ends_the_recording_with_a_complete_file() {
         sleep(Duration::from_millis(20));
     }
     assert!(recorder.status().finished);
-    assert_eq!(recorder.stop().unwrap().files, [path.clone()]);
+    assert_eq!(recorder.stop().unwrap().files, std::slice::from_ref(&path));
     assert!(!opr_engine::mp4::recover(&path).unwrap(), "the file is already complete");
 }
 

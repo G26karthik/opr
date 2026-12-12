@@ -136,7 +136,10 @@ pub struct Mp4Writer {
 
 impl Mp4Writer {
     pub fn create(path: &Path, video: VideoTrack, audio: Option<AudioTrack>) -> Result<Self> {
-        Ok(Self::new(Box::new(File::create_new(path)?), video, audio)) // never overwrites a recording
+        let file = File::create_new(path)?; // never overwrites a recording
+        // Keeps `recover` in another instance of the application away from the live file.
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self::new(Box::new(file), video, audio))
     }
 
     fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Option<AudioTrack>) -> Self {
