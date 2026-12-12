@@ -1,0 +1,577 @@
+//! Writes a small H.264 + AAC clip with the MP4 writer, then checks the files with a box parser written
+//! for this test and, when they are on PATH, with ffprobe and ffmpeg.
+
+use opr_engine::{
+    Error,
+    mp4::{AudioTrack, Mp4Writer, VideoTrack, recover},
+    video::VideoPacket,
+};
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const H264: &[u8] = include_bytes!("data/video.h264");
+const AAC: &[u8] = include_bytes!("data/audio.aac");
+const PRIMING: u32 = 1024;
+
+struct Clip {
+    /// Annex B access units and whether they are key frames.
+    video: Vec<(Vec<u8>, bool)>,
+    /// What the file must contain for each: the length-prefixed slices.
+    samples: Vec<Vec<u8>>,
+    audio: Vec<Vec<u8>>,
+    config: Vec<u8>,
+}
+
+fn nals(data: &[u8]) -> Vec<&[u8]> {
+    let mut at: Vec<usize> = (0..data.len().saturating_sub(2)).filter(|&i| data[i..i + 3] == [0, 0, 1]).collect();
+    at.push(data.len());
+    at.windows(2)
+        .map(|w| {
+            let nal = &data[w[0] + 3..w[1]];
+            &nal[..nal.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)]
+        })
+        .collect()
+}
+
+fn clip() -> Clip {
+    let starts: Vec<usize> = (0..H264.len() - 5).filter(|&i| H264[i..i + 5] == [0, 0, 0, 1, 9]).collect();
+    let mut video = Vec::new();
+    let mut samples = Vec::new();
+    for (k, &s) in starts.iter().enumerate() {
+        let au = &H264[s..starts.get(k + 1).copied().unwrap_or(H264.len())];
+        let mut sample = Vec::new();
+        let mut key = false;
+        for n in nals(au) {
+            key |= n[0] & 0x1f == 5;
+            if ![7, 8, 9].contains(&(n[0] & 0x1f)) {
+                sample.extend((n.len() as u32).to_be_bytes());
+                sample.extend(n);
+            }
+        }
+        video.push((au.to_vec(), key));
+        samples.push(sample);
+    }
+    // ADTS: 7 byte header, frame length in 13 bits.
+    let (mut audio, mut at) = (Vec::new(), 0);
+    while at + 7 <= AAC.len() {
+        let len =
+            (usize::from(AAC[at + 3] & 3) << 11) | (usize::from(AAC[at + 4]) << 3) | usize::from(AAC[at + 5] >> 5);
+        audio.push(AAC[at + 7..at + len].to_vec());
+        at += len;
+    }
+    let (object, rate, channels) = ((AAC[2] >> 6) + 1, (AAC[2] >> 2) & 15, ((AAC[2] & 1) << 2) | (AAC[3] >> 6));
+    let config =
+        ((u16::from(object) << 11) | (u16::from(rate) << 7) | (u16::from(channels) << 3)).to_be_bytes().to_vec();
+    Clip { video, samples, audio, config }
+}
+
+/// Irregular frame times: the first frame is late, the others 20 to 48 ms apart.
+fn pts(i: usize) -> i64 {
+    (0..=i as i64)
+        .map(|k| if k == 0 { 16_600_000 } else { 20_000_000 + (k * 37 % 29) * 1_000_000 + k * 7919 % 1000 * 1000 })
+        .sum()
+}
+
+fn ticks(ns: i64) -> u64 {
+    ((ns as i128 * 90_000 + 500_000_000) / 1_000_000_000) as u64
+}
+
+fn duration(clip: &Clip) -> i64 {
+    pts(clip.video.len() - 1) + 25_000_000
+}
+
+fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
+    let audio = AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING };
+    Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
+}
+
+/// Feeds every frame, and before each the audio packets that were due, like the session does.
+fn feed(w: &mut Mp4Writer, clip: &Clip) {
+    let mut next = 0;
+    for (i, (data, key)) in clip.video.iter().enumerate() {
+        while next < clip.audio.len() && (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i) {
+            w.audio(&clip.audio[next]).unwrap();
+            next += 1;
+        }
+        w.video(VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+    }
+    clip.audio[next..].iter().for_each(|p| w.audio(p).unwrap());
+}
+
+fn dir() -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mp4");
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn finished(name: &str, clip: &Clip) -> PathBuf {
+    let path = dir().join(name);
+    let mut w = writer(&path, clip);
+    feed(&mut w, clip);
+    w.finish(duration(clip)).unwrap();
+    path
+}
+
+/// A file as a crash leaves it: the writer is dropped without finish.
+fn crashed(name: &str, clip: &Clip) -> PathBuf {
+    let path = dir().join(name);
+    let mut w = writer(&path, clip);
+    feed(&mut w, clip);
+    drop(w);
+    path
+}
+
+// ---- an independent reader -------------------------------------------------------------------
+
+fn be32(b: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+fn be64(b: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+fn boxes(mut b: &[u8]) -> Vec<(String, &[u8])> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let size = be32(b, 0) as usize;
+        assert!(size >= 8 && size <= b.len(), "box of {size} bytes in {}", b.len());
+        out.push((String::from_utf8(b[4..8].to_vec()).unwrap(), &b[8..size]));
+        b = &b[size..];
+    }
+    out
+}
+
+fn get<'a>(b: &'a [u8], path: &str) -> &'a [u8] {
+    path.split('/')
+        .fold(b, |b, name| boxes(b).into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {name}")).1)
+}
+
+#[derive(Default)]
+struct Trak {
+    entry: String,
+    deltas: Vec<u32>,
+    sync: Vec<u32>,
+    /// (offset, size) of every sample.
+    at: Vec<(u64, u32)>,
+    edit: Option<(u64, u64)>,
+    co64: bool,
+}
+
+struct Mp4 {
+    tracks: Vec<Trak>,
+    mdat: (u64, u64),
+    moov_at: u64,
+}
+
+fn parse(path: &Path) -> Mp4 {
+    let mut f = File::open(path).unwrap();
+    let len = f.metadata().unwrap().len();
+    let (mut pos, mut mdat, mut moov) = (0, (0, 0), None);
+    while pos < len {
+        let mut h = [0; 16];
+        f.seek(SeekFrom::Start(pos)).unwrap();
+        let n = f.read(&mut h).unwrap();
+        let (size, hlen) = if be32(&h, 0) == 1 { (be64(&h, 8), 16) } else { (u64::from(be32(&h, 0)), 8) };
+        assert!(size >= hlen && pos + size <= len && n >= 8, "bad top-level box at {pos}");
+        match &h[4..8] {
+            b"mdat" => mdat = (pos + hlen, pos + size),
+            b"moov" => moov = Some(pos),
+            _ => {}
+        }
+        pos += size;
+    }
+    let moov_at = moov.expect("no moov");
+    let mut buf = vec![0; (len - moov_at) as usize];
+    f.seek(SeekFrom::Start(moov_at)).unwrap();
+    f.read_exact(&mut buf).unwrap();
+    let tracks = boxes(get(&buf, "moov")).into_iter().filter(|(n, _)| n == "trak").map(|(_, t)| trak(t)).collect();
+    Mp4 { tracks, mdat, moov_at }
+}
+
+fn trak(t: &[u8]) -> Trak {
+    let stbl = get(t, "mdia/minf/stbl");
+    let table = |name: &str| {
+        let b = get(stbl, name);
+        (b[8..].to_vec(), be32(b, 4) as usize)
+    };
+    let (stts, n) = table("stts");
+    let deltas = (0..n).flat_map(|i| vec![be32(&stts, i * 8 + 4); be32(&stts, i * 8) as usize]).collect();
+    let sync = boxes(stbl)
+        .iter()
+        .find(|b| b.0 == "stss")
+        .map_or(vec![], |b| (0..be32(b.1, 4) as usize).map(|i| be32(b.1, 8 + i * 4)).collect());
+    let (stsc, n) = table("stsc");
+    let per_chunk: Vec<(u32, u32)> = (0..n).map(|i| (be32(&stsc, i * 12), be32(&stsc, i * 12 + 4))).collect();
+    let sizes = get(stbl, "stsz");
+    let sizes: Vec<u32> = (0..be32(sizes, 8) as usize).map(|i| be32(sizes, 12 + i * 4)).collect();
+    let boxes_ = boxes(stbl);
+    let co64 = boxes_.iter().any(|b| b.0 == "co64");
+    let co = boxes_.iter().find(|b| b.0 == "co64" || b.0 == "stco").unwrap().1;
+    let chunks: Vec<u64> = (0..be32(co, 4) as usize)
+        .map(|i| if co64 { be64(co, 8 + i * 8) } else { u64::from(be32(co, 8 + i * 4)) })
+        .collect();
+    let mut at = Vec::new();
+    for (c, &offset) in chunks.iter().enumerate() {
+        let n = per_chunk.iter().rev().find(|r| r.0 as usize <= c + 1).unwrap().1;
+        let mut o = offset;
+        for _ in 0..n {
+            let size = sizes[at.len()];
+            at.push((o, size));
+            o += u64::from(size);
+        }
+    }
+    assert_eq!(at.len(), sizes.len());
+    let edit = boxes(t).iter().find(|b| b.0 == "edts").map(|e| {
+        let l = get(e.1, "elst");
+        assert_eq!(be32(l, 4), 1);
+        (u64::from(be32(l, 8)), u64::from(be32(l, 12)))
+    });
+    Trak { entry: String::from_utf8(get(stbl, "stsd")[12..16].to_vec()).unwrap(), deltas, sync, at, edit, co64 }
+}
+
+fn read(path: &Path, at: u64, n: u32) -> Vec<u8> {
+    let mut f = File::open(path).unwrap();
+    f.seek(SeekFrom::Start(at)).unwrap();
+    let mut b = vec![0; n as usize];
+    f.read_exact(&mut b).unwrap();
+    b
+}
+
+/// Everything a finished file with `frames` video samples and `packets` audio packets must satisfy.
+/// `end` is the duration in ns that ends the last video frame.
+fn check(path: &Path, clip: &Clip, frames: usize, packets: usize, end: i64) -> Mp4 {
+    let m = parse(path);
+    let head = read(path, 0, 48);
+    assert_eq!(
+        (&head[4..8], be32(&head, 32), &head[36..40], be64(&head, 40)),
+        (&b"ftyp"[..], 1, &b"mdat"[..], m.mdat.1 - 32)
+    );
+    assert_eq!(m.mdat.1, m.moov_at, "the mdat ends where the final moov starts");
+    let (v, a) = (&m.tracks[0], &m.tracks[1]);
+    assert_eq!((v.entry.as_str(), a.entry.as_str()), ("avc1", "mp4a"));
+    assert_eq!((v.at.len(), v.deltas.len(), a.at.len()), (frames, frames, packets));
+    let expected: Vec<u64> = (0..frames).map(|i| if i == 0 { 0 } else { ticks(pts(i)) }).collect();
+    let dts: Vec<u64> = v
+        .deltas
+        .iter()
+        .scan(0, |t, &d| {
+            let r = *t;
+            *t += u64::from(d);
+            Some(r)
+        })
+        .collect();
+    assert_eq!(dts, expected, "decode times are the rounded pts, the first frame starts at 0");
+    let total: u64 = v.deltas.iter().map(|&d| u64::from(d)).sum();
+    assert_eq!(total, ticks(end).max(expected[frames - 1] + 1));
+    let keys: Vec<u32> = (0..frames).filter(|&i| clip.video[i].1).map(|i| i as u32 + 1).collect();
+    assert_eq!(v.sync, keys);
+    for (i, &(at, size)) in v.at.iter().enumerate() {
+        assert!(at >= m.mdat.0 && at + u64::from(size) <= m.mdat.1);
+        assert_eq!(read(path, at, size), clip.samples[i], "video sample {i}");
+    }
+    for (i, &(at, size)) in a.at.iter().enumerate() {
+        assert_eq!(read(path, at, size), clip.audio[i], "audio packet {i}");
+    }
+    assert!(a.deltas.iter().all(|&d| d == 1024));
+    let audio_ticks = (packets as u64 * 1024 - u64::from(PRIMING)) * 90_000 / 48_000;
+    assert_eq!(a.edit, Some((audio_ticks.min(total), u64::from(PRIMING))), "audio is cut to the video duration");
+    m
+}
+
+// ---- ffprobe and ffmpeg ----------------------------------------------------------------------
+
+fn tool(name: &str, args: &[&str], path: &Path) -> Option<(bool, String)> {
+    let out = Command::new(name).args(args).arg(path).output().ok()?;
+    Some((out.status.success(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()))
+}
+
+/// Decodes everything and stops at the first error. Returns what ffmpeg complained about: empty if all is
+/// well, and also if ffmpeg is not installed.
+fn decode_errors(path: &Path) -> String {
+    // Without these options ffmpeg rounds the timestamps of irregular frames to milliseconds and complains.
+    let args = ["-v", "error", "-xerror", "-i"];
+    let out = ["-enc_time_base:v", "1:90000", "-fps_mode", "passthrough", "-f", "null", "-"];
+    let Ok(out) = Command::new("ffmpeg").args(args).arg(path).args(out).output() else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    if out.status.success() || !text.is_empty() { text } else { "ffmpeg failed".into() }
+}
+
+fn probe(path: &Path, stream: &str, fields: &str) -> Option<Vec<Vec<String>>> {
+    let (ok, out) =
+        tool("ffprobe", &["-v", "error", "-select_streams", stream, "-show_entries", fields, "-of", "csv=p=0"], path)?;
+    assert!(ok, "ffprobe: {out}");
+    Some(out.lines().map(|l| l.split(',').map(str::to_owned).collect()).collect())
+}
+
+fn check_with_ffmpeg(path: &Path, frames: usize, packets: usize, end: Option<i64>) {
+    let Some(rows) = probe(path, "v:0", "packet=pts,dts,duration") else { return };
+    assert_eq!(rows.len(), frames);
+    for (i, r) in rows.iter().enumerate() {
+        let want = if i == 0 { 0 } else { ticks(pts(i)) };
+        assert_eq!((r[0].parse::<u64>().unwrap(), r[1].parse::<u64>().unwrap()), (want, want), "frame {i}");
+    }
+    assert_eq!(probe(path, "a:0", "packet=pts").unwrap().len(), packets);
+    assert_eq!(decode_errors(path), "", "{}", path.display());
+    let args = [
+        "-v",
+        "error",
+        "-count_frames",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=nb_read_frames",
+        "-of",
+        "csv=p=0",
+    ];
+    assert_eq!(tool("ffprobe", &args, path).unwrap().1.trim().parse::<usize>().unwrap(), frames);
+    let (_, out) =
+        tool("ffprobe", &["-v", "error", "-show_entries", "stream=start_time", "-of", "csv=p=0"], path).unwrap();
+    let starts: Vec<f64> = out.lines().map(|l| l.parse().unwrap()).collect();
+    assert!(starts.iter().all(|&s| s.abs() < 0.001), "audio and video both start at 0: {starts:?}");
+    if let Some(end) = end {
+        let (_, out) =
+            tool("ffprobe", &["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"], path).unwrap();
+        assert!((out.trim().parse::<f64>().unwrap() - end as f64 / 1e9).abs() < 0.001, "duration {out}");
+    }
+}
+
+// ---- tests -----------------------------------------------------------------------------------
+
+struct Frag {
+    start: usize,
+    end: usize,
+    /// Video and audio samples in this and all earlier fragments.
+    video: usize,
+    audio: usize,
+}
+
+/// Walks the fragments of an unfinished file with its own parser.
+fn fragments(b: &[u8]) -> Vec<Frag> {
+    let mut at = 48 + be32(b, 48) as usize;
+    let (mut video, mut audio, mut out) = (0, 0, Vec::new());
+    while at + 8 <= b.len() && &b[at + 4..at + 8] == b"moof" {
+        let moof = be32(b, at) as usize;
+        let end = at + moof + be32(b, at + moof) as usize;
+        for (_, traf) in boxes(&b[at + 8..at + moof]).iter().filter(|x| x.0 == "traf") {
+            let count = be32(get(traf, "trun"), 4) as usize;
+            if be32(get(traf, "tfhd"), 4) == 1 { video += count } else { audio += count }
+        }
+        out.push(Frag { start: at, end, video, audio });
+        at = end;
+    }
+    out
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn cut(name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir().join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn finished_file_has_a_complete_index_and_plays() {
+    let clip = clip();
+    let path = finished("plain.mp4", &clip);
+    let m = check(&path, &clip, clip.video.len(), clip.audio.len(), duration(&clip));
+    assert!(!m.tracks[0].co64);
+    check_with_ffmpeg(&path, clip.video.len(), clip.audio.len(), Some(duration(&clip)));
+}
+
+#[test]
+fn crashed_file_plays_and_recovery_completes_it() {
+    let clip = clip();
+    let path = crashed("crash.mp4", &clip);
+    let frags = fragments(&fs::read(&path).unwrap());
+    let last = frags.last().unwrap();
+    assert!(frags.len() >= 8, "{} fragments", frags.len());
+    assert_eq!(last.end as u64, fs::metadata(&path).unwrap().len());
+    assert!(last.video < clip.video.len(), "the newest frame is still waiting for its duration");
+    assert_eq!(decode_errors(&path), "", "the crashed file");
+    assert!(recover(&path).unwrap());
+    check(&path, &clip, last.video, last.audio, pts(last.video));
+    check_with_ffmpeg(&path, last.video, last.audio, None);
+    let bytes = fs::read(&path).unwrap();
+    assert!(!recover(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn cut_files_recover_to_the_last_complete_fragment() {
+    let clip = clip();
+    let bytes = fs::read(crashed("cuts-source.mp4", &clip)).unwrap();
+    let frags = fragments(&bytes);
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let cuts: Vec<usize> = frags.iter().map(|f| f.end).chain((0..40).map(|_| rng.below(bytes.len()))).collect();
+    for (k, &at) in cuts.iter().enumerate() {
+        let path = cut("cuts.mp4", &bytes[..at]);
+        let boundary = frags.iter().rev().find(|f| f.end <= at);
+        if k < frags.len() {
+            assert_eq!(decode_errors(&path), "", "cut at fragment end {at}");
+        }
+        let Some(f) = boundary else {
+            assert!(recover(&path).is_err(), "cut at {at} has no complete fragment");
+            assert_eq!(fs::read(&path).unwrap(), bytes[..at], "a failed recovery leaves the file alone");
+            continue;
+        };
+        assert!(recover(&path).unwrap(), "cut at {at}");
+        check(&path, &clip, f.video, f.audio, pts(f.video));
+        if k < frags.len() || k % 8 == 0 {
+            check_with_ffmpeg(&path, f.video, f.audio, None);
+        }
+    }
+}
+
+#[test]
+fn interrupted_finish_is_recovered_or_already_playable() {
+    let clip = clip();
+    let done = fs::read(finished("interrupted-done.mp4", &clip)).unwrap();
+    let unfinished = fs::read(crashed("interrupted-source.mp4", &clip)).unwrap();
+    // Everything up to the rewrite of the reserved box: the moov is complete, then cut at several points.
+    let mut base = done.clone();
+    base[32..48].copy_from_slice(&unfinished[32..48]);
+    let moov_at = parse(&dir().join("interrupted-done.mp4")).moov_at as usize;
+    let path = cut("interrupted.mp4", &base);
+    check_with_ffmpeg(&path, clip.video.len(), clip.audio.len(), Some(duration(&clip)));
+    for at in (0..6).map(|k| moov_at + (done.len() - moov_at) * k / 5).chain([moov_at + 3]) {
+        let path = cut("interrupted.mp4", &base[..at]);
+        assert!(recover(&path).unwrap(), "moov cut at {at}");
+        check(&path, &clip, clip.video.len(), clip.audio.len(), duration(&clip));
+    }
+}
+
+#[test]
+fn recovery_leaves_foreign_and_finished_files_alone() {
+    let clip = clip();
+    let path = finished("foreign-done.mp4", &clip);
+    let bytes = fs::read(&path).unwrap();
+    assert!(!recover(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    for (name, content) in [
+        ("foreign-empty", vec![]),
+        ("foreign-text", b"hello world, not a video".repeat(9)),
+        ("foreign-ftyp", bytes[..32].to_vec()),
+    ] {
+        let path = cut(name, &content);
+        assert!(matches!(recover(&path), Err(Error::Platform { .. })), "{name}");
+        assert_eq!(fs::read(&path).unwrap(), content);
+    }
+    assert!(recover(&dir().join("missing.mp4")).is_err());
+}
+
+#[test]
+fn a_changed_stream_asks_for_a_new_file() {
+    let clip = clip();
+    let path = dir().join("changed.mp4");
+    let mut w = writer(&path, &clip);
+    let key = |i: usize| VideoPacket { pts: pts(i), key: true, data: clip.video[i].0.clone() };
+    w.video(key(0)).unwrap();
+    w.video(VideoPacket { key: false, ..key(1) }).unwrap();
+    let mut other = key(12);
+    let sps = other.data.windows(5).position(|x| x == [0, 0, 0, 1, 0x67]).unwrap();
+    other.data[sps + 7] ^= 1;
+    assert!(matches!(w.video(other), Err(Error::StreamChanged)));
+    w.video(key(12)).unwrap();
+    w.finish(pts(13)).unwrap();
+    assert_eq!(parse(&path).tracks[0].at.len(), 3);
+}
+
+#[test]
+fn offsets_beyond_4_gib_use_co64() {
+    let clip = clip();
+    let bytes = fs::read(crashed("sparse-source.mp4", &clip)).unwrap();
+    let frags = fragments(&bytes);
+    let start = frags[0].start;
+    let gap = (4u64 << 30) + (512 << 20);
+    let path = dir().join("sparse.mp4");
+    let mut f = File::create(&path).unwrap();
+    // Without sparse files the 4.5 GiB gap would be written out; then the test is not worth its cost.
+    if cfg!(windows) {
+        let ok =
+            Command::new("fsutil").args(["sparse", "setflag"]).arg(&path).output().is_ok_and(|o| o.status.success());
+        if !ok {
+            return;
+        }
+    }
+    f.write_all(&bytes[..start]).unwrap();
+    f.write_all(&[&1u32.to_be_bytes()[..], b"free", &(16 + gap).to_be_bytes()].concat()).unwrap();
+    f.set_len(start as u64 + 16 + gap).unwrap();
+    f.seek(SeekFrom::End(0)).unwrap();
+    f.write_all(&bytes[start..]).unwrap();
+    drop(f);
+    let last = frags.last().unwrap();
+    assert!(recover(&path).unwrap());
+    let m = check(&path, &clip, last.video, last.audio, pts(last.video));
+    assert!(m.tracks[0].co64 && m.tracks[1].co64 && m.tracks[0].at[0].0 > u64::from(u32::MAX));
+    check_with_ffmpeg(&path, last.video, last.audio, None);
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn recovery_survives_corrupted_files() {
+    let clip = clip();
+    let crashed = fs::read(crashed("fuzz-source.mp4", &clip)).unwrap();
+    let finished = fs::read(finished("fuzz-done.mp4", &clip)).unwrap();
+    let frags = fragments(&crashed);
+    // The bytes that describe the file rather than carry samples.
+    let mut hot: Vec<usize> = (0..frags[0].start).collect();
+    hot.extend(frags.iter().flat_map(|f| f.start..f.start + 8 + 4 * 12 + 120));
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let path = dir().join("fuzz.mp4");
+    let (mut recovered, mut refused) = (0, 0);
+    for round in 0..4000 {
+        let mut b = if round % 8 == 0 { finished.clone() } else { crashed.clone() };
+        match rng.below(5) {
+            0 => (0..1 + rng.below(3)).for_each(|_| b[hot[rng.below(hot.len())]] = rng.next() as u8),
+            1 => {
+                let at = hot[rng.below(hot.len())].min(b.len() - 4);
+                let v = [0, 1, 8, u32::MAX, i32::MAX as u32, b.len() as u32, rng.next() as u32][rng.below(7)];
+                b[at..at + 4].copy_from_slice(&v.to_be_bytes());
+            }
+            2 => b.truncate(rng.below(b.len())),
+            3 => (0..1 + rng.below(3)).for_each(|_| {
+                let at = rng.below(b.len());
+                b[at] ^= 1 << rng.below(8);
+            }),
+            _ => {
+                let at = hot[rng.below(hot.len())].min(b.len() - 16);
+                b[at..at + 4 + rng.below(12)].fill(0);
+            }
+        }
+        fs::write(&path, &b).unwrap();
+        match recover(&path) {
+            Ok(true) => {
+                recovered += 1;
+                assert!(!recover(&path).unwrap(), "round {round}: a recovered file is complete");
+            }
+            Ok(false) => {}
+            Err(_) => {
+                refused += 1;
+                assert_eq!(fs::read(&path).unwrap(), b, "round {round}: a refused file stays as it is");
+            }
+        }
+    }
+    println!("fuzz: {recovered} recovered, {refused} refused");
+    assert!(recovered > 500 && refused > 500);
+}
