@@ -16,6 +16,7 @@ pub mod error;
 pub mod frame;
 pub mod mp4;
 pub mod platform;
+pub mod preview;
 pub mod schedule;
 pub mod session;
 pub mod soft;

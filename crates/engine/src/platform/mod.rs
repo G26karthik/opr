@@ -7,9 +7,12 @@
 //! windows() -> Result<Vec<Window>>                         visible, titled, not our own
 //! cameras() -> Result<Vec<Device>>
 //! microphones() -> Result<Vec<Device>>                     default first
+//! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised or gone
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
-//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera
+//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
+//! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;
+//!                                                          `area` is polled for the recorded region, `changed` gets each new layout
 //! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
 //! aac_encoder() -> Result<Box<dyn AacEncoder>>             AAC-LC, 48 kHz stereo

@@ -1,0 +1,366 @@
+//! What can be recorded: displays and windows, where they are, and a still picture of a display.
+
+use crate::{
+    Error, Result,
+    frame::{Image, Rect},
+    platform::{Display, Source, Window},
+};
+use std::{collections::HashMap, mem, ptr, slice};
+use windows::{
+    Win32::{
+        Devices::Display::*,
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::*,
+        },
+        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        System::Threading::{
+            GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
+};
+
+/// Makes the calling thread report physical pixels for as long as it lives, whatever the process
+/// manifest says; windows and monitors are otherwise scaled to a fake resolution.
+pub(super) struct Physical(DPI_AWARENESS_CONTEXT);
+
+impl Physical {
+    pub(super) fn enter() -> Self {
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for Physical {
+    fn drop(&mut self) {
+        unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
+
+pub fn displays() -> Result<Vec<Display>> {
+    let _physical = Physical::enter();
+    let names = friendly_names();
+    let mut displays = Vec::new();
+    for (i, (monitor, info)) in monitors()?.into_iter().enumerate() {
+        let id = utf16(&info.szDevice);
+        let (mut dpi, mut _y) = (96, 0);
+        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
+        displays.push(Display {
+            name: names.get(&id).cloned().unwrap_or_else(|| format!("Display {}", i + 1)),
+            id,
+            rect: rect(info.monitorInfo.rcMonitor),
+            scale: dpi as f32 / 96.0,
+            primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    displays.sort_by_key(|d| !d.primary);
+    Ok(displays)
+}
+
+/// Windows a user would call open: on screen, titled, not hidden on another virtual desktop.
+pub fn windows() -> Result<Vec<Window>> {
+    let mut handles: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
+        unsafe { (*(handles.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize)) }
+        .map_err(|e| Error::platform("Listing windows", e))?;
+
+    let (_physical, own) = (Physical::enter(), unsafe { GetCurrentProcessId() });
+    let mut apps = HashMap::new();
+    let mut windows = Vec::new();
+    for hwnd in handles {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let mut cloaked = 0u32;
+        let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4) };
+        let (mut title, mut class) = ([0; 512], [0; 64]);
+        unsafe { GetWindowTextW(hwnd, &mut title) };
+        unsafe { GetClassNameW(hwnd, &mut class) };
+        let (title, class) = (utf16(&title), utf16(&class));
+        let tool = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if pid == own
+            || cloaked != 0
+            || tool
+            || title.is_empty()
+            || class == "Progman" // the desktop itself
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+            || frame_bounds(hwnd).is_none_or(|r| r.w == 0 || r.h == 0)
+        {
+            continue;
+        }
+        let app = apps.entry(pid).or_insert_with(|| app_name(pid)).clone();
+        windows.push(Window { id: hwnd.0 as u64, title, app });
+    }
+    Ok(windows)
+}
+
+/// Where the source is now on the virtual desktop, in physical pixels; `None` when it is
+/// minimised, hidden or gone.
+pub fn source_rect(source: &Source) -> Option<Rect> {
+    let _physical = Physical::enter();
+    match source {
+        Source::Display(id) => display_rect(id),
+        Source::Region(id, r) => display_rect(id).map(|d| Rect { x: d.x + r.x, y: d.y + r.y, ..*r }),
+        Source::Window(id) => {
+            let hwnd = HWND(*id as _);
+            let gone = !unsafe { IsWindow(Some(hwnd)) }.as_bool()
+                || unsafe { IsIconic(hwnd) }.as_bool()
+                || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+            if gone { None } else { frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0) }
+        }
+    }
+}
+
+/// An opaque copy of the display as it looks now.
+pub fn screenshot(display: &str) -> Result<Image> {
+    let _physical = Physical::enter();
+    let fail = |e| Error::platform("Capturing the screen", e);
+    let rect = display_rect(display).ok_or(Error::SourceClosed)?;
+    let screen = unsafe { CreateDCW(w!("DISPLAY"), &HSTRING::from(display), PCWSTR::null(), None) };
+    if screen.is_invalid() {
+        return Err(Error::SourceClosed);
+    }
+    let mut copy = Dib::new(rect.w, rect.h)?;
+    // CAPTUREBLT includes layered windows; the camera bubble opts out of capture by itself.
+    let blit = unsafe { BitBlt(copy.dc, 0, 0, rect.w as i32, rect.h as i32, Some(screen), 0, 0, SRCCOPY | CAPTUREBLT) };
+    let _ = unsafe { DeleteDC(screen) };
+    blit.map_err(fail)?;
+    let mut data = copy.pixels().to_vec();
+    data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255); // GDI leaves alpha at zero
+    Ok(Image { w: rect.w, h: rect.h, data })
+}
+
+/// A top-down 32-bit bitmap in memory, for GDI to draw into and for the layered window to show.
+pub(super) struct Dib {
+    pub(super) dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u8,
+    w: u32,
+    h: u32,
+}
+
+impl Dib {
+    pub(super) fn new(w: u32, h: u32) -> Result<Self> {
+        let fail = |e| Error::platform("Creating a bitmap", e);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = ptr::null_mut();
+        let bitmap = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.map_err(fail)?;
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let previous = unsafe { SelectObject(dc, bitmap.into()) };
+        Ok(Self { dc, bitmap, previous, bits: bits.cast(), w, h })
+    }
+
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    pub(super) fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the section is w * h * 4 bytes and lives as long as `self`.
+        unsafe { slice::from_raw_parts_mut(self.bits, self.w as usize * self.h as usize * 4) }
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+fn monitors() -> Result<Vec<(HMONITOR, MONITORINFOEXW)>> {
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, handles: LPARAM) -> BOOL {
+        unsafe { (*(handles.0 as *mut Vec<HMONITOR>)).push(m) };
+        true.into()
+    }
+    unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut handles as *mut _ as isize)) }
+        .ok()
+        .map_err(|e| Error::platform("Listing displays", e))?;
+    let mut monitors = Vec::new();
+    for m in handles {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(m, &mut info as *mut _ as _) }.as_bool() {
+            monitors.push((m, info));
+        }
+    }
+    Ok(monitors)
+}
+
+fn display_rect(id: &str) -> Option<Rect> {
+    monitors().ok()?.into_iter().find(|(_, i)| utf16(&i.szDevice) == id).map(|(_, i)| rect(i.monitorInfo.rcMonitor))
+}
+
+/// Monitor names by GDI device name; unnamed external monitors are missing.
+fn friendly_names() -> HashMap<String, String> {
+    let (mut paths, mut modes) = (0, 0);
+    if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) } != Default::default() {
+        return HashMap::new();
+    }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+    let (mut n_paths, mut n_modes) = (paths.len() as u32, modes.len() as u32);
+    let queried = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut n_paths,
+            paths.as_mut_ptr(),
+            &mut n_modes,
+            modes.as_mut_ptr(),
+            None,
+        )
+    };
+    if queried != Default::default() {
+        return HashMap::new();
+    }
+    let header = |kind, size, adapter, id| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        r#type: kind,
+        size: size as u32,
+        adapterId: adapter,
+        id,
+    };
+    paths[..n_paths as usize]
+        .iter()
+        .filter_map(|p| {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header = header(
+                DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                mem::size_of_val(&source),
+                p.sourceInfo.adapterId,
+                p.sourceInfo.id,
+            );
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header = header(
+                DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                mem::size_of_val(&target),
+                p.targetInfo.adapterId,
+                p.targetInfo.id,
+            );
+            let ok = |h: *mut DISPLAYCONFIG_DEVICE_INFO_HEADER| unsafe { DisplayConfigGetDeviceInfo(h) } == 0;
+            let (ok_source, ok_target) = (ok(&mut source.header), ok(&mut target.header));
+            let mut name = utf16(&target.monitorFriendlyDeviceName);
+            if name.is_empty() && target.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL {
+                name = "Built-in display".into(); // laptop panels carry no name in their EDID
+            }
+            (ok_source && ok_target && !name.is_empty()).then(|| (utf16(&source.viewGdiDeviceName), name))
+        })
+        .collect()
+}
+
+/// The visible frame, without the invisible resize border Windows 10 and 11 add around windows.
+fn frame_bounds(hwnd: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, mem::size_of::<RECT>() as u32)
+    }
+    .ok()?;
+    Some(rect(r))
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect { x: r.left, y: r.top, w: (r.right - r.left) as u32, h: (r.bottom - r.top) as u32 }
+}
+
+fn utf16(text: &[u16]) -> String {
+    String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+}
+
+/// The description in the executable's version resource, else the file name without extension.
+fn app_name(pid: u32) -> String {
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    let found = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len) };
+    let _ = unsafe { CloseHandle(process) };
+    if found.is_err() {
+        return String::new();
+    }
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    description(&path)
+        .or_else(|| std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+fn description(path: &str) -> Option<String> {
+    let path = HSTRING::from(path);
+    let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
+    let mut block = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(&path, None, size, block.as_mut_ptr().cast()) }.ok()?;
+    let query = |sub: &HSTRING| {
+        let (mut data, mut len) = (ptr::null_mut(), 0);
+        unsafe { VerQueryValueW(block.as_ptr().cast(), sub, &mut data, &mut len) }
+            .as_bool()
+            .then_some((data as *const u16, len as usize))
+    };
+    // The first listed language and code page, as Explorer shows it.
+    let (translation, _) = query(&HSTRING::from("\\VarFileInfo\\Translation"))?;
+    let [lang, page] = unsafe { *(translation as *const [u16; 2]) };
+    let (text, len) = query(&HSTRING::from(format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription")))?;
+    let text = utf16(unsafe { slice::from_raw_parts(text, len) });
+    (!text.trim().is_empty()).then(|| text.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_display_is_first_and_in_physical_pixels() {
+        let displays = displays().unwrap();
+        let primary = &displays[0];
+        assert!(primary.primary && primary.rect.w >= 640 && primary.scale >= 1.0, "{displays:?}");
+        assert_eq!(displays.iter().filter(|d| d.primary).count(), 1);
+        // The test process is DPI-unaware; sizes must still be physical (and so not 1536x864 at 125%).
+        assert!(primary.rect.w as f32 / primary.scale >= 640.0);
+        assert_eq!(source_rect(&Source::Display(primary.id.clone())), Some(primary.rect));
+    }
+
+    #[test]
+    fn screenshot_is_the_size_of_the_display_and_opaque() {
+        let display = &displays().unwrap()[0];
+        let image = screenshot(&display.id).unwrap();
+        assert_eq!((image.w, image.h), (display.rect.w, display.rect.h));
+        assert!(image.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert!(matches!(screenshot("\\\\.\\NOPE"), Err(Error::SourceClosed)));
+    }
+
+    #[test]
+    fn region_is_relative_to_its_display_and_a_missing_window_has_no_rect() {
+        let display = &displays().unwrap()[0];
+        let r = Rect { x: 10, y: 20, w: 30, h: 40 };
+        let moved = source_rect(&Source::Region(display.id.clone(), r)).unwrap();
+        assert_eq!((moved.x, moved.y, moved.w, moved.h), (display.rect.x + 10, display.rect.y + 20, 30, 40));
+        assert_eq!(source_rect(&Source::Window(0xDEAD_BEEF)), None);
+    }
+
+    #[test]
+    fn listed_windows_have_titles_and_rects() {
+        // A desktop session always has Explorer or a terminal; skip on a headless runner.
+        let windows = windows().unwrap();
+        for w in &windows {
+            assert!(!w.title.is_empty());
+            assert!(source_rect(&Source::Window(w.id)).is_none_or(|r| r.w > 0));
+        }
+    }
+}
