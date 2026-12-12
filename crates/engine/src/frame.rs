@@ -58,7 +58,7 @@ pub struct Nv12 {
 
 impl Nv12 {
     pub fn new(w: u32, h: u32) -> Self {
-        assert!(w % 2 == 0 && h % 2 == 0, "NV12 needs even dimensions, got {w}x{h}");
+        assert!(w.is_multiple_of(2) && h.is_multiple_of(2), "NV12 needs even dimensions, got {w}x{h}");
         let luma = (w * h) as usize;
         let mut data = vec![16; luma * 3 / 2];
         data[luma..].fill(128);
