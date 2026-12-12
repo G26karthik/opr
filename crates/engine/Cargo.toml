@@ -1,0 +1,10 @@
+[package]
+name = "opr-engine"
+description = "Recording engine: capture, composition, encoding and MP4 writing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
