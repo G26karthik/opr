@@ -37,6 +37,8 @@ const POLL: Duration = Duration::from_micros(300);
 /// 100 ns units per nanosecond.
 const UNIT: i64 = 100;
 const BT709: u32 = 1;
+/// The pixel rate (1080p60) up to which the encoders were measured to stay real time with the effort below.
+const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
 
 struct Startup;
@@ -138,6 +140,18 @@ fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windo
     }
 }
 
+/// How much work an encoder may spend per frame (AVEncCommonQualityVsSpeed, 0..=100): at the same
+/// quantiser it makes smaller files of the same quality (docs/research/windows.md, section G). Each
+/// value is the cheapest setting of the best band measured; `None` leaves an encoder at its default.
+fn effort(gpu: Option<&Gpu>) -> Option<u32> {
+    match gpu.map(|g| g.vendor) {
+        Some(0x1002) => Some(66),  // AMD: -11 % on scrolling
+        Some(0x10DE) => Some(100), // NVIDIA: -10 %
+        None => Some(50),          // Microsoft software encoder: -62 %
+        Some(_) => None,
+    }
+}
+
 /// The quality setting (0..=100) of the Microsoft encoder that gives a quantiser, measured at 1080p.
 fn quality_for(qp: u8) -> u32 {
     const TABLE: [(u8, u32); 6] = [(16, 100), (19, 90), (24, 70), (30, 50), (36, 30), (41, 10)];
@@ -212,6 +226,9 @@ impl Encoder {
         let _ = set(&codec, &CODECAPI_AVEncH264CABACEnable, true);
         // Only the scheduler makes key frames.
         let _ = set(&codec, &CODECAPI_AVEncMPVGOPSize, u32::MAX);
+        if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET) {
+            let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
+        }
         unsafe {
             mft.SetOutputType(0, &media_type(MFVideoFormat_H264, size, fps, false).map_err(&err)?, 0).map_err(&err)?;
             mft.SetInputType(0, &media_type(MFVideoFormat_NV12, size, fps, true).map_err(&err)?, 0).map_err(&err)?;
