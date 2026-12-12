@@ -234,7 +234,7 @@ impl Composer {
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetSamplers(0, Some(&[Some(self.bilinear.clone())]));
         }
-        let mut source = &screen.srv;
+        let mut source = screen.view();
         if layers.is_empty() && screen.size == self.out {
             self.sprites.clear();
             self.scene_ok = false;
@@ -306,7 +306,7 @@ impl Composer {
             unsafe { self.ctx.CopyResource(&self.scene, &screen.tex) };
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
-            self.draw(&self.ps.scale, &screen.srv, &self.scene_rtv, fit(screen.size, self.out), false);
+            self.draw(&self.ps.scale, screen.view(), &self.scene_rtv, fit(screen.size, self.out), false);
         }
         for s in &self.sprites {
             let (w, h) = (s.image.w as i32, s.image.h as i32);
@@ -379,7 +379,7 @@ mod tests {
             texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some(pixels)).unwrap();
         let mut srv = None;
         unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
-        let screen = Screen { tex, srv: srv.unwrap(), size };
+        let screen = Screen { tex, srv, size };
         let target = Target::new(&gpu, out).expect("WARP renders to NV12");
         Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
 

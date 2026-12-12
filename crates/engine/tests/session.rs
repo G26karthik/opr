@@ -209,8 +209,10 @@ fn a_driver_reset_continues_in_a_second_file() {
     assert!(recording.warning.unwrap().contains("graphics driver"));
     if let (Some(first), Some(second)) = (probe(&recording.files[0], "v"), probe(&recording.files[1], "v")) {
         assert!(first.1 == 15 && close(first.0 + second.0, duration, 0.1), "{first:?} {second:?} {duration}");
-        let audio = probe(&recording.files[1], "a").unwrap();
-        assert!(close(audio.0, second.0, 0.05), "{audio:?} {second:?}");
+        let (a, b) = (probe(&recording.files[0], "a").unwrap(), probe(&recording.files[1], "a").unwrap());
+        assert!(close(a.0, first.0, 0.05) && close(b.0, second.0, 0.05), "{a:?} {first:?}, {b:?} {second:?}");
+        let expected = duration * 48000.0 / 1024.0;
+        assert!((a.1 + b.1) as f64 >= expected, "{a:?} {b:?}: no sound is lost between the files");
     }
 }
 
@@ -260,11 +262,59 @@ fn devices_that_cannot_open_fail_the_start_without_leaving_a_file() {
 }
 
 #[test]
-fn an_unwritable_folder_is_reported() {
+fn an_unwritable_folder_fails_the_start() {
     let path = output("missing").with_file_name("no/such/folder.mp4");
-    let recorder = Recorder::start(config(&path, Box::new(|| Ok(Box::new(replay()))))).unwrap();
+    let started = Recorder::start(config(&path, Box::new(|| Ok(Box::new(replay())))));
+    assert!(matches!(started, Err(Error::Io(_))));
+}
+
+/// Hardware encoders return a packet only when the next frame arrives, which on a static screen
+/// takes a second. The sound of that second must not be lost, or everything after it is early.
+#[test]
+fn a_late_first_packet_costs_no_audio() {
+    struct Late {
+        replay: Replay,
+        held: Option<i64>,
+    }
+    impl VideoPath for Late {
+        fn update(&mut self) -> Result<bool> {
+            Ok(self.replay.encoded == 0 && self.held.is_none()) // one picture, then a static screen
+        }
+        fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+            match self.held.replace(pts) {
+                Some(previous) => self.replay.encode(layers, previous, hint, sink),
+                None => Ok(()),
+            }
+        }
+        fn finish(&mut self, sink: PacketSink) -> Result<()> {
+            let hint = FrameHint { key: true, qp: 28 };
+            self.held.take().map_or(Ok(()), |pts| self.replay.encode(&[], pts, hint, sink))
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            "late".into()
+        }
+    }
+    let path = output("late");
+    let video = || Ok(Box::new(Late { replay: replay(), held: None }) as _);
+    let recorder = Recorder::start(Config { microphone: tone(u32::MAX), ..config(&path, Box::new(video)) }).unwrap();
+    sleep(Duration::from_millis(1800));
+    let duration = recorder.status().duration.as_secs_f64();
+    recorder.stop().unwrap();
+    if let Some(audio) = probe(&path, "a") {
+        assert!(audio.1 as f64 >= duration * 48000.0 / 1024.0, "{audio:?} in {duration} s");
+    }
+}
+
+#[test]
+fn a_hanging_driver_cannot_keep_the_file_open() {
+    let path = output("hang");
+    let video = || Ok(Box::new(Replay { encode_time: Duration::from_secs(3600), fail_after: 1, ..replay() }) as _);
+    let recorder = Recorder::start(config(&path, Box::new(video))).unwrap();
     sleep(Duration::from_millis(300));
-    let status = recorder.status();
-    assert!(status.finished && status.warning.is_some(), "{status:?}");
-    assert!(recorder.stop().is_err());
+    let begin = std::time::Instant::now();
+    let _ = recorder.stop(); // nothing was encoded, so there is no video to save
+    assert!(begin.elapsed() < Duration::from_secs(8), "{:?}", begin.elapsed());
 }

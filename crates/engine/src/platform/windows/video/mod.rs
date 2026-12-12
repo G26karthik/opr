@@ -3,6 +3,7 @@
 
 mod capture;
 mod compose;
+mod cpu;
 mod device;
 mod encode;
 #[cfg(test)]
@@ -13,6 +14,7 @@ use crate::{
     Error, Result,
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
+    soft::SoftwarePath,
     video::{FrameHint, PacketSink, VideoPath, output_size},
 };
 use capture::{Capture, Item};
@@ -21,9 +23,8 @@ use device::{Gpu, Output};
 use encode::Encoder;
 use windows::Win32::Foundation::HWND;
 
-/// Opens the best path that works here: GPU and hardware encoder, GPU and software encoder, WARP
-/// and software encoder. Each candidate really encodes a test frame, because some drivers only
-/// fail then.
+/// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
+/// GPU path really encodes a test frame, because some drivers only fail then.
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     init_com();
     let (output, item, region) = resolve(&request.source)?;
@@ -34,34 +35,45 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     }
     let crop = region.map(|r| clamp(r, full)).transpose()?;
     let source = crop.map_or(full, |c| (c.w, c.h));
-    let ladder: &[(bool, bool)] =
-        if request.software { &[(false, false)] } else { &[(true, true), (true, false), (false, false)] };
-    let mut failures = Vec::new();
-    for &(gpu_hardware, encoder_hardware) in ladder {
-        let size = output_size(source, request.quality, !(gpu_hardware && encoder_hardware));
-        let attempt = || -> Result<Pipeline> {
-            let gpu = if gpu_hardware { Gpu::on(&output.adapter)? } else { Gpu::warp()? };
-            let mut encoder = Encoder::open(&gpu, encoder_hardware, size, request.fps)?;
-            encoder.test()?;
-            let capture = Capture::open(&gpu, item, crop, request.cursor, request.fps)?;
-            let composer = Composer::new(&gpu, size)?;
-            Ok(Pipeline {
-                name: format!("WGC, {}, {}", gpu.name, encoder.name),
-                encoder,
-                composer,
-                capture,
-                gpu,
-                size,
-                fresh: true,
-            })
-        };
-        match attempt() {
+    let mut failure = None;
+    if !request.software {
+        let size = output_size(source, request.quality, false);
+        match open_gpu(&output, item, crop, size, request) {
             Ok(pipeline) => return Ok(Box::new(pipeline)),
             Err(e @ (Error::SourceClosed | Error::PermissionDenied(_))) => return Err(e),
-            Err(e) => failures.push(e.to_string()),
+            Err(e) => failure = Some(e),
         }
     }
-    Err(Error::platform("Opening the video path", failures.join("; ")))
+    let size = output_size(source, request.quality, true);
+    let capture = cpu::WgcCpu::open(item, crop, request.cursor, request.fps)?;
+    let encoder = cpu::SoftMft::open(size, request.fps).map_err(|e| match failure {
+        Some(gpu) => Error::platform("Opening the video path", format!("{gpu}; {e}")),
+        None => e,
+    })?;
+    Ok(Box::new(SoftwarePath::new(capture, encoder, size.0, size.1)))
+}
+
+fn open_gpu(
+    output: &Output,
+    item: Item,
+    crop: Option<Rect>,
+    size: (u32, u32),
+    request: &VideoRequest,
+) -> Result<Pipeline> {
+    let gpu = Gpu::on(&output.adapter)?;
+    let mut encoder = Encoder::open(Some(&gpu), size, request.fps)?;
+    encoder.test()?;
+    let capture = Capture::open(&gpu, item, crop, request.cursor, request.fps, false)?;
+    let composer = Composer::new(&gpu, size)?;
+    Ok(Pipeline {
+        name: format!("WGC, {}, {}", gpu.name, encoder.name),
+        encoder,
+        composer,
+        capture,
+        gpu,
+        size,
+        fresh: true,
+    })
 }
 
 /// The monitor or window to capture, the adapter that drives it, and the requested region.

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     Error, Result,
+    frame::Nv12,
     platform::windows::init_com,
     video::{FrameHint, PacketSink, VideoPacket},
 };
@@ -18,12 +19,12 @@ use std::{
 };
 use windows::{
     Win32::{
-        Graphics::Direct3D11::{
-            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-            ID3D11DeviceContext, ID3D11Texture2D,
-        },
+        Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
-        System::{Com::CoTaskMemFree, Variant::VARIANT},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
+            Variant::VARIANT,
+        },
     },
     core::{GUID, Interface},
 };
@@ -56,16 +57,12 @@ impl Drop for Startup {
 
 pub(super) struct Encoder {
     mft: IMFTransform,
-    activate: IMFActivate,
     codec: ICodecAPI,
     /// Asynchronous encoders announce what they want and what they have through events.
     events: Option<IMFMediaEventGenerator>,
-    ctx: ID3D11DeviceContext,
+    /// Hardware: textures to draw into, and a sample around each. Software: none.
     targets: Vec<Target>,
-    /// Hardware: a sample around every target.
     samples: Vec<IMFSample>,
-    /// Software: where the picture is read back.
-    readback: Option<ID3D11Texture2D>,
     /// The buffer for packets, for encoders that do not provide their own.
     out: Option<IMFSample>,
     free: Vec<usize>,
@@ -88,12 +85,12 @@ fn pack(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
-fn candidates(gpu: &Gpu, hardware: bool) -> Result<Vec<IMFActivate>> {
+fn candidates(gpu: Option<&Gpu>) -> Result<Vec<IMFActivate>> {
     let err = fail("Looking for an H.264 encoder");
     let h264 = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
     let (mut found, mut count) = (std::ptr::null_mut(), 0);
     unsafe {
-        if let (true, Some(luid)) = (hardware, gpu.luid) {
+        if let Some(luid) = gpu.and_then(|g| g.luid) {
             // Only the encoder of the adapter that composes can read its textures.
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 1).map_err(&err)?;
@@ -156,22 +153,20 @@ fn quality_for(qp: u8) -> u32 {
 }
 
 impl Encoder {
-    /// Opens the first encoder that accepts the settings.
-    pub fn open(gpu: &Gpu, hardware: bool, size: (u32, u32), fps: u32) -> Result<Self> {
+    /// Opens the first encoder that accepts the settings: the hardware encoder of `gpu`, fed with its
+    /// textures, or without a GPU the software encoder, fed from memory.
+    pub fn open(gpu: Option<&Gpu>, size: (u32, u32), fps: u32) -> Result<Self> {
         let mut last = Error::Unsupported("there is no H.264 encoder".into());
-        for activate in candidates(gpu, hardware)? {
-            match Self::configure(gpu, activate.clone(), hardware, size, fps) {
+        for activate in candidates(gpu)? {
+            match Self::configure(gpu, &activate, size, fps) {
                 Ok(encoder) => return Ok(encoder),
-                Err(e) => {
-                    let _ = unsafe { activate.ShutdownObject() };
-                    last = e;
-                }
+                Err(e) => last = e,
             }
         }
         Err(last)
     }
 
-    fn configure(gpu: &Gpu, activate: IMFActivate, hardware: bool, size: (u32, u32), fps: u32) -> Result<Self> {
+    fn configure(gpu: Option<&Gpu>, activate: &IMFActivate, size: (u32, u32), fps: u32) -> Result<Self> {
         let err = fail("Starting the H.264 encoder");
         let startup = Startup::new()?;
         let mut name = windows::core::PWSTR::null();
@@ -184,14 +179,17 @@ impl Encoder {
             },
             Err(_) => "H.264".into(),
         };
-        let mft: IMFTransform = unsafe { activate.ActivateObject() }.map_err(&err)?;
+        // Creating it from the class id skips the activation object, which costs 140 ms and would hand the
+        // same instance, with its settings, to the next session.
+        let clsid = unsafe { activate.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.map_err(&err)?;
+        let mft: IMFTransform = unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }.map_err(&err)?;
         let attributes = unsafe { mft.GetAttributes() }.ok();
         let asynchronous =
             attributes.as_ref().is_some_and(|a| unsafe { a.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) == 1);
         if let (true, Some(a)) = (asynchronous, &attributes) {
             unsafe { a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) }.map_err(&err)?;
         }
-        let manager = if hardware {
+        let manager = if let Some(gpu) = gpu {
             let (mut token, mut manager) = (0, None);
             unsafe {
                 MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(&err)?;
@@ -233,37 +231,27 @@ impl Encoder {
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
 
-        let count = if hardware { SLOTS } else { 1 };
-        let targets = (0..count).map(|_| Target::new(gpu, size)).collect::<Result<Vec<_>>>()?;
+        let mut targets = Vec::new();
         let mut samples = Vec::new();
-        let mut readback = None;
-        if hardware {
-            for target in &targets {
+        if let Some(gpu) = gpu {
+            for _ in 0..SLOTS {
+                let target = Target::new(gpu, size)?;
                 let buffer =
                     unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false) }.map_err(&err)?;
                 unsafe { buffer.SetCurrentLength(size.0 * size.1 * 3 / 2) }.map_err(&err)?;
                 let sample = unsafe { MFCreateSample() }.map_err(&err)?;
                 unsafe { sample.AddBuffer(&buffer) }.map_err(&err)?;
+                targets.push(target);
                 samples.push(sample);
             }
-        } else {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            unsafe { targets[0].tex.GetDesc(&mut desc) };
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            unsafe { gpu.dev.CreateTexture2D(&desc, None, Some(&mut readback)) }.map_err(&err)?;
         }
         Ok(Self {
             events: if asynchronous { mft.cast().ok() } else { None },
             mft,
-            activate,
             codec,
-            ctx: gpu.ctx.clone(),
-            free: (0..count).collect(),
+            free: (0..targets.len()).collect(),
             targets,
             samples,
-            readback,
             out,
             slot: None,
             flight: VecDeque::new(),
@@ -278,8 +266,8 @@ impl Encoder {
         })
     }
 
-    pub fn is_hardware(&self) -> bool {
-        self.readback.is_none()
+    fn is_hardware(&self) -> bool {
+        !self.targets.is_empty()
     }
 
     /// The texture to draw the next frame into. Waits while the encoder still holds all of them.
@@ -292,13 +280,36 @@ impl Encoder {
 
     /// Encodes what was drawn into the texture from `acquire`.
     pub fn submit(&mut self, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
-        let err = fail("Encoding video");
         let slot = self.slot.take().expect("acquire comes first");
-        let hardware = self.is_hardware();
-        let sample = if hardware { self.samples[slot].clone() } else { self.read_back(slot)? };
-        if hardware {
-            self.wait_until(sink, |e| e.credits > 0)?;
-        }
+        let sample = self.samples[slot].clone();
+        self.wait_until(sink, |e| e.credits > 0)?;
+        self.feed(&sample, pts, hint)?;
+        self.flight.push_back((pts, Some(slot)));
+        self.pump(sink)
+    }
+
+    /// Encodes a picture in system memory with a software encoder.
+    pub fn submit_memory(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        let err = fail("Encoding video");
+        let sample = unsafe {
+            let buffer = MFCreateMemoryBuffer(frame.data.len() as u32).map_err(&err)?;
+            let mut dst = std::ptr::null_mut();
+            buffer.Lock(&mut dst, None, None).map_err(&err)?;
+            std::ptr::copy_nonoverlapping(frame.data.as_ptr(), dst, frame.data.len());
+            buffer.Unlock().map_err(&err)?;
+            buffer.SetCurrentLength(frame.data.len() as u32).map_err(&err)?;
+            let sample = MFCreateSample().map_err(&err)?;
+            sample.AddBuffer(&buffer).map_err(&err)?;
+            sample
+        };
+        self.feed(&sample, pts, hint)?;
+        self.flight.push_back((pts, None));
+        while self.pull(&mut *sink)? {}
+        Ok(())
+    }
+
+    fn feed(&mut self, sample: &IMFSample, pts: i64, hint: FrameHint) -> Result<()> {
+        let err = fail("Encoding video");
         if hint.key {
             set(&self.codec, &CODECAPI_AVEncVideoForceKeyFrame, 1u32).map_err(&err)?;
         }
@@ -310,19 +321,10 @@ impl Encoder {
         unsafe {
             sample.SetSampleTime(pts / UNIT).map_err(&err)?;
             sample.SetSampleDuration(self.duration).map_err(&err)?;
-            self.mft.ProcessInput(0, &sample, 0).map_err(&err)?;
+            self.mft.ProcessInput(0, sample, 0).map_err(&err)?;
         }
         self.credits = self.credits.saturating_sub(1);
-        if hardware {
-            self.flight.push_back((pts, Some(slot)));
-            self.pump(sink)
-        } else {
-            // The readback copied the picture, so the texture is free at once.
-            self.flight.push_back((pts, None));
-            self.free.push(slot);
-            while self.pull(&mut *sink)? {}
-            Ok(())
-        }
+        Ok(())
     }
 
     pub fn finish(&mut self, sink: PacketSink) -> Result<()> {
@@ -332,32 +334,6 @@ impl Encoder {
         } else {
             while self.pull(&mut *sink)? {}
             Ok(())
-        }
-    }
-
-    /// Copies the NV12 texture of `slot` into a new system memory sample.
-    fn read_back(&self, slot: usize) -> Result<IMFSample> {
-        let err = fail("Reading the picture back");
-        let staging = self.readback.as_ref().expect("software encoders read back");
-        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-        unsafe {
-            self.ctx.CopyResource(staging, &self.targets[slot].tex);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(&err)?;
-            let pitch = mapped.RowPitch as usize;
-            let buffer = MFCreateMemoryBuffer((w * h * 3 / 2) as u32).map_err(&err)?;
-            let mut dst = std::ptr::null_mut();
-            buffer.Lock(&mut dst, None, None).map_err(&err)?;
-            // The chroma plane follows the luma plane in the mapping, `pitch` bytes per row.
-            for row in 0..h * 3 / 2 {
-                std::ptr::copy_nonoverlapping(mapped.pData.cast::<u8>().add(row * pitch), dst.add(row * w), w);
-            }
-            buffer.Unlock().map_err(&err)?;
-            self.ctx.Unmap(staging, 0);
-            buffer.SetCurrentLength((w * h * 3 / 2) as u32).map_err(&err)?;
-            let sample = MFCreateSample().map_err(&err)?;
-            sample.AddBuffer(&buffer).map_err(&err)?;
-            Ok(sample)
         }
     }
 
@@ -439,15 +415,23 @@ impl Encoder {
         Ok(true)
     }
 
-    /// Encodes a test frame and checks that a packet comes out, then returns to the state of a new encoder.
+    /// Encodes test frames and checks that packets come out, then returns to the state of a new encoder.
     pub fn test(&mut self) -> Result<()> {
         let mut packets = 0;
         let mut sink = |_: VideoPacket| {
             packets += 1;
             Ok(())
         };
-        self.acquire(&mut sink)?;
-        self.submit(0, FrameHint { key: true, qp: 30 }, &mut sink)?;
+        let hint = FrameHint { key: true, qp: 30 };
+        if self.is_hardware() {
+            // As many as are ever in flight: an encoder that wants more before it answers would stall.
+            for i in 0..SLOTS as i64 {
+                self.acquire(&mut sink)?;
+                self.submit(i * self.duration * UNIT, hint, &mut sink)?;
+            }
+        } else {
+            self.submit_memory(&Nv12::new(self.size.0, self.size.1), 0, hint, &mut sink)?;
+        }
         self.finish(&mut sink)?;
         if packets == 0 {
             return Err(Error::platform("Starting the H.264 encoder", "it accepted a picture and returned nothing"));
@@ -455,6 +439,8 @@ impl Encoder {
         let err = fail("Starting the H.264 encoder");
         unsafe {
             self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(&err)?;
+            // Requests from before the flush are void.
+            while self.events.as_ref().is_some_and(|e| e.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok()) {}
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
         (self.credits, self.drained) = (0, false);
@@ -469,8 +455,6 @@ impl Drop for Encoder {
         unsafe {
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
-            // Activating the same object again would hand out this instance with its settings.
-            let _ = self.activate.ShutdownObject();
         }
     }
 }
