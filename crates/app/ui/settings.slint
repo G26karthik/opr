@@ -147,6 +147,7 @@ export component Settings inherits VerticalLayout {
         content-height: body.preferred-height;
         content-y <=> State.settings-scroll;
         body := VerticalLayout {
+            x: 0px;
             width: parent.width - 14px;
             spacing: 0px;
             Heading { text: "Recording"; }
@@ -178,7 +179,7 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Save to";
-                Text { text: State.folder; color: Theme.ink-soft; overflow: elide; vertical-alignment: center; width: 150px; accessible-role: text; accessible-label: "Save folder " + State.folder; }
+                Text { text: State.folder-short; color: Theme.ink-soft; overflow: elide; horizontal-alignment: right; vertical-alignment: center; width: 150px; accessible-role: text; accessible-label: "Save folder"; accessible-description: State.folder; accessible-value: State.folder; }
                 Button { text: "Change"; cross-axis-self-alignment: center; clicked => { State.choose-folder(); } }
             }
             Row { label: "Show the mouse cursor"; Switch { label: "Show the mouse cursor"; checked <=> State.cursor; cross-axis-self-alignment: center; toggled => { State.edited(Field.cursor); } } }

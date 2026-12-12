@@ -21,10 +21,11 @@ export component Icon inherits Path {
 
 export component FocusRing inherits Rectangle {
     in property <bool> show;
+    in property <brush> tone: Theme.ink;
     in property <length> radius: 12px;
     border-radius: radius + 3px;
     border-width: show ? 2px : 0px;
-    border-color: Theme.ink;
+    border-color: tone;
     background: transparent;
 }
 
@@ -35,6 +36,8 @@ export component Pressable inherits Rectangle {
     out property <bool> hovered: touch.has-hover && enabled;
     out property <bool> pressed: touch.pressed && enabled;
     out property <bool> focused: fs.has-focus;
+    /// A control that draws a different focus ring leaves this one off.
+    in property <bool> ring: true;
     callback clicked();
     forward-focus: fs;
     border-radius: radius;
@@ -57,7 +60,7 @@ export component Pressable inherits Rectangle {
         mouse-cursor: enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
-    FocusRing { show: root.focused; radius: root.radius; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
+    FocusRing { show: root.focused && root.ring; radius: root.radius; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
 }
 
 // A square icon button. `on` inverts its tone.
@@ -86,7 +89,7 @@ export component Button inherits Pressable {
     in property <string> text;
     in property <string> glyph;
     in property <int> kind: 0;
-    property <color> ink: kind == 1 ? Theme.on-ink : kind == 2 ? Theme.record : Theme.ink;
+    property <color> ink: kind == 1 ? Theme.on-ink : kind == 2 ? Theme.record-ink : Theme.ink;
     min-width: content.min-width;
     height: 36px;
     accessible-role: button;
@@ -356,12 +359,14 @@ export component Shutter inherits Pressable {
     radius: size / 2;
     accessible-role: button;
     accessible-label: label;
+    ring: false;
     border-width: 2px;
     border-color: Theme.ink;
     background: transparent;
     disc := Rectangle {
         visible: root.number == "";
-        width: square || busy ? size * 0.34 : size * 0.833;
+        // 4 px of ground between the disc and the ring, and a press shrinks the disc.
+        width: (square || busy ? size * 0.34 : size - 12px) * (root.pressed ? 0.92 : 1);
         height: self.width;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -382,4 +387,6 @@ export component Shutter inherits Pressable {
         vertical-alignment: center;
         accessible-role: none;
     }
+    // Apart from the ring by a gap and in the tone of the "on" state, so that it is not mistaken for the ring.
+    FocusRing { show: root.focused; tone: Theme.on; radius: root.size / 2 + 2px; x: -5px; y: -5px; width: root.size + 10px; height: root.size + 10px; }
 }

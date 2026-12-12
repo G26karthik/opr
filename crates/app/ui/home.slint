@@ -37,7 +37,9 @@ component DockCell inherits Rectangle {
             Rectangle {
                 y: parent.height * (1 - root.level);
                 height: parent.height * root.level;
-                background: Theme.on-ink.with-alpha(0.28);
+                background: Theme.on-ink.with-alpha(0.16);
+                // The level rises as a band inside the filled button, which stays "on" at silence.
+                Rectangle { height: root.level > 0.02 ? 2px : 0px; background: Theme.on-ink.with-alpha(0.5); }
             }
         }
     }
@@ -73,11 +75,19 @@ component StripButton inherits IconButton {
 component Strip inherits HorizontalLayout {
     alignment: center;
     spacing: 4px;
-    for glyph[i] in [Glyph.circle, Glyph.rounded, Glyph.square, Glyph.rectangle, Glyph.oval, Glyph.draw, Glyph.svg, Glyph.frame]: StripButton {
+    for glyph[i] in [Glyph.circle, Glyph.rounded, Glyph.square, Glyph.rectangle, Glyph.oval]: StripButton {
         glyph: glyph;
-        label: ["Circle", "Rounded square", "Square", "Rectangle", "Oval", "Draw your own shape", "Import an SVG shape", "Import a PNG frame"][i];
+        label: ["Circle", "Rounded square", "Square", "Rectangle", "Oval"][i];
         on: State.shape == i;
         clicked => { State.pick-shape(i); }
+    }
+    Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
+    // Shapes of your own: drawn, or taken from a file.
+    for glyph[j] in [Glyph.draw, Glyph.svg, Glyph.frame]: StripButton {
+        glyph: glyph;
+        label: ["Draw your own shape", "Import an SVG shape from a file", "Import a PNG frame from a file"][j];
+        on: State.shape == j + 5;
+        clicked => { State.pick-shape(j + 5); }
     }
     Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
     StripButton { glyph: Glyph.ring; label: "Border"; on: State.border; clicked => { State.border = !State.border; State.edited(Field.border); } }
@@ -173,7 +183,7 @@ export component Home inherits VerticalLayout {
     HorizontalLayout {
         DockCell {
             glyph: State.camera-on ? Glyph.camera : Glyph.camera-off;
-            label: "Camera";
+            label: State.cameras.length > 0 ? "Camera" : "No camera";
             name: "Camera";
             on: State.camera-on;
             enabled: State.cameras.length > 0;

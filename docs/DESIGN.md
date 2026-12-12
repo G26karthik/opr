@@ -81,5 +81,11 @@ Read 2026-12-12; only what a page states is listed, pixel values of the products
 - Timer digits sit in fixed-width cells, because Slint cannot switch on tabular figures.
 - The dock labels are `Camera`, `Mic`, `Record`, `Sound`, quality; "Microphone" with its chevron did not fit a 76 px cell. The shortcut hint sits on its own line under `Record`, because beside it the two labels collided.
 - In the countdown the shutter ring holds the red number only; the red disc would hide it.
+- The result dock is Copy file, Show, New, Rename, Delete. Play lives on the stage only. Copy file wears the "on" fill as the suggested next step, and its label reads "Copied" for two seconds after the click.
+- The shape strip groups the fixed shapes, then the shapes of your own (draw, import an SVG, import a PNG frame), then the border. `</>` read as code, so the SVG import uses an arrow into a tray.
+- The shutter keeps 4 px of ground between disc and ring at every size, the disc shrinks to 92% while pressed, and its focus ring sits 4 px outside the ring in the "on" tone, so that it cannot be mistaken for the ring.
+- The microphone level is a band that rises inside the filled button (lighter at the top edge), so that the button reads as "on" at silence.
+- Measured contrast: `ink-soft` is 5.0 to 7.7:1 on ground, surface and hover in both schemes. `record` on the ground is 3.8:1 in light, too little for 12 px text, so text and outlines in red use `record-ink` (5.3:1 and better); the red disc itself is a graphic.
+- The save folder is shown as its last two names (`Videos\OPR`); the full path is the accessible value.
 - The toolbar's tool-window style is applied again at every status poll, because winit rewrites the window style when its flags change (seen: the style was lost within a second of the first show).
 - Slint's `Text` is black unless told otherwise, so every text names its colour from `Theme`.

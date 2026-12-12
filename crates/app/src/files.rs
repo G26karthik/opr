@@ -84,6 +84,18 @@ pub fn import(dir: &Path, source: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// `Videos\OPR`: the last two folders, which is what a person recognises of a long path.
+pub fn short_path(path: &Path) -> String {
+    let names: Vec<_> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy()),
+            _ => None,
+        })
+        .collect();
+    names[names.len().saturating_sub(2)..].join(std::path::MAIN_SEPARATOR_STR)
+}
+
 /// `0:07`, `12:30`, `1:02:03`.
 pub fn duration_text(d: Duration) -> String {
     let s = d.as_secs();
@@ -123,6 +135,15 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_long_folder_is_shown_by_its_last_two_names() {
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let path: PathBuf = ["C:\\", "Users", "student", "Videos", "OPR"].iter().collect();
+        assert_eq!(short_path(&path), format!("Videos{sep}OPR"));
+        assert_eq!(short_path(Path::new("/")), "");
+        assert_eq!(short_path(Path::new("rec")), "rec");
     }
 
     #[test]

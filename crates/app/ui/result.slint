@@ -9,6 +9,8 @@ component Cell inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     in property <bool> danger;
+    /// The suggested next action wears the "on" fill.
+    in property <bool> on;
     callback clicked();
     VerticalLayout {
         spacing: 4px;
@@ -21,10 +23,11 @@ component Cell inherits Rectangle {
                 glyph: root.glyph;
                 label: root.label;
                 resting: true;
+                on: root.on;
                 clicked => { root.clicked(); }
             }
         }
-        Text { text: root.label; color: root.danger ? Theme.record : Theme.ink-soft; font-size: 12px; horizontal-alignment: center; height: 24px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+        Text { text: root.label; color: root.danger ? Theme.record-ink : Theme.ink-soft; font-size: 12px; horizontal-alignment: center; height: 24px; vertical-alignment: center; overflow: elide; accessible-role: none; }
     }
 }
 
@@ -42,20 +45,7 @@ export component Result inherits VerticalLayout {
         IconButton { glyph: Glyph.gear; label: "Settings"; size: 40px; clicked => { State.page = Page.settings; } }
     }
     Stage { playable: true; play => { State.play(); } }
-    if !root.renaming: HorizontalLayout {
-        height: 32px;
-        spacing: 4px;
-        Text { color: Theme.ink; text: State.file-name; font-weight: 650; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
-        IconButton {
-            glyph: Glyph.pencil;
-            label: "Rename";
-            size: 32px;
-            clicked => {
-                root.draft = State.file-name;
-                root.renaming = true;
-            }
-        }
-    }
+    if !root.renaming: Text { color: Theme.ink; text: State.file-name; font-weight: 650; overflow: elide; height: 32px; vertical-alignment: center; accessible-role: text; }
     if root.renaming: HorizontalLayout {
         spacing: 8px;
         Field {
@@ -81,12 +71,12 @@ export component Result inherits VerticalLayout {
     }
     if State.toast != "": Text {
         text: State.toast;
-        color: State.toast-bad ? Theme.record : Theme.ink-soft;
+        color: State.toast-bad ? Theme.record-ink : Theme.ink-soft;
         wrap: word-wrap;
         accessible-role: text;
     }
     if !root.confirming: HorizontalLayout {
-        Cell { glyph: Glyph.copy; label: "Copy file"; clicked => { State.copy-file(); } }
+        Cell { glyph: Glyph.copy; label: State.copied ? "Copied" : "Copy file"; on: true; clicked => { State.copy-file(); } }
         Cell { glyph: Glyph.folder; label: "Show"; clicked => { State.show-in-folder(); } }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -97,7 +87,14 @@ export component Result inherits VerticalLayout {
             }
             Text { color: Theme.ink; text: "New"; font-size: 12px; font-weight: 650; horizontal-alignment: center; height: 24px; vertical-alignment: center; accessible-role: none; }
         }
-        Cell { glyph: Glyph.play; label: "Play"; clicked => { State.play(); } }
+        Cell {
+            glyph: Glyph.pencil;
+            label: "Rename";
+            clicked => {
+                root.draft = State.file-name;
+                root.renaming = true;
+            }
+        }
         Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }
     }
     if root.confirming: VerticalLayout {

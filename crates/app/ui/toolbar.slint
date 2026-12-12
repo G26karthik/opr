@@ -7,7 +7,7 @@ component Digit inherits Text {
     color: Theme.ink;
     in property <string> ch;
     text: ch;
-    width: ch == ":" ? 6px : 12px;
+    width: ch == ":" ? 7px : 14px;
     font-size: 20px;
     font-weight: 650;
     horizontal-alignment: center;
@@ -73,8 +73,10 @@ export component Toolbar inherits Window {
                         background: Theme.record;
                     }
                 }
+                // Room for 1:23:45, so that the buttons never move while the time grows.
                 if root.mode == 2: HorizontalLayout {
-                    width: 70px;
+                    width: 98px;
+                    alignment: start;
                     accessible-role: text;
                     accessible-label: (root.paused ? "Paused at " : "Recording ") + root.time-label;
                     for ch in root.time: Digit { ch: ch; }

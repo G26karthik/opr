@@ -1,9 +1,9 @@
 //! The result view, and repairing a recording that a crash interrupted.
 
-use super::{App, on_ui};
+use super::{App, on_ui, with_app};
 use crate::{Page, controller::Done, files};
 use opr_engine::{mp4, platform};
-use std::{fs, path::Path, rc::Rc, thread};
+use std::{fs, path::Path, rc::Rc, thread, time::Duration};
 
 #[derive(Default)]
 pub struct Shown(Option<Done>);
@@ -30,7 +30,8 @@ impl App {
         let app = self.clone();
         st.on_copy_file(move || {
             if app.on_file(platform::copy_file) {
-                app.toast("Copied. Paste it into a chat, a mail or a folder.", false);
+                app.state().set_copied(true);
+                slint::Timer::single_shot(Duration::from_secs(2), || with_app(|app| app.state().set_copied(false)));
             }
         });
         let app = self.clone();
@@ -66,6 +67,7 @@ impl App {
 
     pub(super) fn show_result(self: &Rc<Self>, done: Done) {
         let st = self.state();
+        st.set_copied(false);
         let bytes = size_of(&done.files);
         let size = files::size_text(bytes);
         st.set_file_name(done.files.first().map(|p| file_name(p)).unwrap_or_default().into());

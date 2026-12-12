@@ -139,6 +139,8 @@ fn every_view_renders() {
     st.set_hint("Ctrl+Alt+R".into());
     st.set_version("0.1.0".into());
     st.set_folder("C:\\Users\\student\\Videos\\OPR".into());
+    st.set_folder_short("Videos\\OPR".into());
+    st.set_corner(3);
     st.set_presets(strings(&["Corner, small", "Big and round"]));
     st.set_shortcuts(strings(&["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C"]));
     st.set_shortcut_problems(strings(&["", "", "In use elsewhere. Pick another."]));
@@ -183,9 +185,31 @@ fn every_view_renders() {
         st.set_source_name("DELL U2723QE".into());
         st.set_source_info("2560 \u{d7} 1440".into());
         st.set_camera_on(false);
+        st.set_bubble_visible(false);
         st.set_mic_on(false);
         st.set_notice("".into());
         shoot("home-ready", 1.0);
+        // A real click on the microphone label, so that the menu opens as it does for a person.
+        st.set_mic_on(true);
+        st.set_level(0.0);
+        let click = |x: f32, y: f32| {
+            let position = slint::LogicalPosition::new(x, y);
+            let window = main.window();
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: slint::platform::PointerEventButton::Left,
+            });
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: slint::platform::PointerEventButton::Left,
+            });
+        };
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        click(134.0, 453.0);
+        shoot("home-mic-menu", 1.0);
+        click(5.0, 5.0);
+        st.set_mic_on(false);
         shoot("home-ready-125", 1.25);
         shoot("home-ready-200", 2.0);
 
@@ -207,6 +231,7 @@ fn every_view_renders() {
         st.set_source_name("Lecture 7: Eigenvalues and eigenvectors of symmetric matrices, final version (2)".into());
         st.set_source_info("1280 \u{d7} 720".into());
         st.set_cameras(strings(&[]));
+        st.set_camera_on(false);
         st.set_strip_open(false);
         st.set_camera_on(false);
         st.set_bubble_visible(false);
@@ -240,6 +265,9 @@ fn every_view_renders() {
 
         st.set_page(Page::Result);
         shoot("saved", 1.0);
+        st.set_copied(true);
+        shoot("saved-copied", 1.0);
+        st.set_copied(false);
         shoot("saved-200", 2.0);
         st.set_file_name("Recording of the whole afternoon lecture, second half, with questions and answers".into());
         st.set_recovered(true);
@@ -278,6 +306,9 @@ fn every_view_renders() {
         toolbar.set_camera_shown(true);
         shoot("toolbar-recording", (400, 84), 1.0);
         shoot("toolbar-recording-200", (400, 84), 2.0);
+        toolbar.set_time(digits("1:23:45"));
+        shoot("toolbar-recording-long", (440, 84), 1.0);
+        toolbar.set_time(digits("12:30"));
         toolbar.set_paused(true);
         toolbar.set_muted(true);
         toolbar.set_warning("The microphone was lost. Silence is recorded until it returns.".into());

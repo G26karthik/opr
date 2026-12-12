@@ -171,6 +171,7 @@ impl App {
         );
         st.set_fps(s.fps as i32);
         st.set_folder(self.folder().display().to_string().into());
+        st.set_folder_short(files::short_path(&self.folder()).into());
         st.set_cursor(s.cursor);
         st.set_countdown(s.countdown);
         st.set_hint(s.shortcuts.record.clone().into());
@@ -344,6 +345,7 @@ impl App {
                 with_app(|app| {
                     app.update(|s| s.folder = Some(dir.path().to_path_buf()));
                     app.state().set_folder(dir.path().display().to_string().into());
+                    app.state().set_folder_short(files::short_path(dir.path()).into());
                 });
             }
         });

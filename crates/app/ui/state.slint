@@ -49,6 +49,9 @@ export global State {
     in-out property <int> corner;
     in-out property <int> fps;
     in property <string> folder;
+    /// The last two folders of the path, which fits the row; `folder` is the accessible description.
+    in property <string> folder-short;
+    in property <bool> copied;
     in-out property <bool> cursor: true;
     in-out property <bool> countdown: true;
     in-out property <bool> mirror: true;
