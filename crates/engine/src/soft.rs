@@ -1,27 +1,231 @@
 //! The CPU-only video path: converts, scales and blends in NV12 without any GPU.
 
+mod blend;
+
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12},
+    color::{self, Planes},
+    frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
+    scale::{Scratch, Taps, resample},
     video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
 };
+use std::ops::Range;
+
+/// Output rows converted per resampling pass, so the intermediate strip stays in cache.
+const BAND: usize = 16;
+/// More stale rects than this are merged into their bounding box.
+const MAX_STALE: usize = 32;
+
+/// A region of the output in pixels. Edges are even, so it holds whole 2x2 chroma blocks.
+#[derive(Clone)]
+struct Area {
+    x: Range<usize>,
+    y: Range<usize>,
+}
+
+/// Working memory of one conversion thread.
+#[derive(Default)]
+struct Work {
+    strip: Vec<u8>,
+    scratch: Scratch,
+    tmp: Vec<u8>,
+}
+
+/// Converts output columns `cols` of a screen picture; rows are chosen per call so that threads can share it.
+struct Job<'a> {
+    screen: &'a FrameView<'a>,
+    taps: Option<&'a (Taps, Taps)>,
+    cols: Range<usize>,
+    stride: usize,
+}
+
+impl Job<'_> {
+    /// Converts output rows `rows` into `y` and `uv`, which start at the first of them.
+    fn run(&self, rows: Range<usize>, y: &mut [u8], uv: &mut [u8], work: &mut Work) {
+        let (s, stride, w) = (self.screen, self.stride, self.cols.len());
+        let Some((tx, ty)) = self.taps else {
+            let from = rows.start * s.stride + self.cols.start * 4;
+            return color::bgra_to_nv12(
+                &s.data[from..],
+                s.stride,
+                (w, rows.len()),
+                Planes { y, uv, stride },
+                &mut work.tmp,
+            );
+        };
+        for top in rows.clone().step_by(BAND) {
+            let band = top..(top + BAND).min(rows.end);
+            let off = band.start - rows.start;
+            work.strip.resize(w * 4 * band.len(), 0);
+            resample::<4>(
+                s.data,
+                s.stride,
+                (tx, ty),
+                self.cols.clone(),
+                band.clone(),
+                &mut work.strip,
+                &mut work.scratch,
+            );
+            let planes = Planes { y: &mut y[off * stride..], uv: &mut uv[off / 2 * stride..], stride };
+            color::bgra_to_nv12(&work.strip, w * 4, (w, band.len()), planes, &mut work.tmp);
+        }
+    }
+}
 
 /// Keeps the converted screen picture and blends layers into it.
-pub struct Canvas {}
+pub struct Canvas {
+    /// The converted screen, black outside the fitted picture.
+    clean: Nv12,
+    /// `clean` plus layers; equal to `clean` outside `stale`.
+    comp: Nv12,
+    /// Size of the screen picture in `clean`; (0, 0) before the first one.
+    source: (u32, u32),
+    /// Where the source picture lands in the output.
+    fit: Area,
+    /// Source to fit resampling; `None` when both have the same size.
+    taps: Option<(Taps, Taps)>,
+    /// Where `comp` may differ from `clean`.
+    stale: Vec<Area>,
+    /// One per conversion thread.
+    works: Vec<Work>,
+}
 
 impl Canvas {
-    pub fn new(_w: u32, _h: u32) -> Self {
-        todo!()
+    pub fn new(w: u32, h: u32) -> Self {
+        Self {
+            clean: Nv12::new(w, h),
+            comp: Nv12::new(w, h),
+            source: (0, 0),
+            fit: Area { x: 0..0, y: 0..0 },
+            taps: None,
+            stale: Vec::new(),
+            works: (0..std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
+                .map(|_| Work::default())
+                .collect(),
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.clean.w, self.clean.h)
     }
 
     /// Converts the changed parts of `screen`, scaled to fit with black bars if the aspect differs.
-    pub fn set_screen(&mut self, _screen: &FrameView) {
-        todo!()
+    pub fn set_screen(&mut self, screen: &FrameView) {
+        let (w, h) = (screen.w as usize, screen.h as usize);
+        // The signature cannot report a malformed frame; the previous picture stays.
+        let sane = w > 0 && h > 0 && screen.stride >= w * 4 && screen.data.len() >= (h - 1) * screen.stride + w * 4;
+        if screen.format != PixelFormat::Bgra || !sane {
+            return;
+        }
+        let whole = [Rect { x: 0, y: 0, w: screen.w, h: screen.h }];
+        let mut dirty = screen.dirty;
+        if self.source != (screen.w, screen.h) {
+            self.reset(w, h);
+            dirty = &[];
+        }
+        for r in if dirty.is_empty() { &whole } else { dirty } {
+            let span = |at: i32, len: u32, max: usize| {
+                let (a, b) = (at as i64, at as i64 + len as i64);
+                a.clamp(0, max as i64) as usize..b.clamp(0, max as i64) as usize
+            };
+            let (x, y) = (span(r.x, r.w, w), span(r.y, r.h, h));
+            if !x.is_empty() && !y.is_empty() {
+                self.convert(screen, x, y);
+            }
+        }
+    }
+
+    /// Adopts a new source size: refits it and blanks the bars.
+    fn reset(&mut self, w: usize, h: usize) {
+        let (ow, oh) = (self.clean.w as usize, self.clean.h as usize);
+        // Round to even so the picture and its offset keep the chroma grid.
+        let even = |v: usize| (v + 1) & !1;
+        let (fw, fh) = if w * oh >= h * ow { (ow, even(h * ow / w).min(oh)) } else { (even(w * oh / h).min(ow), oh) };
+        let (x, y) = (((ow - fw) / 2) & !1, ((oh - fh) / 2) & !1);
+        self.source = (w as u32, h as u32);
+        self.fit = Area { x: x..x + fw, y: y..y + fh };
+        self.taps = (fw != w || fh != h)
+            .then(|| (Taps::new(0.0, w as f64, fw, w, false), Taps::new(0.0, h as f64, fh, h, false)));
+        self.clean = Nv12::new(ow as u32, oh as u32);
+        self.stale.clear();
+        self.mark(Area { x: 0..ow, y: 0..oh });
+    }
+
+    /// Converts the source region `x` x `y` into `clean`.
+    fn convert(&mut self, s: &FrameView, x: Range<usize>, y: Range<usize>) {
+        let (cols, rows) = match &self.taps {
+            None => (x, y),
+            Some((tx, ty)) => (tx.influenced(x), ty.influenced(y)),
+        };
+        // Whole 2x2 chroma blocks, and columns in blocks of 64 so that the converter's vector loops
+        // handle the same pixels as in a full-frame pass; both keep partial updates exact.
+        let cols = cols.start & !63..((cols.end + 63) & !63).min(self.fit.x.len());
+        let rows = rows.start & !1..(rows.end + 1) & !1;
+        if cols.is_empty() || rows.is_empty() {
+            return;
+        }
+        let stride = self.clean.w as usize;
+        let (ox, oy) = (self.fit.x.start + cols.start, self.fit.y.start + rows.start);
+        let (luma, chroma) = self.clean.planes_mut();
+        let (mut dy, mut duv) = (&mut luma[oy * stride + ox..], &mut chroma[oy / 2 * stride + ox..]);
+        let job = Job { screen: s, taps: self.taps.as_ref(), cols: cols.clone(), stride };
+        // Threads pay off only for pictures of about 4K; smaller ones finish in a few milliseconds.
+        let pixels = cols.len() * rows.len();
+        let threads = if pixels >= if self.taps.is_some() { 1 << 20 } else { 6 << 20 } { self.works.len() } else { 1 };
+        let per = (rows.len().div_ceil(threads) + 1) & !1;
+        std::thread::scope(|scope| {
+            for (i, work) in self.works.iter_mut().take(threads).enumerate() {
+                let band = (rows.start + i * per).min(rows.end)..(rows.start + (i + 1) * per).min(rows.end);
+                let n = band.len();
+                let (cut, cut_uv) = ((n * stride).min(dy.len()), (n / 2 * stride).min(duv.len()));
+                let (y, rest) = std::mem::take(&mut dy).split_at_mut(cut);
+                let (uv, rest_uv) = std::mem::take(&mut duv).split_at_mut(cut_uv);
+                (dy, duv) = (rest, rest_uv);
+                if i + 1 == threads {
+                    job.run(band, y, uv, work);
+                } else {
+                    scope.spawn(|| job.run(band, y, uv, work));
+                }
+            }
+        });
+        self.mark(Area { x: ox..ox + cols.len(), y: oy..oy + rows.len() });
+    }
+
+    fn mark(&mut self, a: Area) {
+        self.stale.push(a);
+        if self.stale.len() > MAX_STALE {
+            let hull = |f: fn(&Area) -> &Range<usize>| {
+                let all = self.stale.iter().map(f);
+                all.clone().map(|r| r.start).min().unwrap()..all.map(|r| r.end).max().unwrap()
+            };
+            let all = Area { x: hull(|a| &a.x), y: hull(|a| &a.y) };
+            self.stale = vec![all];
+        }
     }
 
     /// The screen with `layers` blended in, in order.
-    pub fn compose(&mut self, _layers: &[Layer]) -> &Nv12 {
-        todo!()
+    pub fn compose(&mut self, layers: &[Layer]) -> &Nv12 {
+        // Only what the last frame's layers and the new screen content touched needs restoring.
+        let w = self.clean.w as usize;
+        let luma = w * self.clean.h as usize;
+        for a in std::mem::take(&mut self.stale) {
+            for y in a.y.clone() {
+                let at = y * w;
+                self.comp.data[at + a.x.start..at + a.x.end]
+                    .copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
+            }
+            for y in a.y.start / 2..a.y.end / 2 {
+                let at = luma + y * w;
+                self.comp.data[at + a.x.start..at + a.x.end]
+                    .copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
+            }
+        }
+        for layer in layers {
+            if let Some(a) = blend::blend(&mut self.comp, layer) {
+                self.mark(a);
+            }
+        }
+        &self.comp
     }
 }
 
@@ -52,10 +256,131 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
     }
 
     fn size(&self) -> (u32, u32) {
-        todo!()
+        self.canvas.size()
     }
 
     fn name(&self) -> String {
         format!("{}, CPU, {}", self.capture.name(), self.encoder.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::Image;
+    use std::sync::Arc;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % n
+        }
+
+        fn bytes(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| self.next(256) as u8).collect()
+        }
+    }
+
+    fn view<'a>(w: usize, h: usize, data: &'a [u8], dirty: &'a [Rect]) -> FrameView<'a> {
+        FrameView { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride: w * 4, data, dirty }
+    }
+
+    fn picture(canvas: &mut Canvas, w: usize, h: usize, data: &[u8], dirty: &[Rect], layers: &[Layer]) -> Vec<u8> {
+        canvas.set_screen(&view(w, h, data, dirty));
+        canvas.compose(layers).data.clone()
+    }
+
+    #[test]
+    fn dirty_updates_equal_full_conversion() {
+        let mut rng = Rng(7);
+        // Unscaled, shrunk, grown and letterboxed sources, all into a 200x48 output.
+        for (w, h) in [(200, 48), (420, 100), (33, 25), (130, 48), (200, 20)] {
+            let mut screen = rng.bytes(w * h * 4);
+            let mut canvas = Canvas::new(200, 48);
+            picture(&mut canvas, w, h, &screen, &[], &[]);
+            for _ in 0..40 {
+                let r = Rect {
+                    x: rng.next(w) as i32 - 3,
+                    y: rng.next(h) as i32 - 3,
+                    w: 1 + rng.next(w / 2) as u32,
+                    h: 1 + rng.next(h / 2) as u32,
+                };
+                for y in r.y.max(0)..(r.y + r.h as i32).min(h as i32) {
+                    for x in r.x.max(0)..(r.x + r.w as i32).min(w as i32) {
+                        screen[(y as usize * w + x as usize) * 4..][..4].copy_from_slice(&rng.bytes(4));
+                    }
+                }
+                let got = picture(&mut canvas, w, h, &screen, &[r], &[]);
+                let want = picture(&mut Canvas::new(200, 48), w, h, &screen, &[], &[]);
+                let worst = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(worst == 0, "{w}x{h} {r:?} off by {worst}");
+            }
+        }
+    }
+
+    #[test]
+    fn threads_do_not_change_the_picture() {
+        let screen = Rng(5).bytes(1400 * 900 * 4);
+        let mut threaded = Canvas::new(1280, 832);
+        let mut single = Canvas::new(1280, 832);
+        single.works.truncate(1);
+        assert!(
+            picture(&mut threaded, 1400, 900, &screen, &[], &[]) == picture(&mut single, 1400, 900, &screen, &[], &[])
+        );
+    }
+
+    #[test]
+    fn size_change_clears_the_bars() {
+        let mut canvas = Canvas::new(64, 48);
+        picture(&mut canvas, 64, 48, &[255; 64 * 48 * 4], &[], &[]);
+        let nv12 = picture(&mut canvas, 32, 48, &[255; 32 * 48 * 4], &[], &[]);
+        assert_eq!((nv12[0], nv12[63], nv12[16], nv12[47]), (16, 16, 235, 235));
+        assert_eq!(nv12[64 * 48..][..2], [128, 128]);
+    }
+
+    fn sprite(rng: &mut Rng) -> Layer {
+        let (w, h) = (1 + rng.next(30), 1 + rng.next(30));
+        // Valid premultiplied pixels: colour never exceeds alpha.
+        let data = (0..w * h).flat_map(|_| {
+            let a = [0, 255, rng.next(256)][rng.next(3)];
+            [rng.next(a + 1) as u8, rng.next(a + 1) as u8, rng.next(a + 1) as u8, a as u8]
+        });
+        Layer {
+            image: Arc::new(Image { w: w as u32, h: h as u32, data: data.collect() }),
+            x: rng.next(100) as i32 - 30,
+            y: rng.next(80) as i32 - 30,
+        }
+    }
+
+    #[test]
+    fn moved_sprites_compose_like_a_fresh_canvas() {
+        let mut rng = Rng(99);
+        let mut screen = rng.bytes(64 * 48 * 4);
+        let mut canvas = Canvas::new(64, 48);
+        for step in 0..60 {
+            let layers: Vec<Layer> = (0..rng.next(4)).map(|_| sprite(&mut rng)).collect();
+            let mut dirty = Vec::new();
+            if step % 3 == 0 {
+                screen[..64 * 4 * 5].copy_from_slice(&rng.bytes(64 * 4 * 5));
+                dirty.push(Rect { x: 0, y: 0, w: 64, h: 5 });
+            }
+            let got = picture(&mut canvas, 64, 48, &screen, &dirty, &layers);
+            assert!(got == picture(&mut Canvas::new(64, 48), 64, 48, &screen, &[], &layers), "step {step}");
+        }
+    }
+
+    #[test]
+    fn opaque_and_clear_sprites_blend_exactly() {
+        let mut canvas = Canvas::new(8, 8);
+        let solid = |c: [u8; 4], x, y| Layer { image: Arc::new(Image { w: 2, h: 2, data: c.repeat(4) }), x, y };
+        let white = canvas.compose(&[solid([255; 4], 2, 2), solid([0; 4], 4, 4)]).data.clone();
+        assert_eq!((white[2 * 8 + 2], white[4 * 8 + 4], white[64 + 8 + 2]), (235, 16, 128));
+        // Clipped sprites at the border and odd positions touch no pixel outside themselves.
+        let edge = canvas.compose(&[solid([255; 4], -1, 7)]).data.clone();
+        assert_eq!((edge[7 * 8], edge[7 * 8 + 1], edge[6 * 8]), (235, 16, 16));
     }
 }

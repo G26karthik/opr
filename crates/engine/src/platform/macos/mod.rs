@@ -41,6 +41,12 @@ fn nanos(time: CMTime) -> i64 {
     if time.timescale > 0 { crate::platform::macos_logic::cm_nanos(time.value, time.timescale) } else { now() }
 }
 
+/// Asks the scheduler to treat this thread as user-interactive work, so that a busy Mac does not stall it.
+pub fn prioritize_thread() {
+    // SAFETY: affects only the calling thread; failure leaves the default class, which is acceptable.
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
 pub fn free_space(path: &Path) -> Option<u64> {
     // The output file may not exist yet, so ask about the nearest directory that does.
     let dir = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));

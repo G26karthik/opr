@@ -8,8 +8,11 @@ pub use audio::{microphones, open_microphone, open_system_audio};
 
 use std::{path::Path, sync::OnceLock};
 use windows::{
-    Win32::{Storage::FileSystem::GetDiskFreeSpaceExW, System::Performance::*},
-    core::HSTRING,
+    Win32::{
+        Storage::FileSystem::GetDiskFreeSpaceExW,
+        System::{Performance::*, Threading::AvSetMmThreadCharacteristicsW},
+    },
+    core::{HSTRING, w},
 };
 
 /// QueryPerformanceCounter in nanoseconds, the clock WASAPI stamps its blocks with.
@@ -24,6 +27,12 @@ pub fn now() -> i64 {
     unsafe { QueryPerformanceCounter(&mut ticks) }.expect("QPC exists on Windows XP and later");
     // i128: ticks * 1e9 overflows i64 after about 10 days of uptime at 10 MHz.
     (ticks as i128 * 1_000_000_000 / frequency as i128) as i64
+}
+
+/// Registers the thread with the multimedia scheduler, so that a busy computer does not stall it.
+pub fn prioritize_thread() {
+    let mut task = 0;
+    let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Capture"), &mut task) };
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {

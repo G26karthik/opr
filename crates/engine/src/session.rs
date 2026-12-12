@@ -259,6 +259,7 @@ fn record_audio(
             }
         }
     };
+    platform::prioritize_thread();
     let (config, priming) = encoder.config();
     let _ = packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming }));
     let _ = ready.send(Ok(()));
@@ -341,6 +342,7 @@ fn record_video(
     packets: &SyncSender<Packet>,
     ready: &SyncSender<Result<()>>,
 ) {
+    platform::prioritize_thread();
     let mut video = VideoLoop { shared, camera, packets, quality, fps, last_pts: -1 };
     let mut result = open_and_wait(shared, open).and_then(|mut path| {
         *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
@@ -544,6 +546,9 @@ fn write_packets(shared: &Shared, output: &Path, queue: Receiver<Packet>) -> Res
         if let Err(e) = written {
             shared.warn(&e);
             shared.end();
+            if part.is_none() {
+                return Err(e); // not even the file could be created
+            }
             duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
             break;
         }
