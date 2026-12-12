@@ -155,6 +155,7 @@ version = "0.1.0"
 dependencies = [
  "fontdue",
  "openh264",
+ "openh264-sys2",
 ]
 
 [[package]]

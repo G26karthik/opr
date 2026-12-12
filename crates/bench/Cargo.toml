@@ -16,3 +16,4 @@ path = "src/main.rs"
 [dependencies]
 fontdue = "0.9.5"
 openh264 = { version = "0.9.10" }
+openh264-sys2 = "0.9.10" # raw SetOption for per-frame QP

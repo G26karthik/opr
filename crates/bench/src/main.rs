@@ -4,7 +4,7 @@ mod gfx;
 mod metrics;
 mod scenes;
 
-use convert::{bgra_to_yuv, frame_size, Pix, Range};
+use convert::{bgra_to_yuv, bgra_to_yuv_mt, frame_size, Pix, Range};
 use scenes::{Kind, Scene};
 use std::io::{Read, Write};
 use std::time::Instant;
@@ -13,14 +13,14 @@ fn usage() -> ! {
     eprintln!(
         "opr-bench: synthetic screen-content generator and metrics
 
-  opr-bench gen <scene> <w> <h> <fps> <seconds> [--pix nv12|bgra|i420] [--range limited|full] [--seed N]
+  opr-bench gen <scene> <w> <h> <fps> <seconds> [--pix nv12|bgra|i420] [--range limited|full] [--seed N] [--threads N]
         raw frames to stdout (pipe into ffmpeg -f rawvideo -pix_fmt <pix> -s WxH -r FPS -i -)
   opr-bench speed <scene> <w> <h> [--frames N]
         render + NV12 convert cost per frame (real-time check)
   opr-bench metric <scene> <w> <h> <fps> <seconds> [--seed N] [--range limited|full] [--per-frame file.csv]
         reads decoded NV12 frames on stdin, compares with the regenerated reference, prints one JSON line
-  opr-bench plan <scene> <w> <h> <fps> <seconds> --qp-motion A --qp-refine B [--hold-ms 200] [--qp-first Q] [--out qpfile]
-        x264 qpfile for the static-refinement experiment (+ stats on stderr)
+  opr-bench plan <scene> <w> <h> <fps> <seconds> --qp-motion A --qp-refine B [--hold-ms 200] [--min-area 0.0..1.0] [--qp-first Q] [--zones] [--out file]
+        per-frame QP plan for the static-refinement experiment: qpfile lines, or an x264 --zones string (+ stats on stderr)
   opr-bench dirty <scene> <w> <h> <fps> <seconds>
         per-second fraction of frames with changes and dirty area (dirty-rect statistics)
   opr-bench chroma <scene> <w> <h> [--frames 0,100,200]
@@ -116,7 +116,7 @@ fn cmd_gen(a: &Args) {
         let buf: &[u8] = if pix == Pix::Bgra {
             &bgra
         } else {
-            bgra_to_yuv(&bgra, w * 4, w, h, range, pix == Pix::I420, &mut out);
+            bgra_to_yuv_mt(&bgra, w * 4, w, h, range, pix == Pix::I420, &mut out, a.f("threads", 2usize));
             &out
         };
         if so.write_all(buf).is_err() {
@@ -262,12 +262,16 @@ fn cmd_plan(a: &Args) {
     let (qm, qr): (i32, i32) = (a.f("qp-motion", 30), a.f("qp-refine", 22));
     let qf: i32 = a.f("qp-first", qr);
     let hold = ((a.f("hold-ms", 200.0f64) / 1000.0 * fps).round() as u64).max(1);
+    // frames whose dirty area is below this fraction of the screen count as 'static' (local edits keep the base QP)
+    let min_area: f64 = a.f("min-area", 0.0);
+    let total = (scene.w * scene.h) as f64;
     let mut out = String::new();
     let mut qps: Vec<i32> = vec![];
     let (mut static_run, mut refined) = (0u64, true);
     let (mut n_motion, mut n_refine) = (0, 0);
     for f in 0..n {
-        let changed = f == 0 || !scene.dirty(f, fps).is_empty();
+        let area = if f == 0 { 1.0 } else { scene.dirty(f, fps).iter().map(|r| r.w as f64 * r.h as f64).sum::<f64>().min(total) / total };
+        let changed = f == 0 || (area > 0.0 && area >= min_area);
         let (ty, qp);
         if f == 0 {
             ty = 'K';

@@ -86,6 +86,7 @@ fn duration(clip: &Clip) -> i64 {
 
 fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
     let audio = AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING };
+    let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
     Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
 }
 
