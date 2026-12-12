@@ -1,22 +1,23 @@
 //! A borderless topmost window that covers one display and shows BGRA frames through GDI.
 //! Windows composes it like any other window, so the recorders see what a user would see.
 use opr_bench::gfx::Rect;
-use std::{ffi::c_void, ptr, sync::atomic::{AtomicIsize, Ordering::Relaxed}};
+use std::{
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicIsize, Ordering::Relaxed},
+};
 use windows::{
+    core::{w, BOOL},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM},
-        Graphics::{
-            Dwm::DwmFlush,
-            Gdi::*,
-        },
+        Graphics::{Dwm::DwmFlush, Gdi::*},
         System::{LibraryLoader::GetModuleHandleW, Power::*},
         UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, w},
 };
 
 /// The memory bitmap the window paints from, for WM_PAINT after the window was covered or moved.
@@ -34,7 +35,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             unsafe {
                 let dc = BeginPaint(hwnd, &mut paint);
                 let r = paint.rcPaint;
-                let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(HDC(MEMORY_DC.load(Relaxed) as *mut c_void)), r.left, r.top, SRCCOPY);
+                let _ = BitBlt(
+                    dc,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    Some(HDC(MEMORY_DC.load(Relaxed) as *mut c_void)),
+                    r.left,
+                    r.top,
+                    SRCCOPY,
+                );
                 let _ = EndPaint(hwnd, &paint);
             }
             LRESULT(0)
@@ -81,7 +92,12 @@ impl Window {
         let size = (rect.right - rect.left, rect.bottom - rect.top);
         unsafe {
             let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-            let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance.into(), lpszClassName: w!("opr_bench_play"), ..Default::default() };
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance.into(),
+                lpszClassName: w!("opr_bench_play"),
+                ..Default::default()
+            };
             RegisterClassW(&class);
             // NOACTIVATE: a keystroke by the owner must not be typed into this window.
             let hwnd = CreateWindowExW(
@@ -111,7 +127,8 @@ impl Window {
                 ..Default::default()
             };
             let mut bits = ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|e| e.to_string())?;
+            let bitmap =
+                CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|e| e.to_string())?;
             SelectObject(memory, bitmap.into());
             ReleaseDC(Some(hwnd), screen);
             MEMORY_DC.store(memory.0 as isize, Relaxed);

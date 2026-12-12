@@ -14,14 +14,14 @@ use opr_bench::{
 use std::{
     io::Write,
     sync::{
-        Arc,
         atomic::{AtomicI64, Ordering::Relaxed},
-        mpsc::{Receiver, SyncSender, channel, sync_channel},
+        mpsc::{channel, sync_channel, Receiver, SyncSender},
+        Arc,
     },
     thread,
     time::Duration,
 };
-use window::{Window, last_input, wait_for_compositor};
+use window::{last_input, wait_for_compositor, Window};
 
 pub struct Options {
     pub kind: Kind,
@@ -107,7 +107,8 @@ pub fn play(o: Options) -> Result<(), String> {
     window.show(&first.bgra, Rect::new(0, 0, window.size.0, window.size.1));
     wait_for_compositor();
     emit(format!("frame,0,{}", now()));
-    let (mut next, mut current, mut changed, mut late, mut ready, mut beeps) = (None, Some(first), Rect::default(), 0, false, 0);
+    let (mut next, mut current, mut changed, mut late, mut ready, mut beeps) =
+        (None, Some(first), Rect::default(), 0, false, 0);
     loop {
         window.pump();
         if last_input() != owner {

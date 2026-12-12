@@ -6,16 +6,15 @@
 use std::{
     ptr,
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
-        mpsc,
+        mpsc, Arc,
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
 use windows::Win32::{
     Media::Audio::*,
-    System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+    System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
 };
 
 const RATE: u32 = 48_000;
@@ -73,7 +72,11 @@ pub fn start(origin: Arc<AtomicI64>) -> Result<(Beeper, Clock), String> {
     Ok((beeper, clock))
 }
 
-fn render(stop: &AtomicBool, origin: &AtomicI64, ready: &mpsc::Sender<Result<Clock, String>>) -> windows::core::Result<()> {
+fn render(
+    stop: &AtomicBool,
+    origin: &AtomicI64,
+    ready: &mpsc::Sender<Result<Clock, String>>,
+) -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

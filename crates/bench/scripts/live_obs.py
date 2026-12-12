@@ -6,7 +6,7 @@ from pathlib import Path
 PORT = 4455
 # Both profiles: 1920x1080 canvas and output, 30 fps (set per run), BT.709 limited range, 48 kHz stereo.
 PROFILES = {
-    # Nothing under Output: OBS decides (simple mode, "same as stream" quality, its default encoder).
+    # Nothing but the recording folder: OBS decides (simple mode, "same as stream" quality, its default encoder).
     "default": "",
     # Advanced output, AMD hardware H.264 (the same silicon the OPR hardware path uses), constant QP.
     "quality": "[Output]\nMode=Advanced\n[AdvOut]\nRecType=Standard\nRecEncoder=h264_texture_amf\nRecFormat2=mp4\nRecTracks=1\nRecAudioEncoder=ffmpeg_aac\nApplyServiceSettings=false\n",
@@ -81,16 +81,15 @@ class Obs:
         (cfg / "basic" / "scenes").mkdir(parents=True, exist_ok=True)
         (cfg / "plugin_config" / "obs-websocket").mkdir(parents=True, exist_ok=True)
         folder = str(out_dir).replace("\\", "/")
-        paths = f"[SimpleOutput]\nFilePath={folder}\n[AdvOut]\nRecFilePath={folder}\n" if self.profile == "default" else f"RecFilePath={folder}\n"
-        body = PROFILES[self.profile]
-        if self.profile == "quality":
-            body = body.replace("[AdvOut]\n", "[AdvOut]\nRecFilePath=" + folder + "\n")
-            (cfg / "basic" / "profiles" / self.profile / "recordEncoder.json").write_text(json.dumps(QUALITY_ENCODER))
-        ini = ("[General]\nName=%s\n[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon=%d\n"
-               "ColorFormat=NV12\nColorSpace=709\nColorRange=Partial\n[Audio]\nSampleRate=48000\nChannelSetup=Stereo\n" % (self.profile, fps))
+        profile = cfg / "basic" / "profiles" / self.profile
         if self.profile == "default":
-            body = f"[SimpleOutput]\nFilePath={folder}\n"
-        (cfg / "basic" / "profiles" / self.profile / "basic.ini").write_text(ini + body)
+            output = f"[SimpleOutput]\nFilePath={folder}\n"
+        else:
+            output = PROFILES["quality"].replace("[AdvOut]\n", f"[AdvOut]\nRecFilePath={folder}\n")
+            (profile / "recordEncoder.json").write_text(json.dumps(QUALITY_ENCODER))
+        video = ("[General]\nName=%s\n[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon=%d\n"
+                 "ColorFormat=NV12\nColorSpace=709\nColorRange=Partial\n[Audio]\nSampleRate=48000\nChannelSetup=Stereo\n" % (self.profile, fps))
+        (profile / "basic.ini").write_text(video + output)
         (cfg / "basic" / "scenes" / "livebench.json").write_text(json.dumps(self.collection()))
         (cfg / "plugin_config" / "obs-websocket" / "config.json").write_text(json.dumps(
             {"alerts_enabled": False, "auth_required": False, "first_load": False, "server_enabled": True, "server_port": PORT, "server_password": ""}))

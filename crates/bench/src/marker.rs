@@ -20,9 +20,10 @@ fn cells(n: u16) -> [bool; CELLS] {
 pub fn draw(bgra: &mut [u8], stride: usize, n: u16) {
     let bits = cells(n);
     for y in 0..CELL {
-        for (x, px) in bgra[y * stride..][..CELL * CELLS * 4].chunks_exact_mut(4).enumerate() {
+        let row = &mut bgra[y * stride..][..CELL * CELLS * 4];
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let v = if bits[x / CELL] { 255 } else { 0 };
-            px.copy_from_slice(&[v, v, v, 255]);
+            *px = [v, v, v, 255];
         }
     }
 }
@@ -31,7 +32,8 @@ pub fn draw(bgra: &mut [u8], stride: usize, n: u16) {
 pub fn read(luma: &[u8], width: usize) -> Option<u16> {
     let bit = |i: usize| {
         let (x0, y0) = (i * CELL + CELL / 4, CELL / 4);
-        let sum: u32 = (y0..y0 + CELL / 2).flat_map(|y| (x0..x0 + CELL / 2).map(move |x| u32::from(luma[y * width + x]))).sum();
+        let sum: u32 =
+            (y0..y0 + CELL / 2).flat_map(|y| (x0..x0 + CELL / 2).map(move |x| u32::from(luma[y * width + x]))).sum();
         sum / (CELL * CELL / 4) as u32 >= 126 // halfway between black 16 and white 235
     };
     let word = (0..CELLS).fold(0u32, |w, i| w << 1 | u32::from(bit(i)));

@@ -1,7 +1,7 @@
 //! Reads decoded NV12 frames of a recording, finds the marker in each, and compares the frame
 //! with the reference picture the marker names. One CSV row per frame, in recorded order.
 use crate::{
-    convert::{Pix, Range, bgra_to_yuv, frame_size},
+    convert::{bgra_to_yuv, frame_size, Pix, Range},
     marker, metrics,
     scenes::Scene,
 };

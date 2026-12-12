@@ -281,7 +281,7 @@ def analyse(path, scene, fps, log, t_cmd, quality_threads):
     row.update(ival_sd_ms=round(statistics.pstdev(ivals), 2) if ivals else "", ival_p99_ms=round(pct(ivals, 0.99), 2) if ivals else "",
                ival_max_ms=round(max(ivals), 1) if ivals else "")
     # Video clock against the real one: pts minus the time the picture was shown, per picture. Its
-    # median is the capture latency, the scatter around it the timestamp jitter, its slope the drift.
+    # scatter around its median is the timestamp jitter, its slope the drift.
     seen, lag = set(), []
     for t, m in good:
         if m in shown and m not in seen:
@@ -290,7 +290,7 @@ def analyse(path, scene, fps, log, t_cmd, quality_threads):
     if len(lag) > 2:
         ms = [d for _, d in lag]
         mid = statistics.median(ms)
-        row.update(pts_lag_ms=round(mid, 1), pts_jitter_p95_ms=round(pct([abs(d - mid) for d in ms], 0.95), 2),
+        row.update(pts_jitter_p95_ms=round(pct([abs(d - mid) for d in ms], 0.95), 2),
                    pts_drift_ms_per_min=round(slope([s for s, _ in lag], ms) * 60, 2))
     if first in shown and first > 0:
         row["start_delay_s"] = round(shown[first] - t_cmd, 3)
@@ -331,8 +331,8 @@ def av_stats(path, audio, pts, marks, fps, log):
 
 FIELDS = ["id", "time", "recorder", "scene", "rep", "seconds", "fps", "status", "bytes", "duration_s", "kbps", "video_frames", "frames_expected",
           "frames_present", "frames_missing", "frames_duplicated", "marker_invalid", "marker_unknown", "ival_sd_ms", "ival_p99_ms", "ival_max_ms",
-          "pts_lag_ms", "pts_jitter_p95_ms", "pts_drift_ms_per_min", "psnr_edge", "psnr_edge_w5", "ssim_edge", "ssim_edge_w5", "gms_edge", "gms_edge_w5",
-          "cpu_core_pct", "cpu_s", "private_mb_peak", "handles_max", "handles_growth", "gpu_pct", "finalise_s", "start_delay_s",
+          "pts_jitter_p95_ms", "pts_drift_ms_per_min", "psnr_edge", "psnr_edge_w5", "ssim_edge", "ssim_edge_w5", "gms_edge", "gms_edge_w5",
+          "cpu_core_pct", "cpu_s", "private_mb_peak", "private_mb_per_min", "handles_max", "handles_growth", "gpu_pct", "finalise_s", "start_delay_s",
           "av_beeps", "av_pairs", "av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min", "player_late", "audible_spread_ms", "error"]
 
 
@@ -359,7 +359,8 @@ def usage_stats(rows, t0, t1):
             gpu[e] = gpu.get(e, 0) + p / (len(inside) - 1)
     top = sorted(gpu.items(), key=lambda kv: -kv[1])[:3]
     return {"cpu_s": round(b[1] - a[1], 2), "cpu_core_pct": round((b[1] - a[1]) / (b[0] - a[0]) * 100, 1),
-            "private_mb_peak": round(max(r[2] for r in inside) / 2**20, 1), "handles_max": max(r[3] for r in inside),
+            "private_mb_peak": round(max(r[2] for r in inside) / 2**20, 1),
+            "private_mb_per_min": round(slope([r[0] for r in inside], [r[2] / 2**20 for r in inside]) * 60, 2), "handles_max": max(r[3] for r in inside),
             "handles_growth": b[3] - next(r[3] for r in inside if r[3]), "gpu_pct": ";".join(f"{e.split('_', 2)[-1]}={p:.1f}" for e, p in top if p >= 0.05)}
 
 
@@ -459,7 +460,7 @@ def report():
     cols = [("size MB", lambda r: float(r["bytes"]) / 1e6, 2), ("kbps", lambda r: r.get("kbps", ""), 0), ("present/missing/dup", None, 0),
             ("ival sd ms", lambda r: r.get("ival_sd_ms", ""), 2), ("pts jitter ms", lambda r: r.get("pts_jitter_p95_ms", ""), 1), ("pts drift ms/min", lambda r: r.get("pts_drift_ms_per_min", ""), 1),
             ("ssim edge", lambda r: r.get("ssim_edge", ""), 4), ("psnr edge", lambda r: r.get("psnr_edge", ""), 1), ("CPU %", lambda r: r.get("cpu_core_pct", ""), 1),
-            ("private MB", lambda r: r.get("private_mb_peak", ""), 0), ("handles", lambda r: r.get("handles_max", ""), 0), ("GPU %", None, 0),
+            ("private MB", lambda r: r.get("private_mb_peak", ""), 0), ("MB/min", lambda r: r.get("private_mb_per_min", ""), 1), ("handles", lambda r: r.get("handles_max", ""), 0), ("GPU %", None, 0),
             ("final s", lambda r: r.get("finalise_s", ""), 2), ("start s", lambda r: r.get("start_delay_s", ""), 2)]
     for scene in dict.fromkeys(r["scene"] for r in ok):
         md += [f"### {scene}\n", "| recorder | " + " | ".join(c[0] for c in cols) + " |", "|" + "---|" * (len(cols) + 1)]
@@ -508,6 +509,7 @@ def main():
     ap.add_argument("--recorders", default="opr,opr-sw,obs-default,obs-quality,ffmpeg")
     ap.add_argument("--scenes", default="all", help="comma list or 'all' (the six content scenes; avsync is separate)")
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
+    ap.add_argument("--avsync-seconds", type=int, default=60)
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--seconds", type=int, default=30)
     ap.add_argument("--fps", type=int, default=30, choices=[30, 60])
@@ -517,7 +519,7 @@ def main():
     if a.cmd == "report":
         return report()
     names, scenes, total = plan(a)
-    total += a.avsync * len([n for n in names if make_recorder(n).audio]) * (60 + 12)
+    total += a.avsync * len([n for n in names if make_recorder(n).audio]) * (a.avsync_seconds + 12)
     left = a.budget_min * 60 - screen_spent()
     print(f"planned screen time {total / 60:.1f} min, account has {left / 60:.1f} min left of {a.budget_min:.0f}")
     if a.cmd == "plan":
@@ -526,7 +528,7 @@ def main():
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"
     for rep in range(1, max(a.reps, a.avsync) + 1):
-        todo = [(s, a.seconds) for s in scenes if rep <= a.reps] + ([("avsync", 60)] if rep <= a.avsync else [])
+        todo = [(s, a.seconds) for s in scenes if rep <= a.reps] + ([("avsync", a.avsync_seconds)] if rep <= a.avsync else [])
         for scene, secs in todo:
             for name in names:
                 if scene == "avsync" and not make_recorder(name).audio:
