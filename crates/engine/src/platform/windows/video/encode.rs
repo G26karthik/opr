@@ -415,7 +415,7 @@ impl Encoder {
         Ok(true)
     }
 
-    /// Encodes a test frame and checks that a packet comes out, then returns to the state of a new encoder.
+    /// Encodes test frames and checks that packets come out, then returns to the state of a new encoder.
     pub fn test(&mut self) -> Result<()> {
         let mut packets = 0;
         let mut sink = |_: VideoPacket| {
@@ -424,8 +424,11 @@ impl Encoder {
         };
         let hint = FrameHint { key: true, qp: 30 };
         if self.is_hardware() {
-            self.acquire(&mut sink)?;
-            self.submit(0, hint, &mut sink)?;
+            // As many as are ever in flight: an encoder that wants more before it answers would stall.
+            for i in 0..SLOTS as i64 {
+                self.acquire(&mut sink)?;
+                self.submit(i * self.duration * UNIT, hint, &mut sink)?;
+            }
         } else {
             self.submit_memory(&Nv12::new(self.size.0, self.size.1), 0, hint, &mut sink)?;
         }
@@ -436,6 +439,8 @@ impl Encoder {
         let err = fail("Starting the H.264 encoder");
         unsafe {
             self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(&err)?;
+            // Requests from before the flush are void.
+            while self.events.as_ref().is_some_and(|e| e.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok()) {}
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
         (self.credits, self.drained) = (0, false);

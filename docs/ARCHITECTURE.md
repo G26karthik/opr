@@ -40,9 +40,13 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
   holds encoded packets and is bounded.
 - **Packets.** H.264 Annex B without B-frames (pts == dts); raw AAC packets of 1024 samples.
 - **Output size** is fixed when the recording starts. A resized window is scaled to fit.
-- **Failure.** Explicitly chosen devices must open, or the start fails with a clear message. After the
-  start, nothing short of a full disk ends a recording: lost audio devices turn into silence and are
-  reopened, a reset graphics driver continues in a second file.
+- **Failure.** Explicitly chosen devices must open and the file must be writable, or the start fails with a
+  clear message. After the start, lost audio devices turn into silence and are reopened, and a reset
+  graphics driver is given 60 s to return and continues in a second file. A full disk, a closed window or
+  a driver that stays away end the recording; the file is completed in every case, at the latest 5 s after
+  the stop even if a driver hangs.
+- **Audio position.** Audio packets are numbered from media time 0 and the file exists before the first of them,
+  so no sound can be lost or shifted by a slow video encoder.
 
 ## Decisions
 
