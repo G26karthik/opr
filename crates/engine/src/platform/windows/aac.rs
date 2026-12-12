@@ -107,10 +107,11 @@ impl Aac {
             let mut status = 0;
             let result = unsafe { self.mft.ProcessOutput(0, &mut data, &mut status) };
             let [MFT_OUTPUT_DATA_BUFFER { pSample, .. }] = data;
+            // Taken back in every case: an unused sample would leak.
+            let sample = ManuallyDrop::into_inner(pSample);
             match result {
                 Ok(()) => {
-                    let sample =
-                        ManuallyDrop::into_inner(pSample).expect("the encoder returns the sample it was given");
+                    let sample = sample.expect("the encoder returns the sample it was given");
                     out.push(read_sample(&sample).map_err(fail)?);
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.opr.recorder</id>
+  <launchable type="desktop-id">dev.opr.recorder.desktop</launchable>
+  <name>OPR</name>
+  <summary>Screen recorder that keeps your recordings on your computer</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <developer id="dev.opr">
+    <name>The OPR contributors</name>
+  </developer>
+  <description>
+    <p>OPR records a display, a window or an area of the screen, with an optional camera picture and
+    microphone and system sound. It writes an MP4 file to your videos folder. It has no accounts, does not
+    connect to the internet and adds no watermark.</p>
+  </description>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Recorder</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+</component>

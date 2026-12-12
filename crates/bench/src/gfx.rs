@@ -195,7 +195,7 @@ impl<'a> Canvas<'a> {
     /// Opaque copy of src rect sr to (dx,dy), clipped.
     pub fn blit(&mut self, src: &Img, sr: Rect, dx: i32, dy: i32) {
         let mut sr = sr.clip(src.w, src.h);
-        let (mut dx, mut dy) = (dx + (sr.x - sr.x), dy);
+        let (mut dx, mut dy) = (dx, dy);
         // clip against destination
         if dx < 0 {
             sr.x -= dx;

@@ -1,0 +1,137 @@
+# OPR
+
+OPR is a free screen recorder for Windows, macOS and Linux. It records your screen, an optional camera
+picture and sound, and saves an MP4 file you can share yourself. There are no accounts and no watermarks.
+
+## Download and run
+
+1. **Download** the file for your system from the Releases page of this repository:
+   - Windows: `OPR-<version>-windows-x64.zip` (or `-arm64` on Windows on ARM)
+   - macOS: `OPR-<version>-macos-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
+   - Linux: `OPR-<version>-linux-x86_64.AppImage` (or `-aarch64` on ARM)
+2. **Open it.**
+   - Windows: unzip the file and double-click `opr.exe`. No installer.
+   - macOS: open the `.dmg` and drag OPR into Applications. Then follow the first-launch steps below.
+   - Linux: make the file executable (right-click, Properties, Permissions, or `chmod +x`) and run it.
+3. **Record.** Choose what to record, press the red button, and press it again to stop. The file is saved in
+   the `OPR` folder inside your Videos folder.
+
+### First launch on Windows (SmartScreen)
+
+The builds are not code-signed, so Windows shows "Windows protected your PC". Click **More info**, then
+**Run anyway**. The wording can differ between Windows versions.
+
+### First launch on macOS (Gatekeeper)
+
+The builds are not notarised by Apple, so macOS blocks the first launch.
+
+1. Open OPR once. macOS refuses to open it.
+2. Open **System Settings > Privacy & Security**, scroll down to the message about OPR, and click
+   **Open Anyway**. The button stays available for about an hour after the first attempt.
+3. Enter your password. macOS asks again on the next start.
+
+Apple removed the older right-click > Open shortcut in macOS Sequoia, so use the settings page.
+If you are comfortable in Terminal, `xattr -dr com.apple.quarantine /Applications/OPR.app` does the same.
+
+Then allow **Screen Recording** when macOS asks. macOS asks for the camera and microphone the first time OPR uses them.
+
+### Linux
+
+The AppImage needs FUSE 2 to start. On Ubuntu 22.04 install `libfuse2`; on Ubuntu 24.04 install
+`libfuse2t64`. Without FUSE, run it with `./OPR-...AppImage --appimage-extract-and-run`.
+On Wayland the desktop asks you to choose what to share each time OPR starts. Screen capture on Wayland
+needs the PipeWire library (`libpipewire-0.3`) installed.
+
+## What is recorded, and where it goes
+
+- The screen, a window or an area that you choose.
+- The camera picture, only when you turn the camera on.
+- Your microphone and the system sound, each only when you turn it on.
+
+Files are written to your computer only: `Videos/OPR`. OPR has no account, does not connect to the
+internet, and does not upload anything. Sharing is up to you: send the file yourself.
+
+## Features and status
+
+| Platform | Status | What has been run |
+|---|---|---|
+| Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
+| Windows on ARM | Not yet built or run | The code has no x64-only parts |
+| Linux, X11 | Tested in a virtual display | Screen, window and area capture, system sound and microphone, MP4 output, under Xvfb and PipeWire in WSL2 (not on a real desktop) |
+| Linux, Wayland (portal) | Compiled, not yet verified on real hardware | Builds and passes its unit tests; the portal dialog and PipeWire capture have not run on a real Wayland desktop |
+| macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
+
+Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
+microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio.
+Linux cameras (V4L2) are compiled but not tested.
+
+## Known limitations
+
+- Builds are unsigned. Windows and macOS show the first-launch warnings described above.
+- Linux records with the software encoder OpenH264. On the test setup (WSL2, loaded machine) a 1080p page
+  that scrolls constantly was recorded at about 14 of 30 frames per second; a static screen costs little.
+- Wayland asks for the screen again on every start; the permission is not stored.
+- macOS: Sequoia can ask again from time to time that you allow Screen Recording. This is unverified on a Mac.
+
+## Benchmarks
+
+<!-- Benchmark table: to be filled in by the maintainer from crates/bench. -->
+
+_Not yet measured on the final builds._
+
+## Building from source
+
+You need Rust 1.95 or later (`rustup`, edition 2024).
+
+- Windows: the Visual Studio C++ build tools (MSVC).
+- macOS: the Xcode command line tools.
+- Linux (Ubuntu 22.04 or 24.04): `sudo apt-get install nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev`
+
+```text
+cargo build --release -p opr
+```
+
+The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder: sync
+clients slow the build down.
+
+To make the release files yourself:
+
+- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 0.1.0 -Arch x64 -OutDir dist`
+- macOS: `sh packaging/macos/bundle.sh target/release/opr 0.1.0 arm64 dist`
+- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 0.1.0 x86_64 dist`
+
+The Linux AppImage explains which libraries it leaves to the system.
+
+## Tests
+
+```text
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+On Linux, run the tests under a virtual X server: `xvfb-run -a cargo test --workspace`. Some tests need
+a live PipeWire source or a tone to play; they are skipped unless their environment variable is set (see the
+test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.
+
+To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
+To regenerate the third-party licence list, install `cargo-about` 0.9.3 and run
+`cargo about generate -c packaging/about.toml -o THIRD-PARTY-LICENSES.md packaging/third-party.hbs`.
+
+## Architecture
+
+How the code is organised, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Design decisions and the
+research behind them are in `docs/`.
+
+## Licence
+
+OPR is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Third-party components and their licences are listed in `THIRD-PARTY-LICENSES.md`, which is attached to every release.
+Slint, the user interface toolkit, is used under its royalty-free licence. That licence needs either the `AboutSlint`
+widget in an About screen of the application, or the Slint attribution badge on the download page.
+
+## Codec patents
+
+On Windows and macOS OPR uses the H.264 encoder of the operating system (Media Foundation and VideoToolbox),
+so the encoder licence is the system vendor's. On Linux OPR uses OpenH264, compiled from source. Cisco's
+patent licence for OpenH264 covers only the binary that Cisco distributes; a build compiled from source is not
+covered by it. Anyone who distributes a Linux build should take legal advice on H.264 patents. This is not legal advice.

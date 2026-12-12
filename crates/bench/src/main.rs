@@ -1,11 +1,8 @@
-mod chroma;
-mod convert;
-mod gfx;
-mod metrics;
-mod scenes;
+mod h264;
 
-use convert::{bgra_to_yuv, bgra_to_yuv_mt, frame_size, Pix, Range};
-use scenes::{Kind, Scene};
+use opr_bench::convert::{bgra_to_yuv, bgra_to_yuv_mt, frame_size, Pix, Range};
+use opr_bench::scenes::{Kind, Scene};
+use opr_bench::{chroma, metrics};
 use std::io::{Read, Write};
 use std::time::Instant;
 
@@ -94,7 +91,6 @@ fn main() {
         _ => usage(),
     }
 }
-mod h264;
 
 fn cmd_gen(a: &Args) {
     let scene = a.scene();

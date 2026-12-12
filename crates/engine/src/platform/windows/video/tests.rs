@@ -292,8 +292,8 @@ fn window_is_recorded_with_exact_colours_geometry_and_pts() {
 }
 
 #[test]
-fn software_request_records_on_warp() {
-    check_window_recording(true, "WARP");
+fn software_request_records_on_the_cpu_path() {
+    check_window_recording(true, "CPU");
 }
 
 #[test]
@@ -346,9 +346,18 @@ fn layers_are_placed_blended_and_clipped() {
 
 #[test]
 fn resized_window_keeps_the_output_size_and_a_closed_one_ends_the_recording() {
+    check_resize(false);
+}
+
+#[test]
+fn resized_and_closed_windows_are_handled_by_the_cpu_path_too() {
+    check_resize(true);
+}
+
+fn check_resize(software: bool) {
     let Some(_desktop) = desktop() else { return };
     let mut window = TestWindow::open();
-    let source = request(Source::Window(window.id()), false);
+    let source = request(Source::Window(window.id()), software);
     let mut resized = false;
     let recording = record(&source, &[], 24, |i| {
         if i == 8 && !resized {

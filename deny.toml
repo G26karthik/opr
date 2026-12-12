@@ -1,0 +1,47 @@
+# cargo-deny policy, run from the repository root: cargo deny check
+# The checked targets are the six that the release workflow builds for.
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+yanked = "deny"
+unmaintained = "workspace"
+
+[licenses]
+# Permissive licences. MPL-2.0 is file-level copyleft: resvg and option-ext are used unmodified, which
+# only needs their licence text and source notice (see THIRD-PARTY-LICENSES.md). The Slint licence is
+# the royalty-free one, which requires the AboutSlint widget in the application (see THIRD-PARTY-LICENSES.md).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "LicenseRef-Slint-Royalty-free-2.0",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
