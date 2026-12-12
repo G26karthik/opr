@@ -2,9 +2,15 @@
 
 mod aac;
 mod audio;
+mod camera;
+mod preview;
+mod sources;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
+pub use camera::{cameras, open_camera};
+pub use preview::Preview;
+pub use sources::{displays, screenshot, source_rect, windows};
 
 use std::{path::Path, sync::OnceLock};
 use windows::{
