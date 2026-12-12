@@ -55,7 +55,8 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 
 | Platform | Status | What has been run |
 |---|---|---|
-| Windows 11 (x64, ARM64) | Tested on real hardware | Development machine: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop. ARM64 not run |
+| Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
+| Windows on ARM | Not yet built or run | The code has no x64-only parts |
 | Linux, X11 | Tested in a virtual display | Screen, window and area capture, system sound and microphone, MP4 output, under Xvfb and PipeWire in WSL2 (not on a real desktop) |
 | Linux, Wayland (portal) | Compiled, not yet verified on real hardware | Builds and passes its unit tests; the portal dialog and PipeWire capture have not run on a real Wayland desktop |
 | macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
