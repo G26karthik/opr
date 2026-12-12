@@ -136,7 +136,7 @@ pub struct Mp4Writer {
 
 impl Mp4Writer {
     pub fn create(path: &Path, video: VideoTrack, audio: Option<AudioTrack>) -> Result<Self> {
-        Ok(Self::new(Box::new(File::create(path)?), video, audio))
+        Ok(Self::new(Box::new(File::create_new(path)?), video, audio)) // never overwrites a recording
     }
 
     fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Option<AudioTrack>) -> Self {
