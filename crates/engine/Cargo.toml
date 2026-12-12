@@ -9,6 +9,26 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 
+# Apple frameworks through the objc2 bindings (generated from the SDK headers, Zlib OR Apache-2.0 OR
+# MIT): no build script and no Objective-C compiler. block2 and dispatch2 carry completion handlers
+# and dispatch queues, libc the free-space query.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+objc2-audio-toolbox = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-avf-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-video-toolbox = "0.3"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
     "Win32_Devices_FunctionDiscovery",

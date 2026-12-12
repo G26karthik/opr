@@ -24,6 +24,15 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+/// Compiled on every host, so that its tests run without a Mac.
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/logic.rs"]
+mod macos_logic;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {
     /// Stable while the display stays connected.
