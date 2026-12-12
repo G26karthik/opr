@@ -27,6 +27,8 @@ pub(super) struct Gpu {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
     pub name: String,
+    /// PCI vendor id of the adapter.
+    pub vendor: u32,
     /// `None` for WARP, the CPU renderer.
     pub luid: Option<LUID>,
 }
@@ -38,13 +40,13 @@ impl Gpu {
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let adapter = adapter.cast::<IDXGIAdapter>().map_err(fail("Reading the graphics adapter"))?;
         let (dev, ctx) = create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN, flags)?;
-        Ok(Self { dev, ctx, name: wide(&desc.Description), luid: Some(desc.AdapterLuid) })
+        Ok(Self { dev, ctx, name: wide(&desc.Description), vendor: desc.VendorId, luid: Some(desc.AdapterLuid) })
     }
 
     /// WARP has no video support, so the device gets none.
     pub fn warp() -> Result<Self> {
         let (dev, ctx) = create(None, D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
-        Ok(Self { dev, ctx, name: "WARP".into(), luid: None })
+        Ok(Self { dev, ctx, name: "WARP".into(), vendor: 0, luid: None })
     }
 }
 

@@ -94,5 +94,22 @@ BEGIN_STREAMING, START_OF_STREAM; per 1024-frame chunk: ProcessInput(sample with
 - MFEnumDeviceSources(VIDCAP) -> ActivateObject::<IMFMediaSource> -> MFCreateSourceReaderFromMediaSource. Native types (3 total): NV12 only: 1280x720@30, 640x360@30, 640x480@30. No YUY2/MJPG, no 1080p (ENABLE_VIDEO_PROCESSING cannot make 1080p: 0xC00D5212).
 - Time to first frame (activate + reader + SetCurrentMediaType(native) + first sample), 5 runs each: 720p 453 ms (378-474); 640x480 383 ms (381-453); with ENABLE_VIDEO_PROCESSING requesting NV12 720p: 394 ms (372-419, n=3). Sustained 15.1 fps (not 30) in the room's light; luma mean 53 (720p, stats only; no image stored). Sync ReadSample only; async callback reader: unverified. Source Shutdown() + ShutdownObject() released the camera.
 
+## G. Encoder effort at a fixed QP (measured 2026-12-13)
+Setup: `opr-bench gen codetyping|browserscroll|slides 1920 1080 30 10 --pix nv12` (300 frames) through the same MFT code as the recorder: QP 26 on every frame, one key frame, no B-frames, NV12 textures (AMD, NVIDIA) or memory (Microsoft), a fresh process per run. Bytes are the whole stream. Quality is the decoded stream against the regenerated reference (`opr-bench metric`): luma PSNR and edge-SSIM. Load: 600 frames paced at 60 fps (browserscroll, content looped), 3 runs, median; GPU engine load from the Windows GPU Engine counters of the process.
+
+| encoder, setting | codetyping | browserscroll | slides | 1080p60 load (default -> setting) |
+|---|---|---|---|---|
+| AMD, QualityVsSpeed >= 60 (66) | -4.1 % | -11.0 % | -0.3 % | VCN 9.8 -> 16.8 %, latency 16.8 ms unchanged |
+| NVIDIA, QualityVsSpeed 100 | -5.0 % | -10.1 % | -5.8 % | NVENC 26.5 -> 56 %, latency 16.6 ms unchanged |
+| Microsoft, QualityVsSpeed 40 to 66 (50) | -1.2 % | -62 % | -2.2 % | CPU 162 -> 192 % of a core, latency 5.2 -> 6.2 ms |
+
+- **Quality did not fall**, it rose or stayed equal in all nine cases: edge-SSIM within +0.0000 to +0.0009 and luma PSNR within -0.03 to +0.55 dB (Microsoft scrolling: edge-SSIM 0.99314 -> 0.99407, PSNR 43.16 -> 43.71 dB). All three hold 60.0 to 60.1 fps paced; flooded they reach 145 to 175 fps (AMD), 170 to 230 fps (NVIDIA) and about 135 fps (Microsoft).
+- **Value bands** (browserscroll bytes): AMD identical for 0 to 50, then identical 60 to 100. NVIDIA 0 is +37 % (worse), 33 default, 50 -2 %, 60 to 90 -4.7 %, 100 -10.1 %. Microsoft: 0 to 33 default, 40 to 66 -62 %, 75 to 90 -55 %, 100 -53 % but its stream decodes with edge-SSIM 0.3 (not usable; reason not investigated). NVIDIA 66 and 100 cost the same NVENC load, so 100 is taken.
+- **Adopted** in `encode.rs`: AMD 66, NVIDIA 100, Microsoft 50, only while width x height x fps <= 1920 x 1080 x 60 (the measured budget); other vendors (Intel) keep their default. Decoded quality of the adopted defaults was verified again on all nine encoder/scene pairs. AMD's saving is mostly on scrolling; across the three scenes it averages 5 %.
+- **No byte effect or not accepted** (AMD / NVIDIA / Microsoft): AVEncAdaptiveMode 0, 1, 2 (rejected by NVIDIA; no change elsewhere); AVEncVideoMaxNumRefFrame 1, 2, 4, 16 (AMD none, NVIDIA within +-2.6 %, Microsoft none; 16 is rejected by Microsoft); AVEncCommonLowLatency (AMD accepts, bytes identical, latency identical when paced; NVIDIA and Microsoft reject it); AVEncVideoContentType and CODECAPI_VideoEncoderDisplayContentType (AMD and NVIDIA reject; Microsoft content type 1 is -4.8 % on scrolling but +0.3 % on typing, not adopted).
+- **Scenario** (AVScenarioInfo): AMD no change for 1, 3, 6; NVIDIA display remoting (1) +11 % and with feather blend (6) +18 % bytes on scrolling, archive (3) none; Microsoft 6 gives 7x the bytes (not decoded), 1 and 3 none. Quality of the NVIDIA scenario streams was not measured.
+- **AVLowLatencyMode off** on the Microsoft encoder: 62 to 68 ms latency (frame reordering) and the bytes go +19 % (scrolling) or -33 % (typing): inconsistent, keep it on.
+- Not measured: Intel, other drivers, 4K, B-frames (the contract forbids them), content other than the three scenes. Per-frame QP kept working with every adopted setting (the quantiser tests still pass).
+
 ## Not verified
 ROI rectangles / dirty-rect sample attributes actually fed to encoders; AVEncVideoEncodeFrameTypeQP effect; AMD/NVIDIA B-frames or HEVC; DD static-desktop timeout and cursor pixels; HDR/advanced-colour desktops (DD format would be FP16/R10G10B10A2); AAC at other bitrates' delay; iTunes-style players vs 0-delay result.
