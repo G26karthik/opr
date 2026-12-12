@@ -1,0 +1,40 @@
+#!/bin/sh
+# Builds an AppImage from one release binary. Run on Linux with the appimagetool AppImage for the same
+# architecture in APPIMAGETOOL:
+#   APPIMAGETOOL=/path/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh <opr binary> <version> <x86_64|aarch64> <output dir>
+#
+# Build on the oldest supported Ubuntu (22.04): the binary needs the glibc of the build host or newer.
+#
+# Bundled: the opr binary, the desktop entry, the AppStream metadata and the icon.
+# Deliberately not bundled, and taken from the host:
+#   - libc, libm, libgcc_s, libstdc++: the glibc ABI must match the host kernel and distribution.
+#   - libpipewire-0.3: the Wayland screen capture talks to the host's PipeWire through its portal, and a
+#     copy from the build machine would not match the PipeWire of the host. Install the distribution's
+#     package (libpipewire-0.3-0 on Debian and Ubuntu).
+#   - libfontconfig, libz, libX11, libxcb, libwayland-client, libxkbcommon, libGL, libEGL, libdrm, libgbm:
+#     present on every desktop, and the AppImage excludelist of pkg2appimage names them as system libraries.
+# OpenH264 is compiled into the binary (no library), and nothing else is loaded at run time.
+set -eu
+bin=$1 version=$2 arch=$3 out=$4
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+appdir="$work/OPR.AppDir"
+
+install -Dm755 "$bin" "$appdir/usr/bin/opr"
+install -Dm644 "$root/packaging/linux/opr.desktop" "$appdir/usr/share/applications/dev.opr.recorder.desktop"
+install -Dm644 "$root/packaging/linux/dev.opr.recorder.metainfo.xml" "$appdir/usr/share/metainfo/dev.opr.recorder.metainfo.xml"
+python3 "$root/packaging/icon.py" "$root/crates/app/assets/icon.ico" "$work/png"
+install -Dm644 "$work/png/256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/dev.opr.recorder.png"
+# appimagetool expects the desktop entry and icon next to AppRun, under the names Icon= and Exec= refer to.
+ln -s usr/share/applications/dev.opr.recorder.desktop "$appdir/dev.opr.recorder.desktop"
+ln -s usr/share/icons/hicolor/256x256/apps/dev.opr.recorder.png "$appdir/dev.opr.recorder.png"
+cat > "$appdir/AppRun" <<'EOF'
+#!/bin/sh
+exec "$(dirname "$(readlink -f "$0")")/usr/bin/opr" "$@"
+EOF
+chmod +x "$appdir/AppRun"
+
+mkdir -p "$out"
+# --appimage-extract-and-run: appimagetool itself runs without FUSE, which CI runners lack.
+ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run "$appdir" "$out/OPR-$version-linux-$arch.AppImage"
+rm -rf "$work"

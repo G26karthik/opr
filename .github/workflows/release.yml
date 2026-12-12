@@ -1,0 +1,146 @@
+name: Release
+
+# Builds every download and attaches them to a DRAFT GitHub release. Nothing is published here: a person
+# with write access reviews the draft and publishes it by hand.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Lowest supported macOS (LSMinimumSystemVersion in packaging/macos/Info.plist).
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+
+jobs:
+  licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate THIRD-PARTY-LICENSES.md
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked
+          cargo about generate --locked -c packaging/about.toml -o THIRD-PARTY-LICENSES.md packaging/third-party.hbs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.md
+
+  build:
+    needs: licences
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
+            kind: windows
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+            kind: windows
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
+            kind: macos
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x64
+            kind: macos
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+            kind: linux
+            appimagetool_sha256: e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
+            kind: linux
+            appimagetool_sha256: d6a061996de690434996c2a523eafedd0a23780aaf02d69ce364537e71607e94
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+      - name: Linux build packages
+        if: matrix.kind == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          # The zip has to run on a Windows install without the Visual C++ runtime.
+          RUSTFLAGS: ${{ matrix.kind == 'windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked -p opr --target "$TARGET"
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          KIND: ${{ matrix.kind }}
+          ARCH: ${{ matrix.arch }}
+          APPIMAGETOOL_SHA256: ${{ matrix.appimagetool_sha256 }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          bin="target/$TARGET/release/opr"
+          case "$KIND" in
+            windows)
+              pwsh -NoProfile -File packaging/windows/make-zip.ps1 -Binary "$bin.exe" -Version "$version" -Arch "$ARCH" -OutDir dist
+              ;;
+            macos)
+              sh packaging/macos/bundle.sh "$bin" "$version" "$ARCH" dist
+              ;;
+            linux)
+              curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
+              echo "$APPIMAGETOOL_SHA256  appimagetool" | sha256sum -c -
+              chmod +x appimagetool
+              APPIMAGETOOL="$PWD/appimagetool" sh packaging/linux/build-appimage.sh "$bin" "$version" "$ARCH" dist
+              ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
+          (cd dist && sha256sum OPR-* > SHA256SUMS)
+          gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" --title "OPR $version" \
+            --notes "Draft. The builds are not code-signed: the README explains the Windows and macOS first-launch steps. Check the files against SHA256SUMS."
