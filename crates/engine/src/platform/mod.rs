@@ -30,6 +30,7 @@ mod windows;
 pub use windows::*;
 
 mod openh264;
+pub use openh264::OpenH264;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {

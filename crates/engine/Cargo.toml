@@ -22,8 +22,8 @@ openh264-sys2 = { version = "0.9.10", default-features = false, features = ["sou
 [target.'cfg(target_os = "linux")'.dependencies]
 # X11 capture without unsafe code: memfd + XShm, XDamage dirty rectangles, XFixes cursor.
 x11rb = { version = "0.14", features = ["shm", "damage", "xfixes", "randr"] }
-# memfd, statvfs and clock_gettime as safe calls.
-rustix = { version = "1", features = ["fs", "time"] }
+# memfd, statvfs, clock_gettime and setpriority as safe calls.
+rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Pure-Rust AAC-LC encoder (MIT); the only candidate that was fast and as good as ffmpeg's.
