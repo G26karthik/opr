@@ -24,12 +24,12 @@ pub fn output_size(source: (u32, u32), quality: Quality, software: bool) -> (u32
 }
 
 /// What the scheduler wants from one encoded frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameHint {
     /// Start a new independently decodable group of pictures.
     pub key: bool,
-    /// The picture has settled: spend extra bits once so that text becomes sharp.
-    pub refine: bool,
+    /// H.264 quantiser for this frame, 0..=51, lower is better.
+    pub qp: u8,
 }
 
 /// One encoded video access unit, in decode order. No backend emits B-frames, so pts == dts.

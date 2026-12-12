@@ -9,12 +9,13 @@ use crate::{
     audio::{AAC_FRAME, AacEncoder, AudioInput, CHANNELS, Mixer, RATE},
     camera::{CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
-    platform,
+    platform::{self, Quality},
     schedule::Scheduler,
     timeline::Timeline,
     video::{Camera, VideoPacket, VideoPath},
 };
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -40,6 +41,7 @@ pub type OpenAac = Box<dyn FnOnce() -> Result<Box<dyn AacEncoder>> + Send>;
 pub struct Config {
     pub output: PathBuf,
     pub fps: u32,
+    pub quality: Quality,
     pub video: OpenVideo,
     pub camera: Option<Arc<dyn Camera>>,
     pub layout: CameraLayout,
@@ -124,7 +126,7 @@ pub struct Recording {
 impl Recorder {
     /// Returns once the first picture is recorded, or with the reason why that is impossible.
     pub fn start(config: Config) -> Result<Self> {
-        let Config { output, fps, video, camera, layout, microphone, system_audio, aac } = config;
+        let Config { output, fps, quality, video, camera, layout, microphone, system_audio, aac } = config;
         let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         let (ready, started) = sync_channel::<Result<()>>(2);
@@ -141,7 +143,7 @@ impl Recorder {
         }
         let video = {
             let shared = shared.clone();
-            spawn("video", move || record_video(&shared, &video, camera, fps, &packets, &ready))
+            spawn("video", move || record_video(&shared, &video, camera, (quality, fps), &packets, &ready))
         };
         if let Err(e) = started.recv().unwrap_or(Err(Error::SourceClosed)) {
             shared.stop.store(true, Relaxed);
@@ -335,11 +337,11 @@ fn record_video(
     shared: &Shared,
     open: &OpenVideo,
     camera: Option<Arc<dyn Camera>>,
-    fps: u32,
+    (quality, fps): (Quality, u32),
     packets: &SyncSender<Packet>,
     ready: &SyncSender<Result<()>>,
 ) {
-    let mut video = VideoLoop { shared, camera, packets, step: SECOND / fps as i64, last_pts: -1 };
+    let mut video = VideoLoop { shared, camera, packets, quality, fps, last_pts: -1 };
     let mut result = open_and_wait(shared, open).and_then(|mut path| {
         *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
         let _ = ready.send(Ok(()));
@@ -394,24 +396,28 @@ struct VideoLoop<'a> {
     shared: &'a Shared,
     camera: Option<Arc<dyn Camera>>,
     packets: &'a SyncSender<Packet>,
-    /// Nanoseconds per tick.
-    step: i64,
+    quality: Quality,
+    fps: u32,
     last_pts: i64,
 }
 
 impl VideoLoop<'_> {
     /// Records until stopped. The path has its first picture.
     fn run(&mut self, path: &mut dyn VideoPath) -> Result<()> {
-        let (shared, step) = (self.shared, self.step);
+        let (shared, step) = (self.shared, SECOND / self.fps as i64);
         let (w, h) = path.size();
         let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }));
         let packets = self.packets;
-        let mut sink = |p| packets.send(Packet::Video(p)).map_err(|_| Error::SourceClosed);
+        let spent = Cell::new(0);
+        let mut sink = |p: VideoPacket| {
+            spent.set(spent.get() + p.data.len());
+            packets.send(Packet::Video(p)).map_err(|_| Error::SourceClosed)
+        };
 
         let mut renderer = CameraRenderer::new((w, h));
         let (mut layout_version, mut camera_version) = (0, 0);
         let mut layers = Vec::new();
-        let mut scheduler = Scheduler::default();
+        let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
         let mut changed = true;
         let mut next = platform::now();
         while !shared.stop.load(Relaxed) {
@@ -457,6 +463,7 @@ impl VideoLoop<'_> {
             }
             if let Some(hint) = scheduler.tick(pts, changed) {
                 path.encode(&layers, pts, hint, &mut sink)?;
+                scheduler.spent(spent.take());
                 shared.frames.fetch_add(1, Relaxed);
                 self.last_pts = pts;
                 changed = false;
