@@ -6,8 +6,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "Synthetic screen-content generator and encoder/compression experiments for OPR"
 
-# Standalone for now; the architect merges it into the root workspace later.
+# Standalone, so that normal builds do not compile reference encoders.
 [workspace]
+
+[lib]
+name = "opr_bench"
+path = "src/lib.rs"
 
 [[bin]]
 name = "opr-bench"

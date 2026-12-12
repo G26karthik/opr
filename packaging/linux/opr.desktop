@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OPR
+GenericName=Screen recorder
+Comment=Record your screen, camera and sound. Nothing leaves your computer.
+Exec=opr
+Icon=dev.opr.recorder
+Terminal=false
+Categories=AudioVideo;Recorder;

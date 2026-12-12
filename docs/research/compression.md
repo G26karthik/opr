@@ -1,0 +1,348 @@
+# Compression strategy: measured results
+
+Workstream: encoders. Machine: Ryzen 9 8945HS, Radeon 780M (AMF), RTX 4060 Laptop (NVENC), Windows 11 build 26300, ffmpeg 2025-06-26 gyan full build (libx264 core 165, libvmaf, AMF, NVENC, MF), openh264 crate 0.9.10 (Cisco OpenH264 built from source, BSD-2). All content is **synthetic** (generator in `crates/bench`), 1920x1080, 30 fps, 20 s per clip, 4:2:0 limited-range BT.709 unless stated. Measured 2026-12-12/13 while other agents kept the machine at 30-100 % CPU: bitrates and qualities are deterministic and reproducible, **timings are not** (see section 5).
+
+## 0. Decisions (numbers are in the sections below)
+
+1. **Rate control: constant QP / constant quality per tier. No CBR, VBR-peak, QVBR.** AMF vbr_peak/cbr needed 2-3.5x the bytes of x264 for the same text quality and collapse under VFR; NVENC cbr loses 0.08 SSIM-edge under VFR. A max-bitrate cap is an engine-side safety net (section 4), not the control loop.
+2. **Variable frame rate (skip unchanged frames, true timestamps): ship it.** Static/typing content: 0.2-0.5x the bytes of 30 fps CFR at the same QP with HW encoders, same text quality (section 3a). Moving content: no gain, no loss. Never combine with CBR/VBR.
+3. **GOP: max keyframe interval 10 s (Auto), 20 s (Compact), 5 s (High).** On screen content almost all bytes are the keyframes: 2 s GOP costs 1.5-2.0x the bytes of 5 s; 20 s saves 24-42 % vs 5 s; text quality moves by <0.002 SSIM-edge (section 3c). Keep scene-cut keyframes.
+4. **Encoder preference at equal text quality (edge-SSIM); bytes relative to x264 veryfast `-threads 1` (<1 = smaller)**, on codetyping+browserscroll (S2) and the four text scenes (S4): SVT-AV1 0.71x (S2, but 2-4x the CPU of x264 veryfast); NVENC p7 0.92x (S2); openh264 screen usage 0.97x (S2) but 1.34x (S4); NVENC p5 1.36x (S2), 1.18x (S4); AMF quality preset 1.39x (S2), AMF balanced 1.58x (S4); MF software 1.80x (S4); openh264 camera usage 1.86x (S4). **openh264 must use SCREEN_CONTENT_REAL_TIME.** NVENC wants the slowest preset: p7 halves the bytes of p5 on scrolling at the same QP (492 vs 913 kbps at QP 32). x264 is GPL: reference only, not shippable.
+5. **Static refinement (high QP in motion, re-encode sharp after 200 ms): do not ship in v1.** Helps hard-cut content (slides: 15-24 % fewer bytes at equal text quality, x264 and openh264), ~0 on local edits, negative or zero on scrolling (openh264 -23 %, x264 -3 %). Not testable on HW encoders through ffmpeg (no per-frame QP).
+6. **Limited range (16-235) stays the default.** Full range costs +3-13 % bytes at the same QP and does not improve text metrics. 4:2:0 is the dominant text-quality loss (section 3d); nothing in H.264 High 4:2:0 fixes it.
+7. **Pitfall found: x264 frame threading (default on many cores) doubles the bitrate on scrolling content at the same CRF** (1175 vs 551 kbps, equal quality, browserscroll). openh264 through the crate encodes single-threaded in practice (section 5).
+
+## 1. Test content (crates/bench)
+
+`opr-bench gen <scene> <w> <h> <fps> <seconds> --pix nv12|bgra|i420 [--range limited|full] [--threads N]` writes raw frames to stdout. The library API is pure: `Scene::new(kind, w, h, seed)`, `scene.render(frame_index, fps, &mut bgra, stride)`, `scene.dirty(frame_index, fps) -> Vec<Rect>` (deviation from the brief: `dirty` takes fps, scenes are time based). Fonts: JetBrains Mono and IBM Plex Sans, both SIL OFL 1.1, bundled with licences in `crates/bench/assets`. A unit test checks that every pixel that changes between two frames lies inside a reported dirty rect, for all 7 scenes, and that rendering is deterministic.
+
+| scene | content | frames with any change (20 s, 30 fps) | mean dirty area when changed |
+|---|---|---|---|
+| staticdoc | document page, blinking caret | 6.2 % | 0.0 % (caret) |
+| codetyping | dark editor, coloured Rust-like code, typing 7-14 cps, pauses, caret, scroll when full | 19.7 % | 2.9 % |
+| slides | 6 slides (text, photo, code, chart, diagram, table), hard cut every 4.5-5.5 s, one 0.9 s fade | 4.8 % | 100 % |
+| browserscroll | browser chrome + long page (text, photos, code, buttons), scroll bursts 0.45-1.1 s with 0.8-3.2 s pauses | 23.9 % | 92 % |
+| desktop | wallpaper, 3 windows, window drag, context menu with hover, cursor | 52.1 % | 3.2 % |
+| rapidmotion | panning gradients, 5 moving discs, per-frame sensor-like noise (sd about 3 levels) | 100 % | 100 % |
+| webcamoverlay | codetyping + moving circular noisy camera view (sd about 12 levels) | 100 % | 4.6 % |
+
+Generator cost at 1080p (single thread, measured while the machine was 30-100 % busy, so these are upper bounds): render median 2.6-6.7 ms per frame for the five UI scenes, 6-7 ms webcam, 12-13 ms rapidmotion (p99 up to 50 ms under load). BGRA to NV12 conversion is the expensive part (single thread 32-87 ms under load; 4 threads about 4 ms on a quiet machine, `gen --threads`). 1080p60 live display therefore needs BGRA output only, or the multi-threaded conversion. Not verified on an idle machine.
+
+Webcam caveat: the noisy circle creates many "edge" blocks, so webcamoverlay text-metric values are lower and less meaningful than for the other scenes.
+
+## 2. Metrics and matching
+
+* **SSIM-edge, PSNR-edge, GMS-edge** (`metrics.rs`): luma blocks of 8x8 whose reference Sobel L1 gradient reaches 128 (a step of at least 32 levels) are "edge blocks" (text, icons, borders; on average 1.6 % of the frame for rapidmotion, 5.7-8.1 % slides/staticdoc, 11-19 % codetyping/browserscroll/desktop/webcam). SSIM (8x8 windows), PSNR and gradient-magnitude similarity (GMSD, c = 170) are computed only inside them, per frame, then averaged over **all 600 frames of the CFR timeline the viewer sees** (VFR streams are decoded with `fps=30`). `*_w5` columns are the mean of the worst 5 % frames.
+* **SSIM (ffmpeg, all pixels) and VMAF** (`vmaf_v0.6.1`, every 5th frame). VMAF is reported but not trusted for screen content: it rates text-heavy clips 92-96 while edge-SSIM still moves 0.96-0.995, and it saturates at 100 for the MF encoder on rapidmotion although SSIM is 0.94. Full-range VMAF numbers are invalid (ffmpeg range tagging of the reference) and omitted.
+* **Equal-quality bitrate**: each encoder gets 4-6 RD points per scene. Quality tiers are the x264 veryfast `-threads 1` points at CRF 30 / 26 / 22 (Compact / Auto / High). For every other encoder the bitrate at the same edge-SSIM (or VMAF) is interpolated log-linearly between its two neighbouring points; geometric mean over scenes and the 3 tiers. "-" means the measured range did not bracket the tier (not measured, not zero).
+* Per-job rows: `crates/bench/results/*.csv` (rd, vfr, refine, refine_t1, refine_oh, gop, range, chroma, cpu).
+
+## 3. Results
+
+### 3.0 Equal-quality bitrate per encoder (rd.csv)
+
+#### Relative bitrate at matched quality vs x264 veryfast -threads 1 (geometric mean over scenes x 3 quality tiers; <1 = smaller file; '-' = not measured on all scenes of the set)
+
+| encoder | config | S2 ssim_edge | S2 vmaf | S4 ssim_edge | S4 vmaf | V ssim_edge | V vmaf |
+|---|---|---|---|---|---|---|---|
+| svtav1 | p10 | 0.71 | - | - | - | - | - |
+| svtav1 | p12 | 0.71 | - | - | - | - | - |
+| nvenc | cqp_p7 | 0.92 | 0.89 | - | - | - | - |
+| oh264 | screen_q | 0.97 | 1.02 | 1.34 | 1.42 | 1.49 | - |
+| av1_amf | cqp_bal | 0.98 | 1.00 | - | - | - | - |
+| x264 | veryfast_t1 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| x264 | medium_t1 | - | - | 1.04 | - | - | - |
+| av1_nvenc | cqp_p5 | 1.18 | 1.06 | - | - | - | - |
+| nvenc | cqp_p1 | 1.18 | - | - | - | - | - |
+| nvenc | cqp_p5 | 1.36 | 1.23 | 1.18 | 1.14 | 0.90 | 0.63 |
+| amf | cqp_qual | 1.39 | 1.46 | - | - | - | - |
+| nvenc | vbr_cq_p5 | 1.50 | - | 1.29 | - | - | - |
+| x264 | medium | 1.51 | 1.29 | 1.26 | 1.12 | 0.92 | 0.58 |
+| x264 | veryfast | 1.59 | 1.54 | 1.26 | 1.24 | 1.04 | 1.04 |
+| x264 | medium_still | 1.67 | - | - | - | - | - |
+| mf | quality | 1.75 | 1.54 | 1.80 | 1.68 | 1.65 | 1.56 |
+| mf | quality_remote | 1.75 | 1.54 | - | - | - | - |
+| amf | cqp_bal | 1.85 | 2.00 | 1.58 | 1.69 | 1.20 | 1.58 |
+| oh264 | camera_q | 1.88 | 2.50 | 1.86 | 2.02 | - | - |
+| amf | cqp_ll | 2.57 | 2.77 | - | - | - | - |
+| amf | vbr_peak | 3.53 | 3.31 | - | - | - | - |
+| amf | cbr | - | - | - | - | - | - |
+| amf | qvbr | - | - | - | - | - | - |
+| nvenc | vbr_cq_p5_saq | - | - | - | - | - | - |
+| x264 | ultrafast | - | - | - | - | - | - |
+
+
+S2 = codetyping + browserscroll (all configs), S4 = staticdoc + codetyping + slides + browserscroll, V = desktop + rapidmotion + webcamoverlay (core configs only). Rows are comparable only within a column. "x264 veryfast" without `_t1` is ffmpeg default threading (24 threads here): it is 1.59x worse than `-threads 1` on S2 and about equal on non-scrolling scenes.
+
+Kbps needed to match the x264 veryfast (-threads 1) CRF 26 text quality, per scene:
+
+#### kbps needed to match x264 veryfast crf26 text quality (ssim_edge) per scene
+
+| encoder | config | browserscroll | codetyping | desktop | rapidmotion | slides | staticdoc | webcamoverlay |
+|---|---|---|---|---|---|---|---|---|
+| svtav1 | p10 | 370 | 77 | - | - | - | - | - |
+| svtav1 | p12 | 370 | 77 | - | - | - | - | - |
+| nvenc | cqp_p7 | 483 | 103 | - | - | - | - | - |
+| oh264 | screen_q | 506 | 105 | 234 | 2587 | 270 | 96 | 1744 |
+| av1_amf | cqp_bal | 711 | 89 | - | - | - | - | - |
+| x264 | veryfast_t1 | 550 | 103 | 202 | 1685 | 105 | 97 | 1044 |
+| x264 | medium_t1 | - | 109 | - | - | 111 | 100 | - |
+| av1_nvenc | cqp_p5 | 664 | 118 | - | - | - | - | - |
+| nvenc | cqp_p1 | 679 | 116 | - | - | - | - | - |
+| nvenc | cqp_p5 | 1008 | 103 | 179 | 1318 | 110 | 98 | 1293 |
+| amf | cqp_qual | 864 | 124 | - | - | - | - | - |
+| nvenc | vbr_cq_p5 | 1150 | 111 | - | - | 115 | 110 | - |
+| x264 | medium | 1196 | 109 | 201 | 1482 | 116 | 100 | 1001 |
+| x264 | veryfast | 1389 | 103 | 204 | 1818 | 104 | 97 | 1044 |
+| x264 | medium_still | 1307 | 115 | - | - | - | - | - |
+| mf | quality | 1562 | 109 | 244 | 3057 | 333 | 101 | 1830 |
+| mf | quality_remote | 1562 | 109 | - | - | - | - | - |
+| amf | cqp_bal | 1423 | 136 | 224 | 1615 | 170 | 102 | 1496 |
+| oh264 | camera_q | 1644 | 122 | - | - | 283 | 121 | - |
+| amf | cqp_ll | 1751 | 183 | - | - | - | - | - |
+| amf | vbr_peak | 3369 | 163 | 308 | - | - | 161 | - |
+| amf | cbr | - | 174 | - | - | - | - | - |
+| amf | qvbr | - | - | - | - | - | - | - |
+| nvenc | vbr_cq_p5_saq | - | 200 | - | - | - | - | - |
+| x264 | ultrafast | 2063 | - | - | - | - | - | - |
+
+
+Findings:
+* **NVENC** constqp: p7 hq 0.92x, p1 ll 1.18x, p5 hq 1.36x on S2 (not monotonic: p5 is worse than p1 on scrolling); p5 is 1.18x on S4 and 0.90x on V. At the same QP p7 uses 46 % fewer bytes than p5 on scrolling with equal edge-SSIM; p7 was not run on slides/desktop. `vbr -cq` is 10-15 % worse than constqp (1.29x vs 1.18x on S4); spatial-AQ made it worse (1.8x on codetyping, 2 points only). Encode wall time for the 20 s clip was 4-12 s for every preset (dominated by file reads and machine load, so no preset cost is visible here).
+* **AMF** is the weakest hardware H.264 here: cqp balanced 1.58x (S4); the quality preset (usage high_quality) recovers about 25 % of that (1.39x vs 1.85x on S2); lowlatency 2.57x; vbr_peak 3.53x; CBR is 1.7x on codetyping (the only scene run) and QVBR (3 points on codetyping, 83 kbps whatever the bitrate target, ssim_edge 0.976, **40 s to encode a 20 s clip**) did not reach the tiers. AMF CQP bitrate is nearly flat on static content (144 vs 146 kbps at QP 20 vs 24 on codetyping): bytes there are keyframes and per-frame overhead, so a higher QP saves little.
+* **openh264 SCREEN_CONTENT_REAL_TIME**: 0.92x on scrolling (506 vs 550 kbps), 1.0x on typing, 2.6x on slides (270 vs 105 kbps; hard cuts and the fade), 1.5x on video-like content. **CAMERA usage costs 1.86x on S4 against 1.34x for screen usage** (screen usage is 28 % smaller overall; per scene 1.05x on slides, 1.16-1.26x on typing/doc, 3.2x on scrolling: 1644 vs 506 kbps). In screen mode the library switches adaptive quant and background detection off (it prints warnings).
+* **MF (Microsoft software H.264 MFT, `-hw_encoding 0`)**: 1.80x on S4; scenario display_remoting changes nothing. Last-resort fallback only.
+* **AV1 references** (screen-content tools on): SVT-AV1 0.71x on S2 (the best number measured), av1_amf 0.98x, av1_nvenc 1.18x. SVT-AV1 preset 10 and preset 12 produced bit-identical files at every point (suspicious, unverified why). SVT-AV1 costs 2-4x the CPU of x264 veryfast (section 5).
+
+### 3a. Variable frame rate (vfr.csv)
+
+Same encoder settings, input either all 600 frames (CFR 30 fps, duplicates for static frames) or only frames that differ (ffmpeg `mpdecimate=hi=0:lo=0:frac=0` with `-fps_mode vfr`; it keeps exactly the frames the generator's dirty rects mark, 119 of 600 on codetyping). Scenes: staticdoc, codetyping, slides, browserscroll. Ratio below 1 = VFR smaller.
+
+#### VFR (skip unchanged frames) vs CFR 30 fps: bitrate ratio and quality change, per encoder/config (median over scenes x points)
+
+| encoder | config | n | kbps vfr/cfr median | min..max | d ssim_edge median | d vmaf median |
+|---|---|---|---|---|---|---|
+| amf | cbr | 8 | 0.25 | 0.14..0.37 | -0.0211 | -6.59 |
+| amf | cqp_bal | 8 | 0.48 | 0.19..0.92 | -0.0004 | 0.85 |
+| amf | vbr_peak | 8 | 0.25 | 0.14..0.37 | -0.0211 | -6.59 |
+| mf | quality | 8 | 0.60 | 0.21..0.91 | -0.0005 | 1.02 |
+| nvenc | cbr_p5 | 8 | 0.17 | 0.06..0.26 | -0.0798 | -15.51 |
+| nvenc | cqp_p5 | 8 | 0.41 | 0.20..0.82 | -0.0011 | -0.05 |
+| nvenc | vbr_cq_p5 | 8 | 0.44 | 0.17..0.78 | -0.0035 | -0.13 |
+| x264 | veryfast | 12 | 0.57 | 0.30..1.01 | 0.0040 | 1.25 |
+
+
+* Constant-QP modes: median 0.41-0.60x bytes, 0.2x on staticdoc/codetyping, 0.8-1.0x on browserscroll; text quality unchanged (-0.001 SSIM-edge for NVENC/AMF, **+0.004 for x264**, cause not investigated).
+* **CBR/VBR-peak + VFR is harmful**: NVENC cbr -0.08 SSIM-edge, AMF -0.02 (rate control no longer sees a constant frame rate).
+* Caveat: x264 numbers for browserscroll use default threading (inflated baseline). Players that assume CFR (some editors) may need a CFR re-mux; not tested.
+
+### 3b. Static refinement (refine*.csv)
+
+Mechanism: frames whose dirty area is >0 are "motion" and coded at QP_motion; once content has been unchanged for the hold time (200 ms = 6 frames unless noted) one frame is re-encoded at QP_refine; all other frames keep their QP. Compared against a curve of constant QPs on the same stream; quality = time-weighted mean over the 600 viewer frames; saving = 1 - kbps / (constant-QP kbps at the same quality). "a15" = only frames with at least 15 % of the screen dirty count as motion.
+
+How it was driven: x264 through `-x264-params zones=...` (per-frame forced QP; `qpfile` is CLI-only and is rejected by libx264 in ffmpeg), aq off, mbtree off, no B-frames, GOP 150; and **through the openh264 crate** per frame with `SetOption(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT)` (RC-off mode with min/max/layer QP re-pinned before every frame; no IDR is forced; in RC quality mode later QP changes are silently ignored, found by bit-identical outputs). Hardware encoders: not tested (per-frame QP is not reachable through ffmpeg; the native APIs allow it, unverified).
+
+openh264 (SCREEN_CONTENT_REAL_TIME, shippable), QP_motion 36 / QP_refine 24, hold 200 ms; "a15" equals plain on slides and scrolling (every change there is large) and removes the loss on small-edit scenes (typing, document):
+
+| scene | strategy | kbps | ssim_edge | saving @ssim_edge | @gms_edge | @vmaf | @psnr_edge | worst-5% frames ssim_edge: strategy vs constant QP at same kbps |
+|---|---|---|---|---|---|---|---|---|
+| browserscroll | a15_m36_r24_h200 | 605 | 0.9904 | -23% | -17% | -5% | -10% | 0.962 vs 0.990 |
+| browserscroll | m36_r24_h200 | 605 | 0.9904 | -23% | -17% | -5% | -10% | 0.962 vs 0.990 |
+| codetyping | a15_m36_r24_h200 | 116 | 0.9930 | +0% | +0% | +0% | +0% | 0.993 vs 0.993 |
+| codetyping | m36_r24_h200 | 123 | 0.9846 | -32% | -30% | -38% | -23% | 0.951 vs - |
+| desktop | a15_m36_r24_h200 | 281 | 0.9961 | +2% | +2% | +3% | +2% | 0.994 vs 0.995 |
+| desktop | m36_r24_h200 | 242 | 0.9956 | +13% | +14% | +13% | +13% | 0.992 vs 0.992 |
+| slides | a15_m36_r24_h200 | 232 | 0.9914 | +23% | +27% | +34% | +35% | 0.951 vs 0.971 |
+| slides | m36_r24_h200 | 232 | 0.9914 | +23% | +27% | +34% | +35% | 0.951 vs 0.971 |
+| staticdoc | a15_m36_r24_h200 | 110 | 0.9971 | +0% | +0% | +0% | +0% | 0.997 vs 0.997 |
+| staticdoc | m36_r24_h200 | 118 | 0.9964 | -10% | -10% | -10% | -9% | 0.993 vs 0.996 |
+
+x264 veryfast `-threads 1` (valid x264 baseline), same strategy, browserscroll and slides only:
+
+| scene | strategy | kbps | ssim_edge | saving @ssim_edge | @gms_edge | @vmaf | @psnr_edge | worst-5% frames ssim_edge: strategy vs constant QP at same kbps |
+|---|---|---|---|---|---|---|---|---|
+| browserscroll | a15_m36_r24_h200 | 670 | 0.9908 | -3% | -1% | +8% | +2% | 0.960 vs 0.984 |
+| browserscroll | m36_r24_h200 | 670 | 0.9908 | -3% | -1% | +8% | +2% | 0.960 vs 0.984 |
+| slides | a15_m36_r24_h200 | 104 | 0.9916 | +23% | +29% | +5% | +31% | 0.954 vs 0.976 |
+| slides | m36_r24_h200 | 104 | 0.9916 | +23% | +29% | +5% | +31% | 0.954 vs 0.976 |
+
+(The first x264 run used default threading and showed +23 % on browserscroll; that was the frame-threading artefact above and is withdrawn; its rows stay in refine.csv.) Other strategies tried (motion QP 32-44, refine QP 20-26, hold 100/400/600 ms) are in the CSVs; none changed the picture. Conclusion: +23 % on slides (both encoders), ~0 with the a15 gate on typing and document scenes (-10 to -32 % without it), +13 % on the desktop scene without the gate (+2 % with), -23 % for openh264 and -3 % for x264 -threads 1 on scrolling. Scene-dependent; not worth shipping in v1; revisit as "refine only after full-screen cuts" and verify per encoder.
+
+### 3c. GOP length (gop.csv)
+
+Bitrate relative to GOP 150 (5 s), same setting, median over codetyping, slides, browserscroll, desktop (x264 browserscroll has the threading issue, effect direction unchanged):
+
+#### GOP length: bitrate relative to GOP 150 (5 s) at the same encoder setting (median over scenes)
+
+| encoder | config | GOP 2 s (60) | 5 s (150) | 10 s (300) | 20 s (600) | d ssim_edge 60/600 | d vmaf 60/600 |
+|---|---|---|---|---|---|---|---|
+| amf | cqp_bal | 1.53 | 1.00 | 0.83 | 0.76 | 0.0001/-0.0003 | 0.03/-0.09 |
+| nvenc | cqp_p5 | 1.82 | 1.00 | 0.73 | 0.58 | 0.0001/-0.0009 | 0.18/-0.34 |
+| nvenc | vbr_cq_p5 | 1.75 | 1.00 | 0.75 | 0.66 | 0.0004/-0.0018 | 0.25/-0.63 |
+| x264 | medium | 1.99 | 1.00 | 0.79 | 0.69 | 0.0005/-0.0009 | 0.15/-0.19 |
+| x264 | veryfast | 1.96 | 1.00 | 0.79 | 0.71 | 0.0013/-0.0019 | 0.31/-0.65 |
+
+per scene, x264 veryfast crf26 and nvenc cqp p5 qp28: kbps by GOP (60/150/300/600)
+
+```
+browserscroll  nvenc  cqp_p5        1538     1207     1096     1031
+browserscroll  x264   veryfast      1466     1176     1210     1126
+codetyping     nvenc  cqp_p5         275      127       77       52
+codetyping     x264   veryfast       224      103       63       43
+desktop        nvenc  cqp_p5         497      232      148      106
+desktop        x264   veryfast       431      204      132       97
+slides         nvenc  cqp_p5         232      154      127      108
+slides         x264   veryfast       190      105       99       99
+```
+
+Text quality is flat (±0.002 SSIM-edge). Seek cost is not measured: worst case is decoding GOP/2 frames on average (150-300 frames at 10 s), well under 1 s on a desktop CPU (unverified on a student laptop).
+
+### 3d. Range and chroma (range.csv, chroma.csv)
+
+Full range, same QP, text metrics against a same-range reference (ignore the VMAF columns: invalid for full range, see section 2):
+
+#### Limited (16-235) vs full (0-255) range, same encoder settings (metrics vs same-range reference)
+
+| scene | encoder | point | kbps lim | kbps full | ratio | ssim_edge lim | full | psnr_edge lim | full | vmaf lim | full |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| browserscroll | nvenc cqp_p5 | qp24 | 1668 | 1806 | 1.08 | 0.9974 | 0.9979 | 40.1 | 39.5 | 97.7 | 86.8 |
+| browserscroll | nvenc cqp_p5 | qp30 | 1070 | 1156 | 1.08 | 0.9924 | 0.9939 | 35.7 | 35.6 | 96.4 | 85.8 |
+| browserscroll | x264 veryfast | crf22 | 1663 | 1880 | 1.13 | 0.9944 | 0.9952 | 36.0 | 36.1 | 96.0 | 85.7 |
+| browserscroll | x264 veryfast | crf28 | 966 | 1090 | 1.13 | 0.9836 | 0.9862 | 31.4 | 31.2 | 92.8 | 82.7 |
+| codetyping | nvenc cqp_p5 | qp24 | 147 | 156 | 1.06 | 0.9968 | 0.9967 | 41.0 | 40.3 | 95.1 | 65.3 |
+| codetyping | nvenc cqp_p5 | qp30 | 115 | 122 | 1.06 | 0.9926 | 0.9931 | 38.5 | 38.2 | 93.4 | 64.5 |
+| codetyping | x264 veryfast | crf22 | 126 | 130 | 1.03 | 0.9944 | 0.9946 | 38.6 | 38.7 | 94.9 | 64.2 |
+| codetyping | x264 veryfast | crf28 | 93 | 96 | 1.04 | 0.9849 | 0.9844 | 35.2 | 34.8 | 91.3 | 62.4 |
+RGB error caused by the conversion itself (no codec), mean of 7 scenes, 3 frames each; "edge" = text-edge pixels, "coloured edge" = edge pixels with saturation >= 64:
+
+| variant | PSNR all (dB) | PSNR edge | PSNR coloured edge | mean abs error coloured edge (levels) | coloured-edge pixels with any channel error > 16 |
+|---|---|---|---|---|---|
+| 4:4:4 limited | 56.4 | 54.1 | 52.5 | 0.4 | 0 % |
+| 4:4:4 full | 57.1 | 55.1 | 53.5 | 0.3 | 0 % |
+| 4:2:0 limited (nearest chroma upsample) | 44.4 | 30.7 | 23.6 | 9.6 | 40 % |
+| 4:2:0 limited (bilinear) | 43.7 | 30.2 | 22.7 | 13.4 | 68 % |
+| 4:2:0 full | same as limited to 0.1 dB | | | | |
+
+Full range changes edge PSNR by -0.7 to +0.1 dB after coding; chroma subsampling costs 23 dB (text edges) to 29 dB (coloured text edges) before any compression. Per-scene rows in chroma.csv. 4:4:4 H.264 (High 4:4:4 Predictive) was not encoded: no hardware decode guarantee, unverified.
+
+## 4. Recommended defaults
+
+Settings that reach the text quality of x264 CRF 30 / 26 / 22 (median over text scenes, interpolated; ssim_edge matching; range over scenes in brackets):
+
+#### Setting that matches the x264 veryfast text quality tiers (median over text scenes; [min..max]); ssim_edge matching
+
+| encoder | config | Compact (=crf30) | Auto (=crf26) | High (=crf22) | n scenes |
+|---|---|---|---|---|---|
+| amf | cqp_bal | 31.5 [30..33] | 28.1 [26..29] | 24.2 [22..25] | 5 |
+| amf | cqp_ll | 30.1 [28..32] | 25.9 [24..28] | - | 2 |
+| amf | cqp_qual | 31.7 [30..34] | 27.6 [26..29] | 23.7 [22..25] | 2 |
+| av1_amf | cqp_bal | - | 128.2 [113..143] | 97.4 [82..113] | 2 |
+| av1_nvenc | cqp_p5 | - | 122.6 [103..142] | - | 2 |
+| mf | quality | 49.0 [46..54] | 62.1 [61..65] | 75.2 [74..80] | 5 |
+| mf | quality_remote | 50.1 [46..54] | 62.8 [61..65] | 77.4 [75..80] | 2 |
+| nvenc | cqp_p1 | 36.1 [36..36] | 31.8 [32..32] | 27.0 [27..27] | 2 |
+| nvenc | cqp_p5 | 37.4 [35..40] | 32.5 [31..34] | 29.1 [27..29] | 5 |
+| nvenc | cqp_p7 | - | 32.4 [32..32] | 27.6 [27..28] | 2 |
+| nvenc | vbr_cq_p5 | - | 34.4 [34..36] | 30.6 [30..32] | 4 |
+| oh264 | camera_q | 31.7 [30..32] | 27.9 [26..29] | 23.6 [23..26] | 4 |
+| oh264 | screen_q | 31.5 [30..33] | 28.2 [26..30] | 24.1 [23..28] | 5 |
+| svtav1 | p10 | - | 57.0 [56..58] | 46.8 [46..48] | 2 |
+| svtav1 | p12 | - | 57.0 [56..58] | 46.8 [46..48] | 2 |
+| x264 | medium | 32.6 [31..34] | 29.1 [27..30] | 25.2 [23..26] | 5 |
+| x264 | medium_still | - | 27.4 [27..28] | 22.7 [23..23] | 2 |
+| x264 | medium_t1 | 33.4 [32..34] | 29.1 [29..29] | 25.3 [24..25] | 3 |
+| x264 | ultrafast | - | - | 28.8 [27..31] | 2 |
+| x264 | veryfast | 29.9 [28..30] | 26.0 [24..26] | 22.0 [20..22] | 5 |
+| x264 | veryfast_t1 | 30.0 [30..30] | 26.0 [26..26] | 22.0 [22..22] | 5 |
+
+Proposed defaults (H.264, 4:2:0 limited BT.709, CQP, VFR, scene-cut keyframes on). GOP = max keyframe interval.
+
+| encoder | Compact | Auto | High Quality | notes |
+|---|---|---|---|---|
+| NVENC H.264 | constqp QP 37, p7 hq | QP 32, p7 hq | QP 28, p7 hq | Compact QP from p5 matching, Auto/High from p7; p7 not measured on slides/desktop; B-frames and lookahead left at defaults |
+| AMF H.264 | cqp QP 32, usage high_quality + quality preset | QP 28 | QP 24 | balanced and quality presets need about the same QP; the quality preset is about 25 % smaller; expect 1.4-1.9x the bytes of x264 -threads 1 |
+| openh264 | screen usage, QP 32 | QP 28 | QP 24 | RC-off / quality mode with min = max QP; encoder is effectively single-threaded |
+| MF software | quality 49 | quality 62 | quality 75 | last resort, +80 % bytes |
+| x264 (reference only, GPL) | veryfast CRF 30 | CRF 26 | CRF 22 | -threads 1 |
+| GOP (all) | 20 s | 10 s | 5 s | |
+| mean-bitrate cap at 1080p30 (scale with pixels x fps) | 3 Mbit/s | 6 Mbit/s | 12 Mbit/s | about 2x the measured means of the noisy video-like scenes at that tier (AMF/openh264: Compact 1.3-2.7, Auto 2.3-3.3, High 4.1-5.7 Mbit/s); peaks not measured, unverified |
+
+How to enforce the cap: raise QP by 2 when a 1-s window exceeds the cap (engine-side), because AMF/NVENC rate-control modes cost more bytes at equal quality (vbr -cq about +10-15 % on NVENC, AMF vbr_peak 3.5x).
+
+## 5. Rough CPU cost of the software encoders
+
+1080p30, 600 frames from a pre-generated NV12 file (generation excluded), pinned to 2 or 4 logical CPUs on distinct physical cores (affinity 0x5 / 0x55), 3 repetitions, median [min..max]. cpu-s = user+kernel seconds of the encoder for the 20 s clip, fps = 600 / encoder wall time. **The machine was 30-90 % busy with other work throughout, so wall-clock fps varies 2-5x between repetitions; cpu-s varies about +-40 %.** Treat as order of magnitude. kbps shows what the thread count does to compression (x264 frame threading).
+
+#### Software encoder cost at 1080p30 (600 frames), median of reps [min..max]; fps = 600 / encoder wall time
+
+| scene | encoder | config | threads (affinity) | cpu-s | fps | kbps | load% at start | reps |
+|---|---|---|---|---|---|---|---|---|
+| browserscroll | mf | quality65_sw | 2 | 16.6 [15.7..18.9] | 69 [61..72] | 1650 | 31 | 3 |
+| browserscroll | mf | quality65_sw | 4 | 18.5 [18.4..20.2] | 119 [110..121] | 1650 | 23 | 3 |
+| browserscroll | oh264 | camera_rt_med | 2 | 6.0 [3.6..6.9] | 84 [57..176] | 1885 | 63 | 3 |
+| browserscroll | oh264 | camera_rt_med | 4 | 5.0 [3.2..7.0] | 113 [84..180] | 1885 | 64 | 3 |
+| browserscroll | oh264 | screen_rt_low | 2 | 12.9 [7.9..13.1] | 43 [25..75] | 571 | 69 | 3 |
+| browserscroll | oh264 | screen_rt_low | 4 | 11.5 [10.1..14.2] | 43 [41..58] | 571 | 44 | 3 |
+| browserscroll | oh264 | screen_rt_med | 2 | 13.5 [8.0..14.0] | 41 [18..63] | 579 | 68 | 3 |
+| browserscroll | oh264 | screen_rt_med | 4 | 13.7 [10.9..14.4] | 41 [30..52] | 579 | 78 | 3 |
+| browserscroll | svtav1 | p12 | 2 | 33.8 [30.8..37.1] | 22 [12..31] | 763 | 78 | 3 |
+| browserscroll | svtav1 | p12 | 4 | 34.5 [19.3..38.9] | 55 [49..115] | 763 | 54 | 3 |
+| browserscroll | x264 | faster | 2 | 22.8 [15.4..33.6] | 47 [22..73] | 566 | 36 | 3 |
+| browserscroll | x264 | faster | 4 | 30.4 [26.5..30.7] | 60 [46..75] | 726 | 57 | 3 |
+| browserscroll | x264 | medium | 2 | 25.8 [17.0..33.1] | 41 [14..67] | 624 | 62 | 3 |
+| browserscroll | x264 | medium | 4 | 32.5 [27.7..34.0] | 55 [41..69] | 786 | 67 | 3 |
+| browserscroll | x264 | superfast | 2 | 16.1 [10.2..19.0] | 65 [52..111] | 834 | 72 | 3 |
+| browserscroll | x264 | superfast | 4 | 21.4 [16.2..23.9] | 88 [59..130] | 1064 | 70 | 3 |
+| browserscroll | x264 | ultrafast | 2 | 11.2 [8.4..16.2] | 96 [49..132] | 1391 | 59 | 3 |
+| browserscroll | x264 | ultrafast | 4 | 14.8 [13.2..15.3] | 126 [115..131] | 1532 | 66 | 3 |
+| browserscroll | x264 | veryfast | 2 | 17.9 [11.6..21.5] | 59 [48..96] | 552 | 62 | 3 |
+| browserscroll | x264 | veryfast | 4 | 19.5 [17.1..23.7] | 92 [60..108] | 690 | 42 | 3 |
+| rapidmotion | mf | quality65_sw | 2 | 21.3 [21.3..25.8] | 54 [45..55] | 4989 | 34 | 3 |
+| rapidmotion | mf | quality65_sw | 4 | 27.2 [25.1..27.6] | 85 [84..93] | 4989 | 28 | 3 |
+| rapidmotion | oh264 | camera_rt_med | 2 | 15.7 [14.5..18.0] | 37 [33..39] | 3974 | 74 | 3 |
+| rapidmotion | oh264 | camera_rt_med | 4 | 18.0 [16.4..18.5] | 32 [31..37] | 3974 | 63 | 3 |
+| rapidmotion | oh264 | screen_rt_low | 2 | 14.7 [11.0..15.2] | 39 [32..52] | 3786 | 76 | 3 |
+| rapidmotion | oh264 | screen_rt_low | 4 | 14.0 [13.6..14.2] | 41 [38..43] | 3786 | 62 | 3 |
+| rapidmotion | oh264 | screen_rt_med | 2 | 16.6 [16.5..20.8] | 34 [28..36] | 3823 | 78 | 3 |
+| rapidmotion | oh264 | screen_rt_med | 4 | 19.9 [18.5..23.5] | 29 [18..31] | 3823 | 60 | 3 |
+| rapidmotion | svtav1 | p12 | 2 | 43.2 [38.7..44.6] | 24 [24..29] | 849 | 71 | 3 |
+| rapidmotion | svtav1 | p12 | 4 | 44.4 [43.5..49.9] | 47 [39..49] | 849 | 61 | 3 |
+| rapidmotion | x264 | faster | 2 | 56.4 [55.8..62.2] | 16 [15..17] | 1683 | 68 | 3 |
+| rapidmotion | x264 | faster | 4 | 56.4 [52.3..63.5] | 19 [19..21] | 1679 | 74 | 3 |
+| rapidmotion | x264 | medium | 2 | 73.1 [69.3..77.1] | 14 [13..14] | 1388 | 64 | 3 |
+| rapidmotion | x264 | medium | 4 | 76.7 [72.5..99.7] | 18 [5..20] | 1383 | 76 | 3 |
+| rapidmotion | x264 | superfast | 2 | 29.6 [15.5..31.2] | 33 [14..68] | 2849 | 51 | 3 |
+| rapidmotion | x264 | superfast | 4 | 28.8 [25.7..34.2] | 47 [40..50] | 2828 | 77 | 3 |
+| rapidmotion | x264 | ultrafast | 2 | 15.8 [10.2..15.9] | 63 [19..113] | 3192 | 32 | 3 |
+| rapidmotion | x264 | ultrafast | 4 | 19.1 [16.5..20.4] | 95 [89..112] | 3184 | 57 | 3 |
+| rapidmotion | x264 | veryfast | 2 | 45.2 [41.5..48.0] | 18 [17..18] | 1687 | 46 | 3 |
+| rapidmotion | x264 | veryfast | 4 | 47.9 [44.9..52.6] | 21 [19..22] | 1680 | 62 | 3 |
+
+Reading (medians): x264 veryfast on 2 cores uses 18 cpu-s per 20 s clip on scrolling (about 0.9 core, 59 fps) and 45 cpu-s on the noisy rapidmotion (2.3 cores, 18 fps, below real time); on 4 threads 20 / 48 cpu-s, 92 / 21 fps, and **bitrate rises 25 % on scrolling (690 vs 552 kbps) because of frame threading**. x264 ultrafast is 11-16 cpu-s and 96-126 fps on scrolling but 2.5x the bytes (1391 vs 552 kbps). openh264 screen mode: 13-14 cpu-s and 41 fps on scrolling, 17-20 cpu-s and 29-34 fps on rapidmotion (borderline real time on one core of this Zen 4 part), no gain from 4 threads (single slice); camera usage is 2.5x cheaper (5-6 cpu-s) but 2.9x the bytes on scrolling. MF software: 17-19 cpu-s, 69-119 fps on scrolling, 21-27 cpu-s on rapidmotion. SVT-AV1 preset 12: 34-44 cpu-s, 22-55 fps. A student laptop will be slower than this Zen 4 part by an unmeasured factor (unverified): when the real-time ratio would fall under about 1.5x, drop to openh264 low complexity or a hardware encoder; do not use x264-style frame threading on scrolling content.
+
+## 6. Unknowns and next experiments
+
+* Real screen recordings (not synthetic) and real webcam footage: the generator is a model; absolute bitrates will differ, the ranking is what is claimed.
+* HW encoder per-frame QP (NVENC NV_ENC_PIC_PARAMS rcParams, AMF per-frame properties) and ROI/dirty-rect QP maps are untested; static refinement and "encode only dirty regions at high quality" need them.
+* NVENC and AMF B-frame/lookahead/preanalysis settings, AMF pre-encode and VBAQ, were left at defaults except where listed; AMF's large deficit may be partly settings (try preanalysis, high_quality + vbaq, 2-pass).
+* Seek latency, fMP4 fragment boundaries versus keyframes, and crash recovery with a 10-20 s GOP are not measured.
+* Peak (not mean) bitrate under the proposed caps, and cap enforcement through QP feedback, are not measured.
+* SVT-AV1 identical output for presets 10 and 12 should be investigated before drawing AV1 conclusions.
+* 4K and 60 fps scaling is not measured (all runs 1080p30).
+
+## 7. Reproduce
+
+```
+set CARGO_TARGET_DIR=C:\Users\<you>\.cache\opr-target\encoders
+cd crates\bench && cargo build --release && cargo test --release
+set PYTHONUTF8=1
+python scripts\run_experiments.py rd --set core --scenes staticdoc,codetyping,slides,browserscroll
+python scripts\run_experiments.py rd --set lite --scenes desktop,rapidmotion,webcamoverlay
+python scripts\run_experiments.py rd --set extra2 --scenes codetyping,browserscroll
+python scripts\run_experiments.py rd --set prio            # x264 -threads 1 anchor + QP 40 points
+python scripts\run_experiments.py refine|refine_t1|refine_oh|vfr|gop|range|chroma|cpu
+python scripts\analyze.py rd|tiers|vfr|refine|refine_oh|gop|range|chroma|cpu
+```
+Environment overrides: `FFMPEG`, `OPR_BENCH_BIN`, `OPR_BENCH_WORK` (work dir for 1.8 GB NV12 reference files). Finished job ids are skipped, so interrupted runs resume. `opr-bench plan|dirty|metric|chroma|oh264|affinity|speed` are documented by `opr-bench` without arguments.
+
+Sources used: openh264 crate 0.9.10 and openh264-sys2 source (SetOption behaviour, RC modes), ffmpeg encoder help for the AMF/NVENC/MF/SVT-AV1 option names, x264 zones syntax (libx264 via ffmpeg `-x264-params zones=`). All numbers above come from the CSVs in `crates/bench/results`; anything marked unverified was not measured.
