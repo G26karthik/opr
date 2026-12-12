@@ -14,9 +14,10 @@ pub enum Kind {
     Desktop,
     RapidMotion,
     WebcamOverlay,
+    AvSync,
 }
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::StaticDoc, Kind::CodeTyping, Kind::Slides, Kind::BrowserScroll, Kind::Desktop, Kind::RapidMotion, Kind::WebcamOverlay];
+    pub const ALL: [Kind; 8] = [Kind::StaticDoc, Kind::CodeTyping, Kind::Slides, Kind::BrowserScroll, Kind::Desktop, Kind::RapidMotion, Kind::WebcamOverlay, Kind::AvSync];
     pub fn name(self) -> &'static str {
         match self {
             Kind::StaticDoc => "staticdoc",
@@ -26,6 +27,7 @@ impl Kind {
             Kind::Desktop => "desktop",
             Kind::RapidMotion => "rapidmotion",
             Kind::WebcamOverlay => "webcamoverlay",
+            Kind::AvSync => "avsync",
         }
     }
     pub fn parse(s: &str) -> Option<Kind> {
@@ -34,7 +36,7 @@ impl Kind {
     }
 }
 
-trait SceneImpl: Send + Sync {
+pub(crate) trait SceneImpl: Send + Sync {
     fn render(&self, f: u64, fps: f64, cv: &mut Canvas);
     /// Rects whose pixels may differ between frame f-1 and f (f > 0).
     fn dirty(&self, f: u64, fps: f64) -> Vec<Rect>;
@@ -59,6 +61,7 @@ impl Scene {
             Kind::Desktop => Box::new(Desktop::new(w, h, seed)),
             Kind::RapidMotion => Box::new(Rapid::new(w, h, seed)),
             Kind::WebcamOverlay => Box::new(Webcam::new(w, h, seed)),
+            Kind::AvSync => Box::new(crate::avsync::AvSync { w, h }),
         };
         Scene { kind, w, h, seed, inner }
     }
