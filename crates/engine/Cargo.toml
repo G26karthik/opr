@@ -28,6 +28,10 @@ rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Pure-Rust AAC-LC encoder (MIT); the only candidate that was fast and as good as ffmpeg's.
 chelys-aac = "0.0.3"
+# Webcams: plain ioctls, no libv4l.
+v4l = "0.14"
+# MJPEG webcam pictures; the decoder is safe Rust, MIT or Apache-2.0 or Zlib.
+zune-jpeg = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

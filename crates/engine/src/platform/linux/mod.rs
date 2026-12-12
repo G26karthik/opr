@@ -3,10 +3,12 @@
 
 mod aac;
 mod audio;
+mod camera;
 mod x11;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
+pub use camera::{cameras, open_camera};
 
 use super::{Display, OpenH264, VideoRequest, Window};
 use crate::{
