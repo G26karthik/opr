@@ -3,12 +3,36 @@
 //! The same rendered sprite feeds the recording and the floating preview, so what the user sees
 //! is what is recorded. Moving or resizing only changes the next sprite; nothing restarts.
 
+mod frame;
+mod mask;
+
 use crate::{
-    Result,
-    frame::{FrameView, Layer},
+    Error, Result,
+    color::{BT601, BT709, Inverse},
+    frame::{FrameView, Image, Layer, PixelFormat},
+    scale::{Scratch as Resampler, Taps, resample},
 };
+use frame::Png;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{fmt::Display, path::PathBuf, sync::Arc};
+
+const MAX_SVG: usize = 1 << 20;
+const MAX_OUTLINE: usize = 4096;
+/// Nested `<use>` elements multiply, so a handful can build billions of shapes.
+const MAX_USE: usize = 16;
+const MAX_PNG_BYTES: u64 = 16 << 20;
+const MAX_PNG_SIDE: u32 = 4096;
+const INV709: Inverse = BT709.inverse();
+const INV601: Inverse = BT601.inverse();
+
+fn bad(what: impl Display) -> Error {
+    Error::platform("camera layout", what)
+}
+
+/// `a * b / 255`, rounded.
+fn mul255(a: u8, b: u8) -> u8 {
+    ((a as u32 * b as u32 * 257 + 32768) >> 16) as u8
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
@@ -69,21 +93,441 @@ impl Default for CameraLayout {
     }
 }
 
-/// Renders camera pictures for one output size. Masks are cached until the layout changes.
-pub struct CameraRenderer {}
+/// Renders camera pictures for one output size. Masks are cached until the shape or size changes.
+pub struct CameraRenderer {
+    output: (u32, u32),
+    /// The adopted layout with every number clamped; `None` until one was accepted.
+    layout: Option<CameraLayout>,
+    /// Sprite size in pixels.
+    size: (usize, usize),
+    /// Mask of the shape with what it was drawn for. Moving, zooming or panning never touches it.
+    mask: Option<(Shape, (usize, usize), Vec<u8>)>,
+    png: Option<(PathBuf, Png)>,
+    look: Option<Look>,
+    /// Where the camera shows: the shape, minus the outside of the frame.
+    clip: Vec<u8>,
+    /// Border and frame, premultiplied BGRA, drawn over the camera; empty if there are neither.
+    over: Vec<u8>,
+    /// Reused once the layer handed out last has been dropped.
+    sprite: Arc<Image>,
+    scratch: Scratch,
+}
+
+/// What `clip` and `over` are drawn for.
+#[derive(PartialEq)]
+struct Look {
+    size: (usize, usize),
+    border: Option<Border>,
+    frame: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct Scratch {
+    resampler: Resampler,
+    luma: Vec<u8>,
+    chroma: Vec<u8>,
+    /// Planar copy of a packed YUY2 picture: luma and interleaved chroma.
+    packed: (Vec<u8>, Vec<u8>),
+}
 
 impl CameraRenderer {
-    pub fn new(_output: (u32, u32)) -> Self {
-        todo!()
+    pub fn new(output: (u32, u32)) -> Self {
+        Self {
+            output,
+            layout: None,
+            size: (0, 0),
+            mask: None,
+            png: None,
+            look: None,
+            clip: Vec::new(),
+            over: Vec::new(),
+            sprite: Arc::new(Image { w: 0, h: 0, data: Vec::new() }),
+            scratch: Scratch::default(),
+        }
     }
 
     /// Validates and adopts a layout. On error (bad SVG or PNG) the previous layout stays.
-    pub fn set_layout(&mut self, _layout: &CameraLayout) -> Result<()> {
-        todo!()
+    /// A frame PNG is read again only when its path changes.
+    pub fn set_layout(&mut self, layout: &CameraLayout) -> Result<()> {
+        let layout = clamped(layout)?;
+        let (ow, oh) = (self.output.0 as f32, self.output.1 as f32);
+        let h = (layout.size * oh).min(ow / layout.aspect).round().max(2.0);
+        let size = ((h * layout.aspect).round().max(2.0) as usize, h as usize);
+
+        // Everything that can fail happens before anything is replaced.
+        let mask = match &self.mask {
+            Some((shape, s, _)) if *shape == layout.shape && *s == size => None,
+            _ => Some(mask::build(&layout.shape, size.0, size.1)?),
+        };
+        let reload = layout.frame.as_ref().filter(|p| self.png.as_ref().is_none_or(|(loaded, _)| loaded != *p));
+        let png = reload.map(|p| Png::load(p).map(|png| (p.clone(), png))).transpose()?;
+
+        if let Some(mask) = mask {
+            self.mask = Some((layout.shape.clone(), size, mask));
+            self.look = None;
+        }
+        self.png = if layout.frame.is_none() { None } else { png.or(self.png.take()) };
+        self.size = size;
+        let look = Look { size, border: layout.border.clone(), frame: layout.frame.clone() };
+        if self.look.as_ref() != Some(&look) {
+            self.build_look(layout.border.as_ref());
+            self.look = Some(look);
+        }
+        self.layout = Some(layout);
+        Ok(())
+    }
+
+    fn build_look(&mut self, border: Option<&Border>) {
+        let (w, h) = self.size;
+        let shape = &self.mask.as_ref().expect("set_layout builds the mask first").2;
+        self.over = border.map_or_else(Vec::new, |b| {
+            let ring = mask::ring(shape, w, h, b.width * h as f32);
+            ring.iter().flat_map(|&a| [mul255(b.rgb[2], a), mul255(b.rgb[1], a), mul255(b.rgb[0], a), a]).collect()
+        });
+        self.clip = shape.clone();
+        if let Some((_, png)) = &self.png {
+            let sprite = png.fit(w, h);
+            let visible = frame::visible(&sprite, w, h);
+            self.clip.iter_mut().zip(visible).for_each(|(c, v)| *c = mul255(*c, v));
+            if self.over.is_empty() {
+                self.over = sprite;
+            } else {
+                for (o, s) in self.over.as_chunks_mut::<4>().0.iter_mut().zip(sprite.as_chunks::<4>().0) {
+                    let keep = 255 - s[3];
+                    o.iter_mut().zip(s).for_each(|(o, s)| *o = s + mul255(*o, keep));
+                }
+            }
+        }
     }
 
     /// `None` while the camera is hidden.
-    pub fn render(&mut self, _camera: &FrameView) -> Option<Layer> {
-        todo!()
+    pub fn render(&mut self, camera: &FrameView) -> Option<Layer> {
+        let l = self.layout.as_ref().filter(|l| l.visible && readable(camera))?;
+        let (w, h) = self.size;
+        // A mirrored picture pans the way it looks, not the way it is stored.
+        let pan = (l.pan.0 as f64 * if l.mirror { -1.0 } else { 1.0 }, l.pan.1 as f64);
+        let crop = crop((camera.w as usize, camera.h as usize), w as f64 / h as f64, l.zoom as f64, pan);
+        let x = (l.center.0 * self.output.0 as f32 - w as f32 / 2.0).round() as i32;
+        let y = (l.center.1 * self.output.1 as f32 - h as f32 / 2.0).round() as i32;
+
+        if Arc::get_mut(&mut self.sprite).is_none_or(|i| (i.w as usize, i.h as usize) != (w, h)) {
+            self.sprite = Arc::new(Image { w: w as u32, h: h as u32, data: vec![0; w * h * 4] });
+        }
+        let out = &mut Arc::get_mut(&mut self.sprite).expect("the sprite is unshared here").data;
+        sample(camera, crop, l.mirror, (w, h), out, &mut self.scratch);
+        for (i, (px, &m)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.clip).enumerate() {
+            let mut c = [mul255(px[0], m), mul255(px[1], m), mul255(px[2], m), m];
+            if let Some(o) = self.over.get(i * 4..i * 4 + 4) {
+                let keep = 255 - o[3];
+                c.iter_mut().zip(o).for_each(|(c, o)| *c = o + mul255(*c, keep));
+            }
+            px.copy_from_slice(&c);
+        }
+        Some(Layer { image: self.sprite.clone(), x, y })
+    }
+}
+
+/// Rejects what cannot be drawn and clamps the rest into range.
+fn clamped(layout: &CameraLayout) -> Result<CameraLayout> {
+    match &layout.shape {
+        Shape::Svg(src) if src.len() > MAX_SVG => return Err(bad("the SVG is larger than 1 MB")),
+        Shape::Outline(p) if !(3..=MAX_OUTLINE).contains(&p.len()) => {
+            return Err(bad("an outline needs 3 to 4096 points"));
+        }
+        _ => {}
+    }
+    let num =
+        |v: f32, lo: f32, hi: f32| if v.is_finite() { Ok(v.clamp(lo, hi)) } else { Err(bad("a number is not finite")) };
+    let mut l = layout.clone();
+    l.center = (num(l.center.0, 0.0, 1.0)?, num(l.center.1, 0.0, 1.0)?);
+    l.size = num(l.size, 0.05, 1.0)?;
+    l.aspect = num(l.aspect, 0.2, 5.0)?;
+    l.zoom = num(l.zoom, 1.0, 8.0)?;
+    l.pan = (num(l.pan.0, -1.0, 1.0)?, num(l.pan.1, -1.0, 1.0)?);
+    if let Some(b) = &mut l.border {
+        b.width = num(b.width, 0.0, 0.5)?;
+    }
+    match &mut l.shape {
+        Shape::Rect { radius } => *radius = num(*radius, 0.0, 0.5)?,
+        Shape::Outline(points) => {
+            for (x, y) in points {
+                (*x, *y) = (num(*x, 0.0, 1.0)?, num(*y, 0.0, 1.0)?);
+            }
+        }
+        Shape::Ellipse | Shape::Svg(_) => {}
+    }
+    Ok(l)
+}
+
+/// Whether `f` has the pixels its header promises.
+fn readable(f: &FrameView) -> bool {
+    let (w, h, stride) = (f.w as usize, f.h as usize, f.stride);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let need = match f.format {
+        PixelFormat::Bgra => (stride >= w * 4).then(|| (h - 1) * stride + w * 4),
+        PixelFormat::Nv12 => {
+            (stride >= w.next_multiple_of(2)).then(|| stride * (h + h.div_ceil(2) - 1) + w.next_multiple_of(2))
+        }
+        PixelFormat::Yuy2 => (stride >= w * 2 && w % 2 == 0).then(|| (h - 1) * stride + w * 2),
+    };
+    need.is_some_and(|n| f.data.len() >= n)
+}
+
+/// The visible part of the source as (x, y, width, height): the largest one of the given aspect,
+/// shrunk by `zoom` and moved by `pan` (-1 to 1) within the slack.
+fn crop((sw, sh): (usize, usize), aspect: f64, zoom: f64, pan: (f64, f64)) -> [f64; 4] {
+    let (sw, sh) = (sw as f64, sh as f64);
+    let (w, h) = if sw / sh > aspect { (sh * aspect, sh) } else { (sw, sw / aspect) };
+    let (w, h) = (w / zoom, h / zoom);
+    [(sw - w) * (0.5 + 0.5 * pan.0), (sh - h) * (0.5 + 0.5 * pan.1), w, h]
+}
+
+/// Draws `crop` of the camera picture into `out` as opaque BGRA of `w` x `h` pixels. Luma and chroma
+/// are resampled separately, so only the pixels that end up in the sprite are converted.
+fn sample(
+    cam: &FrameView,
+    [x, y, cw, ch]: [f64; 4],
+    mirror: bool,
+    (w, h): (usize, usize),
+    out: &mut [u8],
+    s: &mut Scratch,
+) {
+    let (sw, sh) = (cam.w as usize, cam.h as usize);
+    let taps = |sub: (usize, usize)| {
+        let (hx, hy) = (sub.0 as f64, sub.1 as f64);
+        (
+            Taps::new(x / hx, cw / hx, w, sw.div_ceil(sub.0), mirror),
+            Taps::new(y / hy, ch / hy, h, sh.div_ceil(sub.1), false),
+        )
+    };
+    let (luma, chroma, inv, vsub) = match cam.format {
+        PixelFormat::Bgra => {
+            let t = taps((1, 1));
+            return resample::<4>(cam.data, cam.stride, (&t.0, &t.1), 0..w, 0..h, out, &mut s.resampler);
+        }
+        PixelFormat::Nv12 => ((cam.data, cam.stride), (&cam.data[cam.stride * sh..], cam.stride), INV709, 2),
+        PixelFormat::Yuy2 => {
+            let rows = (y.floor() as usize).saturating_sub(1)..((y + ch).ceil() as usize + 1).min(sh);
+            let (yp, uvp) = &mut s.packed;
+            yp.resize(sw * sh, 0);
+            uvp.resize(sw * sh, 0);
+            for r in rows {
+                let packed = cam.data[r * cam.stride..][..sw * 2].as_chunks::<4>().0;
+                let planes = yp[r * sw..][..sw]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(uvp[r * sw..][..sw].as_chunks_mut::<2>().0.iter_mut());
+                for ((l, c), p) in planes.zip(packed) {
+                    (l[0], c[0], l[1], c[1]) = (p[0], p[1], p[2], p[3]);
+                }
+            }
+            ((&yp[..], sw), (&uvp[..], sw), INV601, 1)
+        }
+    };
+    s.luma.resize(w * h, 0);
+    s.chroma.resize(w * h * 2, 0);
+    let (lt, ct) = (taps((1, 1)), taps((2, vsub)));
+    resample::<1>(luma.0, luma.1, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
+    resample::<2>(chroma.0, chroma.1, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
+    for ((px, &l), c) in out.as_chunks_mut::<4>().0.iter_mut().zip(&s.luma).zip(s.chroma.as_chunks::<2>().0) {
+        let [b, g, r] = inv.bgr(l, c[0], c[1]);
+        px.copy_from_slice(&[b, g, r, 255]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OUTPUT: (u32, u32) = (640, 360);
+
+    fn view(format: PixelFormat, (w, h): (u32, u32), data: &[u8]) -> FrameView<'_> {
+        let stride = if format == PixelFormat::Bgra {
+            w * 4
+        } else if format == PixelFormat::Yuy2 {
+            w * 2
+        } else {
+            w
+        } as usize;
+        FrameView { format, w, h, stride, data, dirty: &[] }
+    }
+
+    fn base() -> CameraLayout {
+        CameraLayout { size: 0.5, mirror: false, ..CameraLayout::default() }
+    }
+
+    fn renderer(layout: &CameraLayout) -> CameraRenderer {
+        let mut r = CameraRenderer::new(OUTPUT);
+        r.set_layout(layout).unwrap();
+        r
+    }
+
+    fn pixel(l: &Layer, x: u32, y: u32) -> [u8; 4] {
+        l.image.data[((y * l.image.w + x) * 4) as usize..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn every_camera_format_renders_white_inside_the_shape_and_nothing_outside() {
+        let (w, h) = (64, 48);
+        let nv12 = [vec![235; w * h], vec![128; w * h / 2]].concat();
+        let yuy2 = [235, 128, 235, 128].repeat(w * h / 2);
+        let cameras = [
+            view(PixelFormat::Nv12, (w as u32, h as u32), &nv12),
+            view(PixelFormat::Yuy2, (w as u32, h as u32), &yuy2),
+            view(PixelFormat::Bgra, (w as u32, h as u32), &[255; 64 * 48 * 4]),
+        ];
+        for camera in cameras {
+            let layer = renderer(&base()).render(&camera).unwrap();
+            assert_eq!((layer.image.w, layer.image.h), (180, 180));
+            assert_eq!((layer.x, layer.y), (480, 202), "{:?}", camera.format);
+            assert!(pixel(&layer, 90, 90).iter().all(|&v| v >= 254), "{:?} {:?}", camera.format, pixel(&layer, 90, 90));
+            assert_eq!(pixel(&layer, 0, 0), [0; 4]);
+        }
+    }
+
+    #[test]
+    fn mirror_flips_and_pan_moves_the_visible_part() {
+        // Left half red, right half blue.
+        let data: Vec<u8> =
+            (0..40 * 20).flat_map(|i| if i % 40 < 20 { [0, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
+        let camera = view(PixelFormat::Bgra, (40, 20), &data);
+        let wide = |mirror, zoom, pan| CameraLayout {
+            aspect: 2.0,
+            shape: Shape::Rect { radius: 0.0 },
+            mirror,
+            zoom,
+            pan,
+            ..base()
+        };
+        let (red, blue) = ([0, 0, 255, 255], [255, 0, 0, 255]);
+        let sides = |l: &CameraLayout| {
+            let layer = renderer(l).render(&camera).unwrap();
+            (pixel(&layer, 30, 90), pixel(&layer, layer.image.w - 30, 90))
+        };
+        assert_eq!(sides(&wide(false, 1.0, (0.0, 0.0))), (red, blue));
+        assert_eq!(sides(&wide(true, 1.0, (0.0, 0.0))), (blue, red));
+        assert_eq!(sides(&wide(false, 2.0, (-1.0, 0.0))), (red, red));
+        assert_eq!(sides(&wide(false, 2.0, (1.0, 0.0))), (blue, blue));
+        assert_eq!(sides(&wide(true, 2.0, (1.0, 0.0))), (red, red), "pan follows the mirrored picture");
+    }
+
+    #[test]
+    fn moving_resizing_aside_keeps_the_cached_mask() {
+        let mut r = renderer(&base());
+        let before = r.mask.as_ref().unwrap().2.as_ptr();
+        r.set_layout(&CameraLayout { center: (0.2, 0.3), zoom: 2.0, pan: (0.5, 0.0), mirror: true, ..base() }).unwrap();
+        assert_eq!(r.mask.as_ref().unwrap().2.as_ptr(), before);
+        r.set_layout(&CameraLayout { size: 0.4, ..base() }).unwrap();
+        assert_ne!(r.mask.as_ref().unwrap().2.as_ptr(), before);
+    }
+
+    fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(rgba).unwrap();
+        out
+    }
+
+    fn temp(name: &str, bytes: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("opr-camera-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn frame_png_clips_the_outside_and_shows_the_camera_in_its_hole() {
+        // A red ring (3..9) with a transparent hole in the middle and a transparent outside.
+        let rgba: Vec<u8> = (0..144)
+            .flat_map(|i| {
+                if (3..9).contains(&(i % 12))
+                    && (3..9).contains(&(i / 12))
+                    && !((5..7).contains(&(i % 12)) && (5..7).contains(&(i / 12)))
+                {
+                    [255, 0, 0, 255]
+                } else {
+                    [0; 4]
+                }
+            })
+            .collect();
+        let path = temp("frame.png", &png(12, 12, &rgba));
+        let layout = CameraLayout { frame: Some(path.clone()), shape: Shape::Rect { radius: 0.0 }, ..base() };
+        let camera = view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4]);
+        let layer = renderer(&layout).render(&camera).unwrap();
+        std::fs::remove_file(path).unwrap();
+        // The sprite is 180 px, so each frame pixel is 15 px.
+        assert_eq!(pixel(&layer, 5, 5), [0; 4], "outside is clipped");
+        assert_eq!(pixel(&layer, 45 + 7, 90), [0, 0, 255, 255], "the ring is drawn over the camera");
+        assert_eq!(pixel(&layer, 90, 90), [255; 4], "the camera shows in the hole");
+    }
+
+    #[test]
+    fn border_runs_along_the_inside_of_the_edge() {
+        let layout = CameraLayout { border: Some(Border { width: 0.1, rgb: [10, 20, 30] }), ..base() };
+        let layer = renderer(&layout).render(&view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4])).unwrap();
+        assert_eq!(pixel(&layer, 4, 90), [30, 20, 10, 255]);
+        assert_eq!(pixel(&layer, 90, 90), [255; 4]);
+        assert_eq!(pixel(&layer, 30, 90), [255; 4], "30 px in is beyond the 18 px border");
+    }
+
+    #[test]
+    fn hostile_layouts_are_refused_and_the_previous_one_stays() {
+        let svg = |body: &str| {
+            Shape::Svg(format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">{body}</svg>"#
+            ))
+        };
+        let mut bad_png = png(4097, 1, &[0; 4097 * 4]);
+        let too_wide = temp("wide.png", &bad_png);
+        bad_png.truncate(40);
+        let truncated = temp("cut.png", &bad_png);
+        let hostile = [
+            CameraLayout { center: (f32::NAN, 0.5), ..base() },
+            CameraLayout { zoom: f32::INFINITY, ..base() },
+            CameraLayout { border: Some(Border { width: f32::NAN, rgb: [0; 3] }), ..base() },
+            CameraLayout { shape: Shape::Rect { radius: f32::NAN }, ..base() },
+            CameraLayout { shape: Shape::Outline(vec![(0.0, 0.0), (1.0, 1.0)]), ..base() },
+            CameraLayout { shape: Shape::Outline(vec![(0.1, 0.1); 4097]), ..base() },
+            CameraLayout { shape: Shape::Outline(vec![(0.0, 0.0), (f32::NAN, 1.0), (1.0, 0.0)]), ..base() },
+            CameraLayout { shape: Shape::Outline(vec![(0.5, 0.5); 5]), ..base() },
+            CameraLayout { shape: Shape::Svg("x".repeat(MAX_SVG + 1)), ..base() },
+            CameraLayout { shape: Shape::Svg("<svg".into()), ..base() },
+            CameraLayout { shape: svg(""), ..base() },
+            CameraLayout { shape: svg(r#"<text x="1" y="8">hi</text>"#), ..base() },
+            CameraLayout { shape: svg(r#"<image xlink:href="C:/Windows/win.ini" width="10" height="10"/>"#), ..base() },
+            CameraLayout { shape: Shape::Svg(r#"<!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]><svg xmlns="http://www.w3.org/2000/svg"><text>&b;</text></svg>"#.into()), ..base() },
+            CameraLayout { shape: svg(&format!(r##"<g id="a0"><rect width="1" height="1"/></g>{}<use href="#a20"/>"##, (1..=20).map(|i| format!(r##"<g id="a{i}"><use href="#a{}"/><use href="#a{}"/></g>"##, i - 1, i - 1)).collect::<String>())), ..base() },
+            CameraLayout { frame: Some("no such file.png".into()), ..base() },
+            CameraLayout { frame: Some(too_wide.clone()), ..base() },
+            CameraLayout { frame: Some(truncated.clone()), ..base() },
+        ];
+        let mut r = renderer(&base());
+        for layout in &hostile {
+            assert!(r.set_layout(layout).is_err(), "{layout:?}");
+        }
+        std::fs::remove_file(too_wide).unwrap();
+        std::fs::remove_file(truncated).unwrap();
+        let layer = r.render(&view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4])).unwrap();
+        assert_eq!(layer.image.w, 180, "the accepted layout is still in force");
+
+        // Numbers out of range are clamped, not refused.
+        r.set_layout(&CameraLayout { size: 100.0, zoom: 100.0, aspect: -3.0, pan: (9.0, -9.0), ..base() }).unwrap();
+        let layer = r.render(&view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4])).unwrap();
+        assert_eq!((layer.image.w, layer.image.h), (72, 360));
+        // Bad camera frames yield no layer instead of a panic.
+        assert!(r.render(&view(PixelFormat::Nv12, (64, 48), &[0; 10])).is_none());
+    }
+
+    #[test]
+    fn svg_shapes_are_drawn_where_the_svg_paints() {
+        let heart = Shape::Svg(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="10"/></svg>"#.into());
+        let layer = renderer(&CameraLayout { shape: heart, ..base() })
+            .render(&view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4]))
+            .unwrap();
+        assert_eq!((pixel(&layer, 40, 90), pixel(&layer, 140, 90)), ([255; 4], [0; 4]));
     }
 }
