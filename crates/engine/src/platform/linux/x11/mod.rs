@@ -3,7 +3,7 @@
 
 mod capture;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub use capture::Capture;
 

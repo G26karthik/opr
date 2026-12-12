@@ -53,3 +53,120 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let encoder = OpenH264::new(w, h, request.fps)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        frame::Rect,
+        mp4::{Mp4Writer, VideoTrack},
+        platform::{Quality, Source},
+        video::FrameHint,
+    };
+    use std::{process::Command, thread::sleep, time::Duration};
+
+    const TICK: i64 = 33_333_333;
+    const SIZE: (u32, u32) = (640, 360);
+
+    fn tool(name: &str) -> Option<String> {
+        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()].into_iter().find(|t| Command::new(t).arg("-version").output().is_ok())
+    }
+
+    /// Records a window that changes at known ticks, through capture, conversion, OpenH264 and the
+    /// MP4 writer, and reads the file back with ffmpeg: packet times follow the changes, and the
+    /// decoded pictures show the colours that were drawn.
+    #[test]
+    fn x11_recording_decodes_to_the_pixels_and_times_that_were_drawn() {
+        let (Some(ffmpeg), Some(ffprobe)) = (tool("ffmpeg"), tool("ffprobe")) else {
+            return eprintln!("skipped: no ffmpeg");
+        };
+        let Some(x) = x11::tests::Client::connect() else { return eprintln!("skipped: no X server") };
+        let at = Rect { x: 200, y: 200, w: SIZE.0, h: SIZE.1 };
+        let window = x.window("OPR recording", at, 0xff_00_00);
+        let display = displays().unwrap().remove(0);
+        let request = VideoRequest { source: Source::Region(display.id, at), quality: Quality::Automatic, fps: 30, cursor: false, software: true };
+        let mut path = open_video(&request).unwrap();
+        assert_eq!(path.size(), SIZE);
+
+        let file = std::env::temp_dir().join(format!("opr-x11-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1 }, None).unwrap();
+        let half = Rect { x: 0, y: 0, w: SIZE.0 / 2, h: SIZE.1 };
+        let whole = Rect { x: 0, y: 0, w: SIZE.0, h: SIZE.1 };
+        let mut sent = Vec::new();
+        for tick in 0..30 {
+            match tick {
+                10 => x.fill(window, half, 0x00_ff_00),
+                25 => x.fill(window, whole, 0x00_00_ff),
+                _ => {}
+            }
+            // Events cross the socket asynchronously, so a change may take a few polls to show.
+            let mut changed = false;
+            for _ in 0..20 {
+                changed = path.update().unwrap();
+                if changed || !matches!(tick, 10 | 25) {
+                    break;
+                }
+                sleep(Duration::from_millis(5));
+            }
+            let hint = match (tick, changed) {
+                (0, _) => FrameHint { key: true, qp: 26 },
+                (20, _) => FrameHint { key: false, qp: 16 }, // settled: encoded again at higher quality
+                (_, true) => FrameHint { key: false, qp: 26 },
+                _ => continue,
+            };
+            let pts = tick * TICK;
+            path.encode(&[], pts, hint, &mut |p| Ok(writer.video(p)?)).unwrap();
+            sent.push(pts);
+        }
+        path.finish(&mut |p| Ok(writer.video(p)?)).unwrap();
+        writer.finish(30 * TICK).unwrap();
+        assert_eq!(sent, [0, 10 * TICK, 20 * TICK, 25 * TICK]);
+
+        let probe = Command::new(&ffprobe)
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let packets: Vec<(f64, String)> = String::from_utf8(probe.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (t, flags) = l.split_once(',').unwrap();
+                (t.parse().unwrap(), flags.to_owned())
+            })
+            .collect();
+        assert_eq!(packets.len(), sent.len(), "{packets:?}");
+        for ((t, _), pts) in packets.iter().zip(&sent) {
+            assert!((t - *pts as f64 / 1e9).abs() < 0.002, "{packets:?}");
+        }
+        // OpenH264 may start a new key frame by itself when the whole picture changes.
+        assert!(packets[0].1.starts_with('K') && packets[1..3].iter().all(|p| !p.1.starts_with('K')), "{packets:?}");
+
+        let decoded = Command::new(&ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let size = (SIZE.0 * SIZE.1 * 3) as usize;
+        assert_eq!(decoded.stdout.len(), size * sent.len());
+        let colour = |frame: usize, x: u32, y: u32| -> [u8; 3] {
+            let at = frame * size + ((y * SIZE.0 + x) * 3) as usize;
+            decoded.stdout[at..at + 3].try_into().unwrap()
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(&p, q)| p.abs_diff(q) < 16);
+        let (left, right) = ((SIZE.0 / 4, SIZE.1 / 2), (SIZE.0 * 3 / 4, SIZE.1 / 2));
+        for (frame, want_left, want_right) in [
+            (0, [255, 0, 0], [255, 0, 0]),
+            (1, [0, 255, 0], [255, 0, 0]),
+            (2, [0, 255, 0], [255, 0, 0]),
+            (3, [0, 0, 255], [0, 0, 255]),
+        ] {
+            let (l, r) = (colour(frame, left.0, left.1), colour(frame, right.0, right.1));
+            assert!(near(l, want_left) && near(r, want_right), "frame {frame}: {l:?} {r:?}");
+        }
+        x.destroy(window);
+    }
+}
