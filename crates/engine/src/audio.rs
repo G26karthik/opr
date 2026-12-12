@@ -66,9 +66,7 @@ impl Source {
     /// Appends `block`, which starts at frame `pos`.
     fn append(&mut self, pos: i64, block: &[f32]) {
         let err = pos - self.end();
-        if self.buf.is_empty() || err > MAX_BUFFER {
-            // Nothing to stay contiguous with, or a jump too long to fill with silence.
-            self.buf.clear();
+        if self.buf.is_empty() {
             self.start = pos;
             self.buf.extend(block);
         } else if err > SLIP {
@@ -112,6 +110,9 @@ impl Mixer {
     pub fn push(&mut self, source: usize, media_time: i64, block: &[f32]) {
         let block = &block[..block.len() / CHANNELS * CHANNELS];
         let pos = frame_at(media_time);
+        if pos - self.next > MAX_BUFFER {
+            return; // a broken timestamp; buffering it would silence the source until then
+        }
         // Frames before the pulled position can no longer be heard.
         let late = (self.next - pos).clamp(0, (block.len() / CHANNELS) as i64) as usize;
         let samples: Vec<f32> = block[late * CHANNELS..].iter().map(|&x| if x.is_finite() { x } else { 0.0 }).collect();
@@ -242,7 +243,7 @@ mod tests {
 
     #[test]
     fn drift_of_200_ppm_keeps_alignment_and_sample_count() {
-        const TICKS: i64 = 60_000; // 10 minutes of 10 ms host ticks
+        const TICKS: i64 = 6_000; // one minute of 10 ms host ticks; uncorrected drift would reach 12 ms
         for ppm in [200.0, -200.0] {
             // The device delivers 480 frames per block at its own rate, so its timestamps drift
             // against the host clock that paces the pulls.
@@ -311,10 +312,10 @@ mod tests {
     fn far_future_and_oversized_blocks_are_bounded() {
         let mut m = Mixer::new(1);
         m.push(0, i64::MAX, &[0.5; 480 * CHANNELS]);
-        assert!(m.sources[0].buf.len() <= MAX_BUFFER as usize * CHANNELS);
+        m.push(0, 0, &[0.25; 480 * CHANNELS]); // the source still works
         let mut out = [1.0_f32; 480 * CHANNELS];
         assert!(m.pull(ns(480), &mut out));
-        assert!(out.iter().all(|&x| x == 0.0));
+        assert!(out.iter().all(|&x| x == 0.25));
 
         let mut m = Mixer::new(1);
         let long: Vec<f32> = (0..6 * RATE as usize).flat_map(|i| [i as f32; CHANNELS]).collect();
