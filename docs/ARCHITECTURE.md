@@ -51,8 +51,9 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 | Hybrid: shared engine, thin native adapters | Zero-readback path costs 18% of one core at 1080p (research/windows.md); OS codecs need no bundled libraries | GStreamer/FFmpeg/libobs: tens of MB, LGPL/GPL obligations, no gain for this feature set |
 | Windows: one Direct3D 11 pipeline, WARP when there is no GPU | Capture and shaders run on WARP; NV12 readback 1-2 ms, BGRA readback 10 ms | Separate CPU compositor on Windows |
 | OS encoders on Windows and macOS, openh264 (BSD) on Linux | Present on every system, licensed by the OS vendor | x264: GPL |
-| The scheduler sets the QP of every frame | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
-| Variable frame rate, unchanged screens are not encoded | Windows Graphics Capture delivers nothing on a static screen; a repeated frame costs 80-320 bytes | Constant frame rate |
+| The scheduler sets the QP of every frame and caps the bitrate itself | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality (research/compression.md); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
+| No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
+| Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |
 | Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux; 1,160 lines including tests, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
 | One sprite for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
 | Slint with software renderer | 176 ms start, 6 MB private memory, works without OpenGL (research/ui.md) | egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB |
