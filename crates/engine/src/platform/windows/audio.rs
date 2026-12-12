@@ -218,10 +218,10 @@ mod tests {
     use std::{thread, time::Duration};
 
     /// Reads for `ms` milliseconds the way the session does, one poll every 10 ms.
-    fn record(input: &mut dyn AudioInput, ms: u64) -> (i64, Vec<(i64, usize)>) {
+    fn record(input: &mut dyn AudioInput, ms: i64) -> (i64, Vec<(i64, usize)>) {
         let begin = now();
         let mut blocks = Vec::new();
-        for _ in 0..ms / 10 {
+        while now() - begin < ms * 1_000_000 {
             thread::sleep(Duration::from_millis(10));
             input
                 .read(&mut |start, samples| {
@@ -254,8 +254,8 @@ mod tests {
             other => other.unwrap(),
         };
         let (begin, blocks) = record(&mut *mic, 500);
-        let frames: usize = blocks.iter().map(|b| b.1).sum();
-        assert!((RATE as usize * 4 / 10..RATE as usize * 6 / 10).contains(&frames), "{frames} frames in 0.5 s");
+        let recorded = blocks.iter().map(|b| b.1 as i64).sum::<i64>() * SECOND / RATE as i64;
+        assert!((now() - begin - recorded).abs() < SECOND / 10, "{recorded} ns recorded");
         // Stamps lie within the recording, and each block starts where the previous one ended.
         assert!(blocks[0].0 >= begin - 100_000_000 && blocks.last().unwrap().0 <= now());
         for w in blocks.windows(2) {
