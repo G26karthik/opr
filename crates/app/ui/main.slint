@@ -1,0 +1,33 @@
+import { Theme } from "theme.slint";
+import { Page, State } from "state.slint";
+import { Home } from "home.slint";
+import { Settings } from "settings.slint";
+import { Result } from "result.slint";
+import { Draw } from "draw.slint";
+
+export { Theme } from "theme.slint";
+export { State, Page, Field, List } from "state.slint";
+export { Toolbar } from "toolbar.slint";
+export { Selector } from "selector.slint";
+
+export component MainWindow inherits Window {
+    title: "OPR";
+    icon: @image-url("../assets/icon.png");
+    background: Theme.ground;
+    min-width: Theme.window-width;
+    max-width: Theme.window-width;
+    preferred-width: Theme.window-width;
+    min-height: content.preferred-height;
+    max-height: content.preferred-height;
+    preferred-height: content.preferred-height;
+    default-font-family: "Instrument Sans";
+    default-font-size: 14px;
+    default-font-weight: 500;
+    content := VerticalLayout {
+        alignment: start;
+        if State.page == Page.home: Home { }
+        if State.page == Page.settings: Settings { }
+        if State.page == Page.result: Result { }
+        if State.page == Page.draw: Draw { }
+    }
+}

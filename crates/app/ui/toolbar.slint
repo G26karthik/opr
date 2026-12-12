@@ -1,0 +1,117 @@
+import { Icon, IconButton, Shutter } from "widgets.slint";
+import { Glyph } from "glyphs.slint";
+import { Theme } from "theme.slint";
+
+// A number in a fixed-width cell, so that the timer never shifts while it counts.
+component Digit inherits Text {
+    color: Theme.ink;
+    in property <string> ch;
+    text: ch;
+    width: ch == ":" ? 6px : 12px;
+    font-size: 20px;
+    font-weight: 650;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+export component Toolbar inherits Window {
+    // 0: counting down, 1: busy, 2: recording
+    in property <int> mode;
+    in property <int> count;
+    in property <string> status;
+    in property <[string]> time: ["0", ":", "0", "0"];
+    in property <string> time-label: "0:00";
+    in property <bool> paused;
+    in property <bool> muted;
+    in property <bool> has-microphone;
+    in property <bool> has-camera;
+    in property <bool> camera-shown;
+    in property <string> warning;
+    callback pause();
+    callback mute();
+    callback camera();
+    callback stop();
+    callback cancel();
+    callback dismiss();
+    callback moved(length, length);
+    title: "OPR recording controls";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: "Instrument Sans";
+    default-font-size: 14px;
+    default-font-weight: 500;
+    preferred-width: column.preferred-width;
+    preferred-height: column.preferred-height;
+    column := VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+        Rectangle {
+            height: 64px;
+            border-radius: 32px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.ink.with-alpha(0.35);
+            TouchArea {
+                property <length> grab-x;
+                property <length> grab-y;
+                mouse-cursor: MouseCursor.move;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.grab-x = self.mouse-x; self.grab-y = self.mouse-y; } }
+                moved => { if (self.pressed) { root.moved(self.mouse-x - self.grab-x, self.mouse-y - self.grab-y); } }
+            }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 4px;
+                if root.mode == 2: Rectangle {
+                    width: 18px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: root.paused ? 2px : 5px;
+                        background: Theme.record;
+                    }
+                }
+                if root.mode == 2: HorizontalLayout {
+                    width: 70px;
+                    accessible-role: text;
+                    accessible-label: (root.paused ? "Paused at " : "Recording ") + root.time-label;
+                    for ch in root.time: Digit { ch: ch; }
+                }
+                if root.mode == 2: Text { text: root.paused ? "Paused" : ""; color: Theme.ink-soft; vertical-alignment: center; accessible-role: none; width: root.paused ? 52px : 0px; }
+                if root.mode < 2: Text { color: Theme.ink;
+                    text: root.status;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                }
+                if root.mode == 2: IconButton { glyph: root.paused ? Glyph.play : Glyph.pause; solid: root.paused; label: root.paused ? "Resume" : "Pause"; size: 44px; cross-axis-self-alignment: center; clicked => { root.pause(); } }
+                if root.mode == 2 && root.has-microphone: IconButton { glyph: root.muted ? Glyph.mic-off : Glyph.mic; label: root.muted ? "Unmute the microphone" : "Mute the microphone"; size: 44px; cross-axis-self-alignment: center; clicked => { root.mute(); } }
+                if root.mode == 2 && root.has-camera: IconButton { glyph: root.camera-shown ? Glyph.camera : Glyph.camera-off; label: root.camera-shown ? "Hide the camera" : "Show the camera"; size: 44px; cross-axis-self-alignment: center; clicked => { root.camera(); } }
+                Shutter {
+                    size: 52px;
+                    square: root.mode == 2;
+                    number: root.mode == 0 ? "\{root.count}" : "";
+                    busy: root.mode == 1;
+                    label: root.mode == 2 ? "Stop recording" : root.mode == 1 ? root.status : "Cancel";
+                    cross-axis-self-alignment: center;
+                    clicked => { if (root.mode == 2) { root.stop(); } else { root.cancel(); } }
+                }
+            }
+        }
+        if root.warning != "": Rectangle {
+            background: Theme.notice-ground;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.notice.with-alpha(0.4);
+            HorizontalLayout {
+                padding: 12px;
+                padding-right: 4px;
+                spacing: 6px;
+                Text { text: root.warning; wrap: word-wrap; color: Theme.notice; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: "Warning: " + root.warning; }
+                IconButton { glyph: Glyph.close; label: "Dismiss the warning"; size: 32px; cross-axis-self-alignment: start; clicked => { root.dismiss(); } }
+            }
+        }
+    }
+}

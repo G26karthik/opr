@@ -1,0 +1,316 @@
+//! Draws every view with the software renderer, without a screen. Always checks that the views
+//! lay out and paint; with `OPR_SHOTS=<folder>` it also writes them as PNG files for review.
+//! The pictures are synthetic: no real screen or camera is ever shown.
+
+use crate::{MainWindow, Page, Selector, State, Theme, Toolbar};
+use slint::{
+    ComponentHandle, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+    platform::{
+        Platform, WindowAdapter, WindowEvent,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    },
+};
+use std::{cell::RefCell, path::Path, rc::Rc};
+
+/// Keeps every window it creates, so that the test can draw them.
+struct Headless(RefCell<Vec<Rc<MinimalSoftwareWindow>>>);
+
+/// The platform must be `'static` while the test also needs the windows.
+struct Shared(Rc<Headless>);
+
+impl Platform for Shared {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.0.borrow_mut().push(window.clone());
+        Ok(window)
+    }
+}
+
+fn strings(items: &[&str]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(items.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
+}
+
+struct Shot {
+    rgb: Vec<u8>,
+    w: u32,
+    h: u32,
+}
+
+/// Renders a window at `size` logical pixels over `backdrop`.
+fn render(
+    window: &slint::Window,
+    adapter: &MinimalSoftwareWindow,
+    size: (u32, u32),
+    scale: f32,
+    backdrop: [u8; 3],
+) -> Shot {
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    let (w, h) = ((size.0 as f32 * scale) as u32, (size.1 as f32 * scale) as u32);
+    window.set_size(PhysicalSize::new(w, h));
+    let mut pixels = vec![slint::Rgb8Pixel::new(backdrop[0], backdrop[1], backdrop[2]); (w * h) as usize];
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+        adapter.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, w as usize);
+        });
+    }
+    Shot { rgb: pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect(), w, h }
+}
+
+/// Drops the empty ground below the content of the main window.
+fn crop(shot: Shot) -> Shot {
+    let row = |y: u32| &shot.rgb[(y * shot.w * 3) as usize..((y + 1) * shot.w * 3) as usize];
+    let ground = row(shot.h - 1).to_vec();
+    let mut end = shot.h;
+    while end > 1 && row(end - 1) == ground.as_slice() {
+        end -= 1;
+    }
+    let end = (end + (20.0 * shot.w as f32 / 440.0) as u32).min(shot.h);
+    Shot { rgb: shot.rgb[..(end * shot.w * 3) as usize].to_vec(), w: shot.w, h: end }
+}
+
+fn save(dir: &Path, name: &str, shot: &Shot) {
+    let mut encoder =
+        png::Encoder::new(std::fs::File::create(dir.join(format!("{name}.png"))).unwrap(), shot.w, shot.h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&shot.rgb).unwrap();
+}
+
+/// A made-up desktop: a soft gradient with two windows on it.
+fn desktop() -> slint::Image {
+    let (w, h) = (640usize, 360usize);
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+    for (i, px) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let mut c = [(70 + x * 60 / w) as u8, (110 + y * 50 / h) as u8, (140 + x * 40 / w) as u8];
+        let inside = |x0: usize, y0: usize, x1: usize, y1: usize| x >= x0 && x < x1 && y >= y0 && y < y1;
+        if inside(60, 50, 420, 270) {
+            c = if y < 76 { [226, 230, 236] } else { [250, 251, 252] };
+            if inside(84, 100, 300, 108) || inside(84, 124, 380, 130) || inside(84, 146, 340, 152) {
+                c = [196, 202, 212];
+            }
+        }
+        if inside(300, 190, 580, 320) {
+            c = if y < 214 { [40, 46, 56] } else { [28, 32, 40] };
+        }
+        *px = Rgba8Pixel::new(c[0], c[1], c[2], 255);
+    }
+    slint::Image::from_rgba8(pixels)
+}
+
+/// A made-up bubble: a round, premultiplied picture with a head and shoulders.
+fn bubble(size: u32) -> slint::Image {
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(size, size);
+    let r = size as f32 / 2.0;
+    for (i, px) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % size) as f32 - r, (i as u32 / size) as f32 - r);
+        let alpha = ((r - x.hypot(y)).clamp(0.0, 1.0) * 255.0) as u8;
+        let head = (x / (r * 0.34)).powi(2) + ((y + r * 0.18) / (r * 0.4)).powi(2) < 1.0;
+        let body = (x / (r * 0.78)).powi(2) + ((y - r * 0.95) / (r * 0.62)).powi(2) < 1.0;
+        let c = if head {
+            [226, 178, 142]
+        } else if body {
+            [60, 88, 120]
+        } else {
+            [176, 190, 178]
+        };
+        let premultiplied = |v: u8| (u16::from(v) * u16::from(alpha) / 255) as u8;
+        *px = Rgba8Pixel::new(premultiplied(c[0]), premultiplied(c[1]), premultiplied(c[2]), alpha);
+    }
+    slint::Image::from_rgba8_premultiplied(pixels)
+}
+
+#[test]
+fn every_view_renders() {
+    let windows = Rc::new(Headless(RefCell::default()));
+    slint::platform::set_platform(Box::new(Shared(windows.clone()))).unwrap();
+    let out = std::env::var_os("OPR_SHOTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let main = MainWindow::new().unwrap();
+    main.show().unwrap();
+    let adapter = windows.0.borrow()[0].clone();
+    let st = main.global::<State>();
+    st.set_cameras(strings(&["Integrated Webcam", "OBS Virtual Camera"]));
+    st.set_microphones(strings(&["Microphone Array (Realtek High Definition Audio)", "USB headset"]));
+    st.set_hint("Ctrl+Alt+R".into());
+    st.set_version("0.1.0".into());
+    st.set_folder("C:\\Users\\student\\Videos\\OPR".into());
+    st.set_presets(strings(&["Corner, small", "Big and round"]));
+    st.set_shortcuts(strings(&["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C"]));
+    st.set_shortcut_problems(strings(&["", "", "In use elsewhere. Pick another."]));
+    st.set_border_colors(ModelRc::new(VecModel::from(
+        [
+            [255, 255, 255],
+            [17, 17, 17],
+            [255, 77, 79],
+            [255, 159, 26],
+            [255, 211, 61],
+            [52, 199, 89],
+            [47, 129, 247],
+            [163, 113, 247],
+        ]
+        .map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2]))
+        .to_vec(),
+    )));
+    st.set_stage(desktop());
+    st.set_pic_x(0.0);
+    st.set_pic_y(0.0);
+    st.set_source_items(strings(&["DELL U2723QE", "Built-in display"]));
+    st.set_source_name("DELL U2723QE".into());
+    st.set_source_info("2560 \u{d7} 1440".into());
+    st.set_file_name("Recording 2026-12-13 14.05.09".into());
+    st.set_file_info("12 min 30 s, 184.2 MB".into());
+    st.set_stroke("M60 80 L200 60 L280 150 L240 260 L120 270 L50 180 Z".into());
+    st.set_stroke_ready(true);
+
+    for (scheme, dark) in [("light", false), ("dark", true)] {
+        main.global::<Theme>().set_dark(dark);
+        let ground = if dark { [0x14, 0x1B, 0x18] } else { [0xE8, 0xED, 0xEA] };
+        let shoot = |name: &str, scale: f32| {
+            let shot = crop(render(main.window(), &adapter, (440, 1100), scale, ground));
+            assert!(shot.h as f32 > 50.0 * scale, "{name} has content");
+            assert!(shot.rgb.chunks(3).any(|p| p != &shot.rgb[..3]), "{name} paints more than its ground");
+            if let Some(dir) = &out {
+                save(dir, &format!("{name}-{scheme}"), &shot);
+            }
+        };
+        st.set_page(Page::Home);
+        st.set_source(0);
+        st.set_source_name("DELL U2723QE".into());
+        st.set_source_info("2560 \u{d7} 1440".into());
+        st.set_camera_on(false);
+        st.set_mic_on(false);
+        st.set_notice("".into());
+        shoot("home-ready", 1.0);
+        shoot("home-ready-125", 1.25);
+        shoot("home-ready-200", 2.0);
+
+        st.set_camera_on(true);
+        st.set_mic_on(true);
+        st.set_level(0.55);
+        st.set_bubble(bubble(88));
+        st.set_bubble_x(292.0);
+        st.set_bubble_y(124.0);
+        st.set_bubble_w(88.0);
+        st.set_bubble_h(88.0);
+        st.set_bubble_visible(true);
+        st.set_strip_open(true);
+        st.set_shape(0);
+        shoot("home-camera", 1.0);
+        shoot("home-camera-125", 1.25);
+
+        st.set_source(1);
+        st.set_source_name("Lecture 7: Eigenvalues and eigenvectors of symmetric matrices, final version (2)".into());
+        st.set_source_info("1280 \u{d7} 720".into());
+        st.set_cameras(strings(&[]));
+        st.set_strip_open(false);
+        st.set_camera_on(false);
+        st.set_bubble_visible(false);
+        shoot("home-window-long-no-camera", 1.0);
+        st.set_cameras(strings(&["Integrated Webcam", "OBS Virtual Camera"]));
+
+        st.set_source(2);
+        st.set_source_name("No area chosen yet".into());
+        st.set_source_info("".into());
+        st.set_stage(slint::Image::default());
+        st.set_stage_note("Choose the area to record.".into());
+        st.set_camera_on(true);
+        st.set_bubble_visible(true);
+        st.set_notice("The microphone was disconnected or is in use by another application.".into());
+        shoot("home-area-empty-error", 1.0);
+        st.set_stage(desktop());
+        st.set_stage_note("".into());
+        st.set_notice("".into());
+
+        st.set_page(Page::Settings);
+        for (name, scroll) in [
+            ("settings-top", 0.0),
+            ("settings-camera", -330.0),
+            ("settings-shortcuts", -640.0),
+            ("settings-about", -900.0),
+        ] {
+            st.set_settings_scroll(scroll);
+            shoot(name, 1.0);
+        }
+        st.set_settings_scroll(0.0);
+
+        st.set_page(Page::Result);
+        shoot("saved", 1.0);
+        shoot("saved-200", 2.0);
+        st.set_file_name("Recording of the whole afternoon lecture, second half, with questions and answers".into());
+        st.set_recovered(true);
+        st.set_result_note("The recording continues in 2 files because the graphics driver was reset.".into());
+        st.set_file_info("1 h 02 min, 2.31 GB".into());
+        shoot("recovered-long-name", 1.0);
+        st.set_recovered(false);
+        st.set_result_note("".into());
+        st.set_file_name("Recording 2026-12-13 14.05.09".into());
+
+        st.set_page(Page::Draw);
+        shoot("draw", 1.0);
+        st.set_page(Page::Home);
+    }
+
+    let toolbar = Toolbar::new().unwrap();
+    toolbar.show().unwrap();
+    let tb = windows.0.borrow().last().unwrap().clone();
+    let digits = |t: &str| {
+        ModelRc::new(VecModel::from(t.chars().map(|c| SharedString::from(c.to_string())).collect::<Vec<_>>()))
+    };
+    for (scheme, dark) in [("light", false), ("dark", true)] {
+        main.global::<Theme>().set_dark(dark);
+        let backdrop = if dark { [60, 70, 80] } else { [150, 170, 190] };
+        let shoot = |name: &str, size: (u32, u32), scale: f32| {
+            let shot = render(toolbar.window(), &tb, size, scale, backdrop);
+            assert!(shot.rgb.chunks(3).any(|p| p != &shot.rgb[..3]));
+            if let Some(dir) = &out {
+                save(dir, &format!("{name}-{scheme}"), &shot);
+            }
+        };
+        toolbar.set_mode(2);
+        toolbar.set_time(digits("12:30"));
+        toolbar.set_has_microphone(true);
+        toolbar.set_has_camera(true);
+        toolbar.set_camera_shown(true);
+        shoot("toolbar-recording", (400, 84), 1.0);
+        shoot("toolbar-recording-200", (400, 84), 2.0);
+        toolbar.set_paused(true);
+        toolbar.set_muted(true);
+        toolbar.set_warning("The microphone was lost. Silence is recorded until it returns.".into());
+        shoot("toolbar-paused-warning", (400, 150), 1.0);
+        toolbar.set_warning("".into());
+        toolbar.set_paused(false);
+        toolbar.set_mode(0);
+        toolbar.set_count(2);
+        toolbar.set_status("Recording starts soon".into());
+        shoot("toolbar-countdown", (400, 84), 1.0);
+        toolbar.set_mode(1);
+        toolbar.set_status("Saving\u{2026}".into());
+        shoot("toolbar-saving", (400, 84), 1.0);
+        toolbar.set_status("Starting\u{2026}".into());
+        shoot("toolbar-starting", (400, 84), 1.0);
+    }
+
+    let selector = Selector::new().unwrap();
+    selector.show().unwrap();
+    let sel = windows.0.borrow().last().unwrap().clone();
+    selector.set_shot(desktop());
+    let shot = |name: &str| {
+        let shot = render(selector.window(), &sel, (960, 540), 1.0, [0, 0, 0]);
+        if let Some(dir) = &out {
+            save(dir, name, &shot);
+        }
+    };
+    shot("selector-empty");
+    selector.set_has_selection(true);
+    selector.set_sel_x(200);
+    selector.set_sel_y(120);
+    selector.set_sel_w(480);
+    selector.set_sel_h(270);
+    selector.set_size_text("480 \u{d7} 270".into());
+    shot("selector");
+}

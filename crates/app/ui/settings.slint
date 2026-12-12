@@ -1,0 +1,280 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Button, Field as TextField, Icon, IconButton, Pressable, Slider, Switch, Tabs } from "widgets.slint";
+import { Field, Page, State } from "state.slint";
+
+component Heading inherits Text {
+    color: Theme.ink;
+    font-weight: 650;
+    height: 52px;
+    vertical-alignment: center;
+    accessible-role: text;
+}
+
+// Label on the left, the control on the right; `help` is one line below the label.
+component Row inherits VerticalLayout {
+    in property <string> label;
+    in property <string> help;
+    spacing: 2px;
+    HorizontalLayout {
+        min-height: 44px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { color: Theme.ink; text: root.label; overflow: elide; accessible-role: none; }
+            if root.help != "": Text { text: root.help; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+        }
+        HorizontalLayout { alignment: end; @children }
+    }
+}
+
+component ShortcutKey inherits Rectangle {
+    in property <int> index;
+    in property <string> label;
+    property <bool> capturing;
+    width: 150px;
+    height: 36px;
+    border-radius: 12px;
+    border-width: capturing || fs.has-focus ? 2px : 1px;
+    border-color: capturing || fs.has-focus ? Theme.ink : Theme.line;
+    background: touch.has-hover ? Theme.hover : Theme.surface;
+    forward-focus: fs;
+    accessible-role: button;
+    accessible-label: label + " shortcut";
+    accessible-value: State.shortcuts[index];
+    accessible-action-default => { root.capturing = true; fs.focus(); }
+    Text {
+        text: root.capturing ? "Press the keys" : State.shortcuts[root.index];
+        font-weight: root.capturing ? 500 : 650;
+        color: root.capturing ? Theme.ink-soft : Theme.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.capturing = true; fs.focus(); }
+    }
+    fs := FocusScope {
+        focus-changed-event => {
+            if (!self.has-focus) { root.capturing = false; } else { root.ensure-visible(ScrollBehavior.instant); }
+        }
+        key-pressed(e) => {
+            if (!root.capturing) {
+                if (e.text == " " || e.text == Key.Return) { root.capturing = true; return accept; }
+                return reject;
+            }
+            if (e.text == Key.Escape) { root.capturing = false; return accept; }
+            if (State.capture-shortcut(root.index, e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                root.capturing = false;
+            }
+            return accept;
+        }
+    }
+}
+
+component Swatch inherits Pressable {
+    in property <color> fill;
+    in property <string> name;
+    in property <bool> selected;
+    width: 26px;
+    height: 26px;
+    radius: 13px;
+    background: fill;
+    border-width: 1px;
+    border-color: Theme.line;
+    accessible-role: radio-button;
+    accessible-label: name;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    if selected: Rectangle {
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        x: -4px;
+        y: -4px;
+        border-radius: 17px;
+        border-width: 2px;
+        border-color: Theme.ink;
+    }
+}
+
+component Corner inherits Pressable {
+    in property <bool> left;
+    in property <bool> top;
+    in property <bool> selected;
+    in property <string> text;
+    width: 40px;
+    height: 32px;
+    radius: 10px;
+    background: selected ? Theme.on : self.hovered ? Theme.hover : transparent;
+    accessible-role: radio-button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    Rectangle {
+        width: 22px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        border-width: 1.5px;
+        border-color: root.selected ? Theme.on-ink : Theme.ink-soft;
+        Rectangle {
+            width: 6px;
+            height: 5px;
+            border-radius: 2px;
+            x: root.left ? 3px : parent.width - self.width - 3px;
+            y: root.top ? 2.5px : parent.height - self.height - 2.5px;
+            background: root.selected ? Theme.on-ink : Theme.ink;
+        }
+    }
+}
+
+export component Settings inherits VerticalLayout {
+    property <string> preset-name;
+    padding: Theme.margin;
+    spacing: 4px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        IconButton { glyph: Glyph.back; label: "Back"; size: 40px; clicked => { State.page = Page.home; } }
+        Text { color: Theme.ink; text: "Settings"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
+    }
+    page := Flickable {
+        height: 560px;
+        content-height: body.preferred-height;
+        content-y <=> State.settings-scroll;
+        body := VerticalLayout {
+            width: parent.width - 14px;
+            spacing: 0px;
+            Heading { text: "Recording"; }
+            VerticalLayout {
+                spacing: 8px;
+                padding-bottom: 8px;
+                Text { color: Theme.ink; text: "Quality"; accessible-role: none; }
+                Tabs {
+                    label: "Quality";
+                    model: ["Automatic", "Compact", "High quality"];
+                    current <=> State.quality;
+                    selected => { State.edited(Field.quality); }
+                }
+                Text { text: ["Sharp and smooth; adapts to this computer.", "Smaller files, easy to send by mail or chat.", "Largest files, finest detail."][State.quality]; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+            }
+            Row {
+                label: "Frames per second";
+                help: "30 suits talks; 60 is smoother for games.";
+                Tabs {
+                    width: 110px;
+                    label: "Frames per second";
+                    model: ["30", "60"];
+                    current: State.fps == 60 ? 1 : 0;
+                    selected(i) => {
+                        State.fps = i == 1 ? 60 : 30;
+                        State.edited(Field.fps);
+                    }
+                }
+            }
+            Row {
+                label: "Save to";
+                Text { text: State.folder; color: Theme.ink-soft; overflow: elide; vertical-alignment: center; width: 150px; accessible-role: text; accessible-label: "Save folder " + State.folder; }
+                Button { text: "Change"; cross-axis-self-alignment: center; clicked => { State.choose-folder(); } }
+            }
+            Row { label: "Show the mouse cursor"; Switch { label: "Show the mouse cursor"; checked <=> State.cursor; cross-axis-self-alignment: center; toggled => { State.edited(Field.cursor); } } }
+            Row { label: "Countdown before recording"; help: "Three seconds."; Switch { label: "Countdown before recording"; checked <=> State.countdown; cross-axis-self-alignment: center; toggled => { State.edited(Field.countdown); } } }
+            Heading { text: "Camera"; }
+            Row { label: "Mirror the picture"; Switch { label: "Mirror the picture"; checked <=> State.mirror; cross-axis-self-alignment: center; toggled => { State.edited(Field.mirror); } } }
+            Row { label: "Border"; Switch { label: "Border"; checked <=> State.border; cross-axis-self-alignment: center; toggled => { State.edited(Field.border); } } }
+            if State.border: HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                alignment: end;
+                for color[i] in State.border-colors: Swatch {
+                    fill: color;
+                    name: "Border colour " + (i + 1);
+                    selected: State.border-color == i;
+                    cross-axis-self-alignment: center;
+                    clicked => {
+                        State.border-color = i;
+                        State.edited(Field.border-color);
+                    }
+                }
+            }
+            Row {
+                label: "Zoom";
+                Slider {
+                    width: 170px;
+                    label: "Camera zoom";
+                    minimum: 1;
+                    maximum: 3;
+                    step: 0.1;
+                    value <=> State.zoom;
+                    cross-axis-self-alignment: center;
+                    changed => { State.edited(Field.zoom); }
+                }
+            }
+            Row {
+                label: "Position";
+                HorizontalLayout {
+                    spacing: 2px;
+                    for name[i] in ["Top left", "Top right", "Bottom left", "Bottom right"]: Corner {
+                        left: i == 0 || i == 2;
+                        top: i < 2;
+                        text: name;
+                        selected: State.corner == i;
+                        cross-axis-self-alignment: center;
+                        clicked => {
+                            State.corner = i;
+                            State.edited(Field.corner);
+                        }
+                    }
+                }
+            }
+            Row {
+                label: "Saved looks";
+                help: State.presets.length == 0 ? "Save the current look to bring it back later." : "";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                TextField {
+                    horizontal-stretch: 1;
+                    label: "Name for the current camera look";
+                    placeholder: "Name this look";
+                    text <=> root.preset-name;
+                    accepted => { State.save-preset(self.text); }
+                }
+                Button { text: "Save"; enabled: root.preset-name != ""; clicked => { State.save-preset(root.preset-name); } }
+            }
+            for name[i] in State.presets: HorizontalLayout {
+                height: 44px;
+                spacing: 4px;
+                Text { color: Theme.ink; text: name; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+                Button { text: "Apply"; accessible-label: "Apply " + name; cross-axis-self-alignment: center; clicked => { State.apply-preset(i); } }
+                IconButton { glyph: Glyph.trash; label: "Delete " + name; cross-axis-self-alignment: center; clicked => { State.delete-preset(i); } }
+            }
+            Heading { text: "Shortcuts"; }
+            for label[i] in ["Start or stop recording", "Pause or resume", "Show or hide the camera"]: Row {
+                label: label;
+                help: State.shortcut-problems[i];
+                ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }
+            }
+            Heading { text: "About"; }
+            AboutSlint { preferred-height: 110px; }
+            Text { color: Theme.ink; text: "OPR " + State.version; font-weight: 650; accessible-role: text; }
+            Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts, no network access and no watermark."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
+            Text { text: "Made with Slint (Slint Royalty-free licence 2.0), Instrument Sans (SIL Open Font License 1.1) and the Rust crates resvg, png, yuv, global-hotkey, rfd, serde, time and dirs (MIT or Apache 2.0). Video, audio and camera use the system's Media Foundation, WASAPI and Windows capture."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
+            Rectangle { height: 16px; }
+        }
+        Rectangle {
+            x: parent.width - 6px;
+            width: 4px;
+            y: -page.content-y / page.content-height * page.height;
+            height: page.height * page.height / page.content-height;
+            border-radius: 2px;
+            background: Theme.ink-soft.with-alpha(0.5);
+            visible: page.content-height > page.height;
+        }
+    }
+}

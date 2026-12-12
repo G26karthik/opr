@@ -63,3 +63,23 @@ Sentence case. No all-caps labels, no middle dots between facts, no arrows in bu
 Keyboard and screen reader reach everything (dragging the bubble has arrow-key and corner alternatives); visible focus
 ring in ink; contrast 4.5:1 for text, 3:1 for controls; 100-200% scaling; light, dark and Windows high contrast;
 recording state never by colour alone (shape and text change too).
+
+## Research takeaways
+Read 2026-12-12; only what a page states is listed, pixel values of the products themselves were not published.
+- macOS screenshot bar: six icon-only tools in one panel, one options menu for everything else, one text button (Capture or Record) ([Apple](https://support.apple.com/guide/mac-help/take-screenshots-or-screen-recordings-mh26782/mac)). OPR copies the idea: icons for modes, one menu per choice, one primary control.
+- Snipping Tool on Windows 11: select, press Start, 3 second countdown, record, stop ([Microsoft](https://www.microsoft.com/en-us/windows/learning-center/how-to-record-screen-windows-11)). OPR keeps the same order and shows the countdown inside the shutter ring.
+- CleanShot X moved to a movable recorder bar with an audio indicator in 4.6 ([changelog](https://cleanshot.com/changelog)); hence the floating bar is draggable and the microphone button shows its level.
+- Screen Studio keeps two setup tabs and one start/stop shortcut, and offers camera layouts that change while recording ([site](https://www.screen.studio/)); OPR keeps the camera bubble movable during the recording.
+- Linear rebuilt its themes from three variables (base, accent, contrast) and cut visual noise ([Linear](https://linear.app/now/how-we-redesigned-the-linear-ui)); the OPR palette is the same idea: ground, ink and one tone for "on".
+- Raycast (third-party summary, unverified against the product): 8 px spacing base, radii 4 to 9999, no shadows, selected row one shade lighter ([summary](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/raycast/DESIGN.md)). Same restraint here: no shadows, hover is one step.
+- iOS and Android camera apps, Apple HIG and Material target sizes: not verified from a source; minimum targets used here are 40 px (header), 44 to 52 px (dock), checked on screen at 100 to 200 %.
+- Slint 1.19: custom fonts are registered with `import "x.ttf"`, weights are numeric 100 to 900 ([fonts](https://docs.slint.dev/latest/docs/slint/guide/development/fonts/)); a window-activated callback exists only through the winit accessor (`WindowEvent::Focused`, feature `unstable-winit-030`); `element.ensure-visible()` scrolls a Flickable to a focused control; a PopupWindow is clipped to its window and cannot be conditional itself; the software renderer has no rotation, scaling or layer opacity ([renderers](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backends_and_renderers/)). The design avoids all of those.
+
+## Decisions made while building
+- The stage shows the camera inside the application; the floating bubble (`Preview`) exists only from the countdown to the end of a recording, because then the application window is hidden.
+- The 3 s countdown number sits in the shutter ring of the floating bar, not in the main window, which is already hidden.
+- Timer digits sit in fixed-width cells, because Slint cannot switch on tabular figures.
+- The dock labels are `Camera`, `Mic`, `Record`, `Sound`, quality; "Microphone" with its chevron did not fit a 76 px cell. The shortcut hint sits on its own line under `Record`, because beside it the two labels collided.
+- In the countdown the shutter ring holds the red number only; the red disc would hide it.
+- The toolbar's tool-window style is applied again at every status poll, because winit rewrites the window style when its flags change (seen: the style was lost within a second of the first show).
+- Slint's `Text` is black unless told otherwise, so every text names its colour from `Theme`.

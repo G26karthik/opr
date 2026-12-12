@@ -18,6 +18,11 @@
 //! aac_encoder() -> Result<Box<dyn AacEncoder>>             AAC-LC, 48 kHz stereo
 //! prioritize_thread()                                      best effort: this thread handles live media
 //! free_space(&Path) -> Option<u64>                         bytes left on the volume
+//! open(&Path) / reveal(&Path)                              the default program / the file in a file manager
+//! copy_file(&Path) -> Result<()>                           the file itself on the clipboard
+//! float_window(native handle) -> Result<()>                tool window: not recorded, not in the taskbar, never active
+//! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
+//! check_media() -> Result<()>                              the system libraries the media path loads on demand exist
 //! ```
 
 use crate::frame::Rect;
@@ -36,6 +41,10 @@ pub use windows::*;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(not(windows))]
+mod portable;
+#[cfg(not(windows))]
+pub use portable::*;
 /// Compiled on every host, so that its tests run without a Mac.
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/logic.rs"]

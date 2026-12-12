@@ -1,0 +1,229 @@
+//! What the user chose, kept as JSON in the configuration folder.
+
+use opr_engine::{
+    camera::{Border, CameraLayout},
+    frame::Rect,
+    platform::{Quality, Source},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceKind {
+    #[default]
+    Screen,
+    Window,
+    Area,
+}
+
+/// The chosen part of a display, in physical pixels from its top left corner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Area {
+    pub display: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Area {
+    pub fn source(&self) -> Source {
+        Source::Region(self.display.clone(), Rect { x: self.x, y: self.y, w: self.w, h: self.h })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub layout: CameraLayout,
+}
+
+/// Key combinations such as `Ctrl+Alt+R`, in the notation of the `global-hotkey` crate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcuts {
+    pub record: String,
+    pub pause: String,
+    pub camera: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self { record: "Ctrl+Alt+R".into(), pause: "Ctrl+Alt+P".into(), camera: "Ctrl+Alt+C".into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub source: SourceKind,
+    /// Display id; empty selects the primary display.
+    pub display: String,
+    pub area: Option<Area>,
+    pub camera_on: bool,
+    /// Device id; empty selects the default.
+    pub camera: String,
+    pub microphone_on: bool,
+    pub microphone: String,
+    pub system_audio: bool,
+    pub quality: Quality,
+    pub fps: u32,
+    pub folder: Option<PathBuf>,
+    pub cursor: bool,
+    pub countdown: bool,
+    /// The look of the camera bubble, including mirror, border and zoom.
+    pub layout: CameraLayout,
+    /// Kept while the border is switched off.
+    pub border_color: [u8; 3],
+    pub presets: Vec<Preset>,
+    pub shortcuts: Shortcuts,
+    /// The file being recorded, so that a crash can be repaired at the next start.
+    pub active: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: SourceKind::Screen,
+            display: String::new(),
+            area: None,
+            camera_on: false,
+            camera: String::new(),
+            microphone_on: false,
+            microphone: String::new(),
+            system_audio: true,
+            quality: Quality::Automatic,
+            fps: 30,
+            folder: None,
+            cursor: true,
+            countdown: true,
+            layout: CameraLayout::default(),
+            border_color: [255, 255, 255],
+            presets: Vec::new(),
+            shortcuts: Shortcuts::default(),
+            active: None,
+        }
+    }
+}
+
+const BORDER_WIDTH: f32 = 0.03;
+
+impl Settings {
+    /// Reads `dir/settings.json`. A missing file gives the defaults; so does every field that is
+    /// unreadable or has the wrong type, while the other fields keep their values.
+    pub fn load(dir: &Path) -> Self {
+        let Ok(Value::Object(saved)) =
+            fs::read_to_string(dir.join(FILE)).map(|t| serde_json::from_str(&t).unwrap_or_default())
+        else {
+            return Self::default();
+        };
+        let Ok(Value::Object(mut merged)) = serde_json::to_value(Self::default()) else { return Self::default() };
+        for (key, value) in saved {
+            let Some(old) = merged.insert(key.clone(), value) else { continue };
+            if serde_json::from_value::<Self>(Value::Object(merged.clone())).is_err() {
+                merged.insert(key, old);
+            }
+        }
+        let mut settings: Self = serde_json::from_value(Value::Object(merged)).unwrap_or_default();
+        settings.fps = if settings.fps == 60 { 60 } else { 30 };
+        // Hiding the camera is a moment in a recording, not a preference.
+        settings.layout.visible = true;
+        settings
+    }
+
+    /// Writes next to the file first and then replaces it, so a crash never leaves half a file.
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let temp = dir.join(format!("{FILE}.tmp"));
+        fs::write(&temp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        fs::rename(temp, dir.join(FILE))
+    }
+
+    pub fn border(&mut self, on: bool) {
+        self.layout.border = on.then_some(Border { width: BORDER_WIDTH, rgb: self.border_color });
+    }
+
+    pub fn border_color(&mut self, rgb: [u8; 3]) {
+        self.border_color = rgb;
+        if self.layout.border.is_some() {
+            self.border(true);
+        }
+    }
+}
+
+const FILE: &str = "settings.json";
+
+/// The folder of settings and imported shapes. `OPR_CONFIG_DIR` replaces it, which keeps automated
+/// runs away from the real settings.
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("OPR_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("OPR"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("opr-settings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults() {
+        assert_eq!(Settings::load(&temp("missing")), Settings::default());
+    }
+
+    #[test]
+    fn saved_settings_come_back() {
+        let dir = temp("roundtrip");
+        let mut s = Settings { fps: 60, microphone_on: true, ..Default::default() };
+        s.border_color([1, 2, 3]);
+        s.border(true);
+        s.presets.push(Preset { name: "Corner".into(), layout: s.layout.clone() });
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), s);
+        assert!(!dir.join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn broken_fields_fall_back_one_by_one() {
+        let dir = temp("fields");
+        let json =
+            r#"{"fps": 60, "countdown": "yes", "quality": "Loud", "microphone": "usb", "future": [1], "layout": 5}"#;
+        fs::write(dir.join("settings.json"), json).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!((s.fps, s.microphone.as_str()), (60, "usb"));
+        assert_eq!(s.countdown, Settings::default().countdown);
+        assert_eq!(s.quality, Quality::Automatic);
+        assert_eq!(s.layout, CameraLayout::default());
+    }
+
+    #[test]
+    fn garbage_and_odd_values_are_tamed() {
+        let dir = temp("garbage");
+        fs::write(dir.join("settings.json"), "\u{0}not json").unwrap();
+        assert_eq!(Settings::load(&dir), Settings::default());
+        fs::write(dir.join("settings.json"), r#"{"fps": 144}"#).unwrap();
+        assert_eq!(Settings::load(&dir).fps, 30);
+    }
+
+    #[test]
+    fn the_border_colour_survives_switching_the_border_off() {
+        let mut s = Settings::default();
+        s.border_color([9, 8, 7]);
+        s.border(true);
+        assert_eq!(s.layout.border.as_ref().map(|b| b.rgb), Some([9, 8, 7]));
+        s.border(false);
+        assert!(s.layout.border.is_none());
+        s.border(true);
+        assert_eq!(s.layout.border.as_ref().map(|b| b.rgb), Some([9, 8, 7]));
+    }
+}

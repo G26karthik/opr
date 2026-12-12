@@ -1,0 +1,93 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Icon, FocusRing, Pressable } from "widgets.slint";
+import { State } from "state.slint";
+
+// A still miniature of the source with the camera bubble where it will be in the recording.
+export component Stage inherits Rectangle {
+    in property <bool> editable;
+    in property <bool> playable;
+    callback play();
+    function nudge(dx: int, dy: int, far: bool) {
+        State.bubble-moved((State.bubble-x + State.bubble-w / 2 + dx * (far ? 24px : 8px)) / 1px,
+            (State.bubble-y + State.bubble-h / 2 + dy * (far ? 24px : 8px)) / 1px);
+    }
+    height: 225px;
+    border-radius: 12px;
+    background: Theme.surface;
+    clip: true;
+    Image { x: State.pic-x; y: State.pic-y; width: State.pic-w; height: State.pic-h; source: State.stage; image-fit: fill; accessible-role: none; }
+    if State.stage-note != "": Text {
+        width: parent.width - 48px;
+        x: 24px;
+        height: parent.height;
+        text: State.stage-note;
+        color: Theme.ink-soft;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+    if editable && State.bubble-visible: Rectangle {
+        x: State.bubble-x;
+        y: State.bubble-y;
+        width: State.bubble-w;
+        height: State.bubble-h;
+        forward-focus: keys;
+        accessible-role: button;
+        accessible-label: "Camera. Drag to move, scroll or press plus and minus to resize, Enter for shapes.";
+        accessible-action-default => { State.strip-open = !State.strip-open; }
+        Image { width: parent.width; height: parent.height; source: State.bubble; accessible-role: none; }
+        FocusRing { show: keys.has-focus; radius: parent.width / 2; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
+        grab := TouchArea {
+            property <length> offset-x;
+            property <length> offset-y;
+            property <length> travelled;
+            mouse-cursor: MouseCursor.move;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    self.offset-x = self.mouse-x - self.width / 2;
+                    self.offset-y = self.mouse-y - self.height / 2;
+                    self.travelled = 0;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    self.travelled += 1px;
+                    State.bubble-moved((self.absolute-position.x + self.mouse-x - self.offset-x - root.absolute-position.x) / 1px,
+                        (self.absolute-position.y + self.mouse-y - self.offset-y - root.absolute-position.y) / 1px);
+                }
+            }
+            scroll-event(e) => {
+                State.bubble-scrolled(e.delta-y / 120px);
+                return accept;
+            }
+            clicked => { if (self.travelled < 4px) { State.strip-open = !State.strip-open; } }
+        }
+        keys := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.LeftArrow) { root.nudge(-1, 0, e.modifiers.shift); return accept; }
+                if (e.text == Key.RightArrow) { root.nudge(1, 0, e.modifiers.shift); return accept; }
+                if (e.text == Key.UpArrow) { root.nudge(0, -1, e.modifiers.shift); return accept; }
+                if (e.text == Key.DownArrow) { root.nudge(0, 1, e.modifiers.shift); return accept; }
+                if (e.text == "+" || e.text == "=") { State.bubble-scrolled(1); return accept; }
+                if (e.text == "-") { State.bubble-scrolled(-1); return accept; }
+                if (e.text == " " || e.text == Key.Return) { State.strip-open = !State.strip-open; return accept; }
+                return reject;
+            }
+        }
+    }
+    if playable: Pressable {
+        width: 64px;
+        height: 64px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 32px;
+        background: self.pressed ? Theme.on.darker(0.2) : self.hovered ? Theme.on.brighter(0.15) : Theme.on;
+        accessible-role: button;
+        accessible-label: "Play";
+        clicked => { root.play(); }
+        Icon { glyph: Glyph.play; solid: true; size: 26px; color: Theme.on-ink; x: (parent.width - self.width) / 2 + 2px; y: (parent.height - self.height) / 2; }
+    }
+    Rectangle { border-width: 1px; border-color: Theme.line; border-radius: 12px; background: transparent; }
+}

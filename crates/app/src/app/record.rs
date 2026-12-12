@@ -1,0 +1,370 @@
+//! Starting, running and ending a recording: performs the effects of the state machine.
+
+use super::{App, native_id, on_ui, with_app};
+use crate::{
+    controller::{COUNTDOWN, Done, Effect, Event, Phase},
+    files,
+    hotkeys::Action,
+};
+use opr_engine::{
+    Result as EngineResult,
+    camera::CameraLayout,
+    platform::{self, VideoRequest},
+    session::{Config, Recorder, Recording},
+};
+use slint::{ComponentHandle, PhysicalPosition, Timer, TimerMode};
+use std::{rc::Rc, thread, time::Duration};
+
+/// How often the recorder is asked for its status.
+const POLL: Duration = Duration::from_millis(220);
+
+#[derive(Default)]
+pub struct Live {
+    recorder: Option<Recorder>,
+    /// winit rewrites the window style whenever its flags change, so the tool-window style is applied after the show settles.
+    float: Timer,
+    muted: bool,
+    /// Numbers the opening of the recorder, so that one abandoned by the user can be told from the current one.
+    start_id: u64,
+    /// The warning the user closed, so that the same text does not return.
+    dismissed: Option<String>,
+    poll: Timer,
+    countdown: Timer,
+}
+
+impl Live {
+    pub fn layout(&self, layout: &CameraLayout) {
+        if let Some(recorder) = &self.recorder {
+            recorder.set_layout(layout.clone());
+        }
+    }
+}
+
+impl App {
+    pub(super) fn wire_toolbar(self: &Rc<Self>) {
+        let t = &self.toolbar;
+        let app = self.clone();
+        t.on_pause(move || app.dispatch(Event::Pause));
+        let app = self.clone();
+        t.on_stop(move || app.dispatch(Event::Toggle { needs_area: false, countdown: false }));
+        let app = self.clone();
+        t.on_cancel(move || app.dispatch(Event::Cancel));
+        let app = self.clone();
+        t.on_mute(move || app.toggle_mute());
+        let app = self.clone();
+        t.on_camera(move || app.toggle_camera());
+        let app = self.clone();
+        t.on_dismiss(move || {
+            let warning = app.toolbar.get_warning().to_string();
+            app.recording.borrow_mut().dismissed = Some(warning);
+            app.toolbar.set_warning("".into());
+        });
+        let app = self.clone();
+        t.on_moved(move |dx, dy| {
+            let window = app.toolbar.window();
+            let (at, scale) = (window.position(), window.scale_factor());
+            window.set_position(PhysicalPosition::new(at.x + (dx * scale) as i32, at.y + (dy * scale) as i32));
+        });
+    }
+
+    /// The Record button or its shortcut.
+    pub(super) fn toggle(self: &Rc<Self>) {
+        if self.flow.borrow().phase() == Phase::Idle
+            && let Some(problem) = self.cannot_start()
+        {
+            self.notice(&problem);
+            return;
+        }
+        let s = self.settings.borrow();
+        let event = Event::Toggle {
+            needs_area: s.source == crate::settings::SourceKind::Area && s.area.is_none(),
+            countdown: s.countdown,
+        };
+        drop(s);
+        self.dispatch(event);
+    }
+
+    fn cannot_start(&self) -> Option<String> {
+        if self.settings.borrow().source == crate::settings::SourceKind::Area && self.settings.borrow().area.is_none() {
+            return None; // the selector comes first
+        }
+        if self.source().is_none() {
+            return Some("Choose a window to record first.".into());
+        }
+        self.devices.borrow().camera_pending().then(|| "The camera is still starting. Try again in a moment.".into())
+    }
+
+    pub(super) fn hotkey(self: &Rc<Self>, action: Action) {
+        match action {
+            Action::Record => self.toggle(),
+            Action::Pause => self.dispatch(Event::Pause),
+            Action::Camera => self.toggle_camera(),
+        }
+    }
+
+    pub(super) fn dispatch(self: &Rc<Self>, event: Event) {
+        let effects = self.flow.borrow_mut().on(event);
+        for effect in effects {
+            self.perform(effect);
+        }
+        self.sync_preview();
+        self.sync_bubble();
+        self.sync_meter();
+    }
+
+    fn perform(self: &Rc<Self>, effect: Effect) {
+        match effect {
+            Effect::PickArea => self.pick_area(true),
+            Effect::Countdown(n) => {
+                self.hide_main();
+                self.show_toolbar(0, "Recording starts soon");
+                self.toolbar.set_count(i32::from(n));
+                if n == COUNTDOWN {
+                    self.recording.borrow().countdown.start(TimerMode::Repeated, Duration::from_secs(1), || {
+                        with_app(|app| app.dispatch(Event::Second));
+                    });
+                }
+            }
+            Effect::Waiting => {
+                self.recording.borrow().countdown.stop();
+                self.toolbar.set_mode(1);
+                self.toolbar.set_status("Starting\u{2026}".into());
+            }
+            Effect::Start(countdown) => self.begin(countdown),
+            Effect::Abort => {
+                let mut live = self.recording.borrow_mut();
+                live.countdown.stop();
+                live.start_id += 1;
+                drop(live);
+                self.toolbar.hide().ok();
+                self.show_main();
+            }
+            Effect::Pause(paused) => {
+                if let Some(recorder) = &self.recording.borrow().recorder {
+                    if paused { recorder.pause() } else { recorder.resume() }
+                }
+                self.toolbar.set_paused(paused);
+            }
+            Effect::Stop => self.end(),
+            Effect::Failed(why) => {
+                self.recording.borrow().poll.stop();
+                self.recording.borrow().countdown.stop();
+                self.toolbar.hide().ok();
+                self.show_main();
+                self.notice(&why);
+            }
+            Effect::Finished(done) => {
+                self.toolbar.hide().ok();
+                self.show_result(done);
+            }
+        }
+    }
+
+    pub(super) fn hide_main(&self) {
+        let _ = self.ui.hide();
+    }
+
+    pub(super) fn show_main(self: &Rc<Self>) {
+        let _ = self.ui.show();
+        self.push_source();
+        self.sync_bubble();
+        self.sync_meter();
+    }
+
+    /// Shows the toolbar at the top of the main display, as a tool window the recording never contains.
+    fn show_toolbar(&self, mode: i32, status: &str) {
+        let t = &self.toolbar;
+        t.set_mode(mode);
+        t.set_status(status.into());
+        t.set_warning("".into());
+        if let Some(main) = self.devices.borrow().displays.first() {
+            let at = (
+                main.rect.x + ((main.rect.w as f32 - 340.0 * main.scale) / 2.0) as i32,
+                main.rect.y + (24.0 * main.scale) as i32,
+            );
+            t.window().set_position(PhysicalPosition::new(at.0, at.1));
+        }
+        let _ = t.show();
+        self.recording
+            .borrow()
+            .float
+            .start(TimerMode::SingleShot, Duration::from_millis(60), || with_app(|app| app.float_toolbar()));
+    }
+
+    fn float_toolbar(&self) {
+        let _ = platform::float_window(native_id(self.toolbar.window()));
+    }
+
+    /// Opens the recorder on a worker thread. The engine waits out the countdown itself, so that the
+    /// devices, the hardware encoder above all, open while the number is shown.
+    fn begin(self: &Rc<Self>, countdown: bool) {
+        if !countdown {
+            self.hide_main();
+            self.show_toolbar(1, "Starting\u{2026}");
+        }
+        let (s, source, camera) = {
+            let s = self.settings.borrow();
+            let camera = s.camera_on.then(|| self.devices.borrow().camera()).flatten();
+            (s.clone(), self.source(), camera)
+        };
+        let Some(source) = source else {
+            return self.dispatch(Event::Started(Err("The recorded window or display is no longer available.".into())));
+        };
+        let output = match files::new_recording(&self.folder()) {
+            Ok(path) => path,
+            Err(e) => {
+                let folder = self.folder().display().to_string();
+                return self.dispatch(Event::Started(Err(format!(
+                    "The folder {folder} cannot be used ({e}). Choose another folder in Settings."
+                ))));
+            }
+        };
+        // Written before the recording starts, so that even a crash leaves a way to repair the file.
+        self.update(|s| s.active = Some(output.clone()));
+        self.flush();
+        self.recording.borrow_mut().muted = false;
+        self.toolbar.set_muted(false);
+        self.toolbar.set_has_microphone(s.microphone_on);
+        self.toolbar.set_has_camera(camera.is_some());
+        self.toolbar.set_camera_shown(s.layout.visible);
+        let request = VideoRequest { source, quality: s.quality, fps: s.fps, cursor: s.cursor, software: false };
+        let microphone = s.microphone_on.then(|| {
+            let id = s.microphone.clone();
+            Box::new(move || platform::open_microphone(&id)) as opr_engine::session::OpenAudio
+        });
+        let system_audio =
+            s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio);
+        let config = Config {
+            output,
+            fps: s.fps,
+            quality: s.quality,
+            countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
+            video: Box::new(move || platform::open_video(&request)),
+            camera,
+            layout: s.layout,
+            microphone,
+            system_audio,
+            aac: Box::new(platform::aac_encoder),
+        };
+        let id = {
+            let mut live = self.recording.borrow_mut();
+            live.start_id += 1;
+            live.start_id
+        };
+        thread::spawn(move || {
+            let started = Recorder::start(config);
+            on_ui(move |app| app.started(id, started));
+        });
+    }
+
+    fn started(self: &Rc<Self>, id: u64, started: EngineResult<Recorder>) {
+        if id != self.recording.borrow().start_id {
+            return self.discard(started);
+        }
+        self.recording.borrow().countdown.stop();
+        match started {
+            Ok(recorder) => {
+                let mut live = self.recording.borrow_mut();
+                live.recorder = Some(recorder);
+                live.dismissed = None;
+                live.poll.start(TimerMode::Repeated, POLL, || with_app(|app| app.poll()));
+                drop(live);
+                self.show_time(Duration::ZERO);
+                self.toolbar.set_mode(2);
+                self.dispatch(Event::Started(Ok(())));
+            }
+            Err(e) => {
+                self.update(|s| s.active = None);
+                self.flush();
+                self.dispatch(Event::Started(Err(e.to_string())));
+            }
+        }
+    }
+
+    /// The user gave up while the recorder was opening: finish what the engine began and delete it.
+    fn discard(&self, started: EngineResult<Recorder>) {
+        self.update(|s| s.active = None);
+        self.flush();
+        if let Ok(recorder) = started {
+            thread::spawn(move || {
+                if let Ok(Recording { files, .. }) = recorder.stop() {
+                    for file in files {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+            });
+        }
+    }
+
+    fn poll(self: &Rc<Self>) {
+        let status = self.recording.borrow().recorder.as_ref().map(Recorder::status);
+        let Some(status) = status else { return };
+        self.float_toolbar();
+        self.show_time(status.duration);
+        self.toolbar.set_paused(status.paused);
+        let dismissed = self.recording.borrow().dismissed.clone();
+        if let Some(warning) = status.warning.filter(|w| dismissed.as_ref() != Some(w)) {
+            self.toolbar.set_warning(warning.into());
+        }
+        if status.finished {
+            self.dispatch(Event::Ended);
+        }
+    }
+
+    /// Finishes the file on a worker thread.
+    fn end(self: &Rc<Self>) {
+        let recorder = {
+            let mut live = self.recording.borrow_mut();
+            live.poll.stop();
+            live.recorder.take()
+        };
+        let Some(recorder) = recorder else { return };
+        let duration = recorder.status().duration;
+        self.toolbar.set_mode(1);
+        self.toolbar.set_status("Saving\u{2026}".into());
+        thread::spawn(move || {
+            let stopped = recorder.stop();
+            on_ui(move |app| app.stopped(stopped, duration));
+        });
+    }
+
+    fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
+        let result = match stopped {
+            Ok(Recording { files, .. }) if files.is_empty() => Err("Nothing was recorded.".to_string()),
+            Ok(Recording { files, warning }) => {
+                self.update(|s| s.active = None);
+                self.flush();
+                Ok(Done { files, duration: Some(duration), notice: warning, recovered: false })
+            }
+            // The file stays registered, so the next start repairs it.
+            Err(e) => Err(format!("The recording could not be saved: {e}")),
+        };
+        self.dispatch(Event::Stopped(result));
+    }
+
+    /// The timer is a row of fixed-width digits, so that it does not shake while it counts.
+    fn show_time(&self, elapsed: Duration) {
+        let text = files::duration_text(elapsed);
+        self.toolbar.set_time(super::strings(text.chars().map(String::from)));
+        self.toolbar.set_time_label(text.into());
+    }
+
+    fn toggle_mute(&self) {
+        let mut live = self.recording.borrow_mut();
+        live.muted = !live.muted;
+        if let Some(recorder) = &live.recorder {
+            recorder.mute_microphone(live.muted);
+        }
+        self.toolbar.set_muted(live.muted);
+    }
+
+    /// Shows or hides the camera in the picture; the bubble follows.
+    pub(super) fn toggle_camera(&self) {
+        if !self.settings.borrow().camera_on {
+            return;
+        }
+        let shown = !self.settings.borrow().layout.visible;
+        self.restyle(|l| l.visible = shown);
+        self.toolbar.set_camera_shown(shown);
+    }
+}

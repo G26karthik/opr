@@ -1,0 +1,21 @@
+import { Palette } from "std-widgets.slint";
+import "../assets/fonts/InstrumentSans-Medium.ttf";
+import "../assets/fonts/InstrumentSans-Semibold.ttf";
+
+// Spruce-tinted neutrals; red belongs to recording alone (docs/DESIGN.md).
+export global Theme {
+    in property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <length> window-width: 440px;
+    out property <length> margin: 20px;
+    out property <color> ground: dark ? #141B18 : #E8EDEA;
+    out property <color> surface: dark ? #1F2824 : #F7FAF8;
+    out property <color> hover: dark ? #2A352F : #DCE4DF;
+    out property <color> ink: dark ? #E8EFEB : #17211D;
+    out property <color> ink-soft: dark ? #9FB0A7 : #52615A;
+    out property <color> line: dark ? #E8EFEB24 : #17211D1F;
+    out property <color> on: dark ? #CBE2D6 : #21443A;
+    out property <color> on-ink: dark ? #14201A : #F2F8F5;
+    out property <color> record: dark ? #E8504F : #D93A3E;
+    out property <color> notice: dark ? #F0C36A : #7A5200;
+    out property <color> notice-ground: dark ? #3A3222 : #F3E6C8;
+}

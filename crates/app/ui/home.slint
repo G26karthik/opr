@@ -1,0 +1,252 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Button, Icon, IconButton, Menu, Pressable, Shutter, Tabs } from "widgets.slint";
+import { Field, List, Page, State } from "state.slint";
+import { Stage } from "stage.slint";
+
+// One column of the dock: an icon button, and below it a label that can open a menu.
+component DockCell inherits Rectangle {
+    width: 76px;
+    in property <string> glyph;
+    in property <string> label;
+    in property <string> name;
+    in property <bool> on;
+    in property <bool> menu;
+    in property <bool> toggles: true;
+    in property <bool> enabled: true;
+    in property <float> level;
+    in property <[string]> items;
+    in property <int> current;
+    callback toggled();
+    callback chosen(int);
+    callback list-opened();
+    VerticalLayout {
+    spacing: 4px;
+    Rectangle {
+        height: 72px;
+        IconButton {
+            size: 52px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            glyph: root.glyph;
+            label: root.name;
+            resting: true;
+            on: root.on;
+            enabled: root.enabled;
+            clicked => { if (root.toggles) { root.toggled(); } else { popup.open(); } }
+            Rectangle {
+                y: parent.height * (1 - root.level);
+                height: parent.height * root.level;
+                background: Theme.on-ink.with-alpha(0.28);
+            }
+        }
+    }
+    Pressable {
+        height: 24px;
+        radius: 8px;
+        enabled: root.menu && root.enabled;
+        accessible-role: combobox;
+        accessible-label: root.name + " choices";
+        clicked => { popup.open(); }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.label; color: Theme.ink-soft; font-size: 12px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+            if root.menu: Icon { glyph: Glyph.chevron; size: 12px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
+        }
+    }
+    }
+    popup := Menu {
+        model: root.items;
+        current: root.current;
+        x: max(Theme.margin, min(root.absolute-position.x + (root.width - self.menu-width) / 2, Theme.window-width - Theme.margin - self.menu-width)) - root.absolute-position.x;
+        y: -self.menu-height - 12px;
+        chosen(i) => { root.chosen(i); }
+        list-opened => { root.list-opened(); }
+    }
+}
+
+component StripButton inherits IconButton {
+    size: 36px;
+}
+
+component Strip inherits HorizontalLayout {
+    alignment: center;
+    spacing: 4px;
+    for glyph[i] in [Glyph.circle, Glyph.rounded, Glyph.square, Glyph.rectangle, Glyph.oval, Glyph.draw, Glyph.svg, Glyph.frame]: StripButton {
+        glyph: glyph;
+        label: ["Circle", "Rounded square", "Square", "Rectangle", "Oval", "Draw your own shape", "Import an SVG shape", "Import a PNG frame"][i];
+        on: State.shape == i;
+        clicked => { State.pick-shape(i); }
+    }
+    Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
+    StripButton { glyph: Glyph.ring; label: "Border"; on: State.border; clicked => { State.border = !State.border; State.edited(Field.border); } }
+}
+
+export component Home inherits VerticalLayout {
+    padding: Theme.margin;
+    spacing: 16px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        Tabs {
+            width: 264px;
+            label: "What to record";
+            model: ["Screen", "Window", "Area"];
+            current <=> State.source;
+            selected => { State.edited(Field.source); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 40px; clicked => { State.open-folder(); } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 40px; clicked => { State.page = Page.settings; } }
+    }
+    Stage { editable: true; }
+    if State.strip-open && State.camera-on: Strip { }
+    HorizontalLayout {
+        height: 32px;
+        spacing: 12px;
+        if State.source == 2: Text { color: Theme.ink;
+            text: State.source-name;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        if State.source != 2 && State.source-items.length > 1: Pressable {
+            horizontal-stretch: 1;
+            radius: 10px;
+            background: self.hovered ? Theme.hover : transparent;
+            accessible-role: combobox;
+            accessible-label: State.source == 0 ? "Display" : "Window";
+            accessible-value: State.source-name;
+            clicked => { picker.open(); }
+            HorizontalLayout {
+                spacing: 4px;
+                padding-left: 4px;
+                Text { color: Theme.ink; text: State.source-name; vertical-alignment: center; overflow: elide; font-weight: 650; accessible-role: none; }
+                Icon { glyph: Glyph.chevron; size: 14px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            picker := Menu {
+                model: State.source-items;
+                current: State.source-current;
+                menu-width: 360px;
+                x: 0;
+                y: -self.menu-height - 8px;
+                list-opened => { State.list-opened(State.source == 0 ? List.displays : List.windows); }
+                chosen(i) => {
+                    State.source-current = i;
+                    State.edited(Field.source-item);
+                }
+            }
+        }
+        if State.source != 2 && State.source-items.length <= 1: Text { color: Theme.ink;
+            text: State.source-name;
+            vertical-alignment: center;
+            overflow: elide;
+            font-weight: 650;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        if State.source != 2: Text { text: State.source-info; color: Theme.ink-soft; vertical-alignment: center; horizontal-alignment: right; accessible-role: text; }
+        if State.source == 2: Button { text: State.source-info == "" ? "Choose" : "Change"; clicked => { State.change-area(); } }
+    }
+    if State.notice != "": Rectangle {
+        background: Theme.notice-ground;
+        border-radius: 12px;
+        HorizontalLayout {
+            padding: 12px;
+            padding-right: 4px;
+            spacing: 8px;
+            Text {
+                text: State.notice;
+                wrap: word-wrap;
+                color: Theme.notice;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: "Problem: " + State.notice;
+            }
+            IconButton { glyph: Glyph.close; label: "Dismiss"; size: 32px; cross-axis-self-alignment: start; clicked => { State.dismiss-notice(); } }
+        }
+    }
+    HorizontalLayout {
+        DockCell {
+            glyph: State.camera-on ? Glyph.camera : Glyph.camera-off;
+            label: "Camera";
+            name: "Camera";
+            on: State.camera-on;
+            enabled: State.cameras.length > 0;
+            menu: State.cameras.length > 1;
+            items: State.cameras;
+            current: State.camera;
+            toggled => {
+                State.camera-on = !State.camera-on;
+                State.edited(Field.camera-on);
+            }
+            chosen(i) => {
+                State.camera = i;
+                State.edited(Field.camera);
+            }
+            list-opened => { State.list-opened(List.cameras); }
+        }
+        DockCell {
+            glyph: State.mic-on ? Glyph.mic : Glyph.mic-off;
+            label: "Mic";
+            name: "Microphone";
+            on: State.mic-on;
+            level: State.mic-on ? State.level : 0;
+            enabled: State.microphones.length > 0;
+            menu: State.microphones.length > 1;
+            items: State.microphones;
+            current: State.mic;
+            toggled => {
+                State.mic-on = !State.mic-on;
+                State.edited(Field.mic-on);
+            }
+            chosen(i) => {
+                State.mic = i;
+                State.edited(Field.mic);
+            }
+            list-opened => { State.list-opened(List.microphones); }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Rectangle {
+                height: 72px;
+                Shutter {
+                    x: (parent.width - self.width) / 2;
+                    enabled: !State.busy;
+                    label: "Record";
+                    clicked => { State.record(); }
+                }
+            }
+            Text { text: "Record"; color: Theme.ink; font-size: 12px; font-weight: 650; height: 24px; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+            Text { text: State.hint; color: Theme.ink-soft; font-size: 11px; horizontal-alignment: center; accessible-role: none; }
+        }
+        DockCell {
+            glyph: State.system-on ? Glyph.speaker : Glyph.speaker-off;
+            label: "Sound";
+            name: "System audio";
+            on: State.system-on;
+            toggled => {
+                State.system-on = !State.system-on;
+                State.edited(Field.system-on);
+            }
+        }
+        DockCell {
+            glyph: Glyph.quality;
+            label: ["Auto", "Compact", "High"][State.quality];
+            name: "Quality";
+            menu: true;
+            toggles: false;
+            items: ["Automatic", "Compact", "High quality"];
+            current: State.quality;
+            chosen(i) => {
+                State.quality = i;
+                State.edited(Field.quality);
+            }
+        }
+    }
+}

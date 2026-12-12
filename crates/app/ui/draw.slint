@@ -1,0 +1,48 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Button, IconButton } from "widgets.slint";
+import { Page, State } from "state.slint";
+
+export component Draw inherits VerticalLayout {
+    padding: Theme.margin;
+    spacing: 16px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        IconButton { glyph: Glyph.back; label: "Back"; size: 40px; clicked => { State.page = Page.home; } }
+        Text { color: Theme.ink; text: "Draw your shape"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
+    }
+    Text { text: "Press and drag around where the camera should show. Letting go closes the shape."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
+    Rectangle {
+        height: 340px;
+        border-radius: 12px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        accessible-role: image;
+        accessible-label: "Drawing area. Use the mouse to draw the shape.";
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: State.stroke;
+            fill: Theme.on.with-alpha(0.14);
+            stroke: Theme.on;
+            stroke-width: 3px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.crosshair;
+            pointer-event(e) => { if (e.kind == PointerEventKind.down) { State.stroke-start(); State.stroke-to(self.mouse-x / 1px, self.mouse-y / 1px); } }
+            moved => { if (self.pressed) { State.stroke-to(self.mouse-x / 1px, self.mouse-y / 1px); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button { horizontal-stretch: 1; text: "Clear"; enabled: State.stroke != ""; clicked => { State.stroke-clear(); } }
+        Button { horizontal-stretch: 1; text: "Use this shape"; kind: 1; enabled: State.stroke-ready; clicked => { State.stroke-use(); } }
+    }
+}

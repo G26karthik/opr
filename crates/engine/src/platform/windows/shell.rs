@@ -1,0 +1,113 @@
+//! Windows shell integration: opening files, the clipboard, and the application's own windows.
+
+use crate::{Error, Result};
+use std::{
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::Path,
+    process::Command,
+};
+use windows::{
+    Win32::{
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
+            LibraryLoader::LoadLibraryW,
+            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::CF_HDROP,
+        },
+        UI::{
+            Shell::{DROPFILES, ShellExecuteW},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{HSTRING, w},
+};
+
+/// Opens a file with the program the user chose for its type.
+pub fn open(path: &Path) -> Result<()> {
+    let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL) };
+    // ShellExecute reports success with a value above 32.
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(Error::platform("Opening the file", format!("code {}", result.0 as usize)))
+    }
+}
+
+/// Shows the file selected in a file manager window.
+pub fn reveal(path: &Path) -> Result<()> {
+    Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()?;
+    Ok(())
+}
+
+/// Puts the file itself on the clipboard, so that it can be pasted into a chat, a mail or a folder.
+pub fn copy_file(path: &Path) -> Result<()> {
+    let fail = |e: windows::core::Error| Error::platform("Copying the file", e);
+    // DROPFILES, then the wide path and an empty string, both zero-terminated.
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let head = size_of::<DROPFILES>();
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, head + name.len() * 2).map_err(fail)?;
+        let at = GlobalLock(memory).cast::<u8>();
+        at.cast::<DROPFILES>().write(DROPFILES { pFiles: head as u32, fWide: true.into(), ..Default::default() });
+        std::ptr::copy_nonoverlapping(name.as_ptr().cast::<u8>(), at.add(head), name.len() * 2);
+        let _ = GlobalUnlock(memory);
+
+        if let Err(e) = OpenClipboard(None) {
+            let _ = GlobalFree(Some(memory));
+            return Err(fail(e));
+        }
+        let _ = EmptyClipboard();
+        // On success the clipboard owns the memory.
+        let stored = SetClipboardData(CF_HDROP.0.into(), Some(HANDLE(memory.0)));
+        if stored.is_err() {
+            let _ = GlobalFree(Some(memory));
+        }
+        // Tells the paste target to copy rather than move.
+        if let Ok(effect) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+            GlobalLock(effect).cast::<u32>().write(1);
+            let _ = GlobalUnlock(effect);
+            let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+            if SetClipboardData(format, Some(HANDLE(effect.0))).is_err() {
+                let _ = GlobalFree(Some(HGLOBAL(effect.0)));
+            }
+        }
+        let _ = CloseClipboard();
+        stored.map(|_| ()).map_err(fail)
+    }
+}
+
+/// Makes a tool window of the application invisible to screen capture, absent from the taskbar and
+/// unable to take the keyboard focus from the recorded program. `window` is the native handle.
+pub fn float_window(window: u64) -> Result<()> {
+    let hwnd = HWND(window as _);
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let wanted = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as isize;
+        // Idempotent: the toolkit rewrites the style whenever its window flags change, so callers repeat this.
+        if style & wanted != wanted {
+            // Hidden while the style changes, or the taskbar keeps showing it.
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | wanted);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+    set_capturable(window, false)
+}
+
+/// Whether screen capture, and so a recording or a screenshot, contains the window.
+pub fn set_capturable(window: u64, capturable: bool) -> Result<()> {
+    let affinity = if capturable { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+    unsafe { SetWindowDisplayAffinity(HWND(window as _), affinity) }
+        .map_err(|e| Error::Unsupported(format!("hiding a window from capture needs Windows 10 version 2004 ({e})")))
+}
+
+/// Fails with the missing file if this edition of Windows lacks the Media Foundation libraries,
+/// which the application loads on demand, so that it can still start and explain.
+pub fn check_media() -> Result<()> {
+    for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
+        unsafe { LoadLibraryW(dll) }
+            .map_err(|_| Error::Unsupported("this edition of Windows lacks the Media Feature Pack".into()))?;
+    }
+    Ok(())
+}

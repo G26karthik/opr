@@ -1,0 +1,119 @@
+import { Icon, IconButton } from "widgets.slint";
+import { Glyph } from "glyphs.slint";
+import { Theme } from "theme.slint";
+
+component Handle inherits Rectangle {
+    width: 14phx;
+    height: 14phx;
+    border-radius: 7phx;
+    background: #ffffff;
+    border-width: 3phx;
+    border-color: #17211D;
+}
+
+// One window per display, drawn over a dimmed picture of that display. Positions are physical
+// pixels, which is why this file uses `phx` everywhere.
+export component Selector inherits Window {
+    in property <image> shot;
+    in property <bool> has-selection;
+    in property <int> sel-x;
+    in property <int> sel-y;
+    in property <int> sel-w;
+    in property <int> sel-h;
+    in property <string> size-text;
+    in property <int> cursor;
+    callback pressed(float, float);
+    callback moved(float, float);
+    callback released();
+    callback confirm();
+    callback cancel();
+    title: "OPR area";
+    no-frame: true;
+    always-on-top: true;
+    background: #000000;
+    default-font-family: "Instrument Sans";
+    default-font-size: 14px;
+    default-font-weight: 500;
+    forward-focus: keys;
+    property <length> left: sel-x * 1phx;
+    property <length> top: sel-y * 1phx;
+    property <length> right: (sel-x + sel-w) * 1phx;
+    property <length> bottom: (sel-y + sel-h) * 1phx;
+    Image { source: root.shot; width: root.width; height: root.height; image-fit: fill; accessible-role: none; }
+    Rectangle { x: 0; y: 0; width: root.width; height: has-selection ? root.top : root.height; background: #0b100ea6; }
+    if has-selection: Rectangle { x: 0; y: root.bottom; width: root.width; height: root.height - root.bottom; background: #0b100ea6; }
+    if has-selection: Rectangle { x: 0; y: root.top; width: root.left; height: root.bottom - root.top; background: #0b100ea6; }
+    if has-selection: Rectangle { x: root.right; y: root.top; width: root.width - root.right; height: root.bottom - root.top; background: #0b100ea6; }
+    if has-selection: Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.right - root.left;
+        height: root.bottom - root.top;
+        border-width: 2phx;
+        border-color: #ffffff;
+    }
+    area := TouchArea {
+        mouse-cursor: cursor == 1 ? MouseCursor.move : cursor == 2 ? MouseCursor.ns-resize : cursor == 3 ? MouseCursor.ew-resize : cursor == 4 ? MouseCursor.nwse-resize : cursor == 5 ? MouseCursor.nesw-resize : MouseCursor.crosshair;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.pressed(self.mouse-x / 1phx, self.mouse-y / 1phx); }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.released(); }
+        }
+        moved => { root.moved(self.mouse-x / 1phx, self.mouse-y / 1phx); }
+    }
+    if has-selection: Handle { x: root.left - 7phx; y: root.top - 7phx; }
+    if has-selection: Handle { x: (root.left + root.right) / 2 - 7phx; y: root.top - 7phx; }
+    if has-selection: Handle { x: root.right - 7phx; y: root.top - 7phx; }
+    if has-selection: Handle { x: root.left - 7phx; y: (root.top + root.bottom) / 2 - 7phx; }
+    if has-selection: Handle { x: root.right - 7phx; y: (root.top + root.bottom) / 2 - 7phx; }
+    if has-selection: Handle { x: root.left - 7phx; y: root.bottom - 7phx; }
+    if has-selection: Handle { x: (root.left + root.right) / 2 - 7phx; y: root.bottom - 7phx; }
+    if has-selection: Handle { x: root.right - 7phx; y: root.bottom - 7phx; }
+    if !has-selection: Rectangle {
+        width: hint.preferred-width + 48px;
+        height: 48px;
+        x: (root.width - self.width) / 2;
+        y: root.height / 2 - 24px;
+        border-radius: 24px;
+        background: Theme.surface;
+        hint := Text {
+            text: "Drag to choose the area to record. Esc cancels.";
+            color: Theme.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: text;
+        }
+    }
+    if has-selection: Rectangle {
+        width: 252px;
+        height: 52px;
+        x: clamp(root.right - self.width, 8px, root.width - self.width - 8px);
+        y: root.bottom + 12px + self.height < root.height ? root.bottom + 12px : max(root.top + 12px, 8px);
+        border-radius: 26px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 6px;
+            spacing: 4px;
+            Text {
+                text: root.size-text;
+                font-weight: 650;
+                color: Theme.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: "Selected area " + root.size-text;
+            }
+            IconButton { glyph: Glyph.close; label: "Cancel"; size: 40px; cross-axis-self-alignment: center; clicked => { root.cancel(); } }
+            IconButton { glyph: Glyph.check; label: "Use this area"; on: true; size: 40px; cross-axis-self-alignment: center; clicked => { root.confirm(); } }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return) { root.confirm(); return accept; }
+            if (e.text == Key.Escape) { root.cancel(); return accept; }
+            return reject;
+        }
+    }
+}

@@ -1,0 +1,372 @@
+//! The application: owns the windows and the settings, and connects the user interface to the
+//! engine. Anything that can take time runs on a worker thread and reports back to the event loop.
+
+mod area;
+mod devices;
+mod look;
+mod meter;
+mod record;
+mod result;
+mod stage;
+
+use crate::{
+    Field, List, MainWindow, State, Toolbar,
+    controller::Controller,
+    files,
+    hotkeys::Hotkeys,
+    settings::{self, Settings, SourceKind},
+    shapes,
+};
+use opr_engine::platform::{Quality, Source};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, winit_030::WinitWindowAccessor};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+pub struct App {
+    ui: MainWindow,
+    toolbar: Toolbar,
+    dir: PathBuf,
+    settings: RefCell<Settings>,
+    /// Writes the settings shortly after the last change.
+    saver: Timer,
+    flow: RefCell<Controller>,
+    devices: RefCell<devices::Devices>,
+    recording: RefCell<record::Live>,
+    area: RefCell<area::Pick>,
+    result: RefCell<result::Shown>,
+    sketch: RefCell<look::Sketch>,
+    stage: RefCell<stage::Stage>,
+    meter: RefCell<Option<meter::Meter>>,
+    hotkeys: RefCell<Option<Hotkeys>>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the application, on the event loop thread.
+pub fn with_app(f: impl FnOnce(&Rc<App>)) {
+    let app = APP.with(|a| a.borrow().clone());
+    if let Some(app) = app {
+        f(&app);
+    }
+}
+
+/// Lets a worker thread hand its result to the application.
+pub fn on_ui(f: impl FnOnce(&Rc<App>) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with_app(f));
+}
+
+pub fn strings<S: Into<SharedString>>(items: impl IntoIterator<Item = S>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(items.into_iter().map(Into::into).collect::<Vec<_>>()))
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    let dir = settings::config_dir();
+    let app = Rc::new(App {
+        ui: MainWindow::new()?,
+        toolbar: Toolbar::new()?,
+        settings: RefCell::new(Settings::load(&dir)),
+        dir,
+        saver: Timer::default(),
+        flow: RefCell::new(Controller::new()),
+        devices: RefCell::default(),
+        recording: RefCell::default(),
+        area: RefCell::default(),
+        result: RefCell::default(),
+        sketch: RefCell::default(),
+        stage: RefCell::default(),
+        meter: RefCell::new(None),
+        hotkeys: RefCell::new(None),
+    });
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    app.start();
+    let outcome = slint::run_event_loop_until_quit();
+    app.flush();
+    APP.with(|a| a.borrow_mut().take());
+    outcome
+}
+
+impl App {
+    fn state(&self) -> State<'_> {
+        self.ui.global::<State>()
+    }
+
+    fn start(self: &Rc<Self>) {
+        self.refresh_displays();
+        self.push_all();
+        self.wire();
+        // Looking at the application again is the moment to take a fresh picture of the screen.
+        self.ui.window().on_winit_window_event(|_, event| {
+            if matches!(event, slint::winit_030::winit::event::WindowEvent::Focused(true)) {
+                with_app(|app| app.push_source());
+            }
+            slint::winit_030::EventResult::Propagate
+        });
+        self.ui.window().on_close_requested(|| {
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+        match Hotkeys::new(|action| on_ui(move |app| app.hotkey(action))) {
+            Ok(hotkeys) => *self.hotkeys.borrow_mut() = Some(hotkeys),
+            Err(e) => self.state().set_notice(format!("Global shortcuts are unavailable: {e}").into()),
+        }
+        self.apply_shortcuts();
+        if let Err(e) = opr_engine::platform::check_media() {
+            self.notice(&format!(
+                "Recording is not possible: {e}. Install the Media Feature Pack from Windows optional features."
+            ));
+        }
+        let _ = self.ui.show();
+        self.start_workers();
+    }
+
+    /// Saves now; used on exit and before a recording starts.
+    fn flush(&self) {
+        self.saver.stop();
+        if let Err(e) = self.settings.borrow().save(&self.dir) {
+            self.notice(&format!("Your settings could not be saved: {e}"));
+        }
+    }
+
+    /// Changes settings and schedules saving them.
+    fn update<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> R {
+        let result = f(&mut self.settings.borrow_mut());
+        self.saver.start(TimerMode::SingleShot, Duration::from_millis(400), || with_app(|app| app.flush()));
+        result
+    }
+
+    fn notice(&self, text: &str) {
+        self.state().set_notice(text.into());
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.settings.borrow().folder.clone().unwrap_or_else(files::default_folder)
+    }
+
+    /// What would be recorded now; `None` if the choice is incomplete.
+    fn source(&self) -> Option<Source> {
+        let s = self.settings.borrow();
+        let devices = self.devices.borrow();
+        match s.source {
+            SourceKind::Screen => {
+                let chosen = devices.displays.iter().find(|d| d.id == s.display).or(devices.displays.first());
+                chosen.map(|d| Source::Display(d.id.clone()))
+            }
+            SourceKind::Window => devices.windows.get(devices.window_pick).map(|w| Source::Window(w.id)),
+            SourceKind::Area => s.area.as_ref().map(settings::Area::source),
+        }
+    }
+
+    /// Shows the stored settings in the window.
+    fn push_all(self: &Rc<Self>) {
+        let st = self.state();
+        let s = self.settings.borrow().clone();
+        st.set_source(s.source as i32);
+        st.set_camera_on(s.camera_on);
+        st.set_mic_on(s.microphone_on);
+        st.set_system_on(s.system_audio);
+        st.set_quality(
+            [Quality::Automatic, Quality::Compact, Quality::High].iter().position(|q| *q == s.quality).unwrap_or(0)
+                as i32,
+        );
+        st.set_fps(s.fps as i32);
+        st.set_folder(self.folder().display().to_string().into());
+        st.set_cursor(s.cursor);
+        st.set_countdown(s.countdown);
+        st.set_hint(s.shortcuts.record.clone().into());
+        st.set_version(env!("CARGO_PKG_VERSION").into());
+        st.set_border_colors(ModelRc::new(VecModel::from(
+            BORDER_COLORS.iter().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).collect::<Vec<_>>(),
+        )));
+        st.set_shortcuts(strings([s.shortcuts.record, s.shortcuts.pause, s.shortcuts.camera]));
+        self.push_look();
+        self.push_presets();
+        self.push_devices();
+        self.push_source();
+    }
+
+    /// The camera bubble's choices.
+    fn push_look(&self) {
+        let st = self.state();
+        let s = self.settings.borrow();
+        let l = &s.layout;
+        st.set_shape(
+            shapes::choice(l).and_then(|c| shapes::CHOICES.iter().position(|x| *x == c)).map_or(-1, |i| i as i32),
+        );
+        st.set_corner(shapes::CORNERS.iter().position(|c| *c == shapes::corner(l)).unwrap_or(0) as i32);
+        st.set_mirror(l.mirror);
+        st.set_border(l.border.is_some());
+        st.set_border_color(BORDER_COLORS.iter().position(|c| *c == s.border_color).map_or(-1, |i| i as i32));
+        st.set_zoom(l.zoom);
+    }
+
+    fn push_presets(&self) {
+        self.state().set_presets(strings(self.settings.borrow().presets.iter().map(|p| p.name.clone())));
+    }
+
+    fn wire(self: &Rc<Self>) {
+        let st = self.state();
+        let app = self.clone();
+        st.on_edited(move |field| app.edited(field));
+        let app = self.clone();
+        st.on_list_opened(move |list| app.refresh(list));
+        let app = self.clone();
+        st.on_record(move || app.toggle());
+        let app = self.clone();
+        st.on_change_area(move || app.pick_area(false));
+        let app = self.clone();
+        st.on_open_folder(move || app.open_folder());
+        let app = self.clone();
+        st.on_choose_folder(move || app.choose_folder());
+        let app = self.clone();
+        st.on_dismiss_notice(move || app.notice(""));
+        let app = self.clone();
+        st.on_bubble_moved(move |x, y| app.bubble_dragged((x, y)));
+        let app = self.clone();
+        st.on_bubble_scrolled(move |n| app.bubble_scrolled(n));
+        self.wire_look();
+        self.wire_result();
+        self.wire_toolbar();
+    }
+
+    fn edited(self: &Rc<Self>, field: Field) {
+        let st = self.state();
+        match field {
+            Field::Source => {
+                let kind =
+                    [SourceKind::Screen, SourceKind::Window, SourceKind::Area][st.get_source().clamp(0, 2) as usize];
+                self.update(|s| s.source = kind);
+                match kind {
+                    SourceKind::Window => self.refresh(List::Windows),
+                    SourceKind::Area if self.settings.borrow().area.is_none() => self.pick_area(false),
+                    _ => {}
+                }
+                self.push_source();
+            }
+            Field::SourceItem => {
+                let at = usize::try_from(st.get_source_current()).unwrap_or(0);
+                if self.settings.borrow().source == SourceKind::Window {
+                    self.devices.borrow_mut().window_pick = at;
+                } else {
+                    let id = self.devices.borrow().displays.get(at).map(|d| d.id.clone());
+                    self.update(|s| s.display = id.unwrap_or_default());
+                }
+                self.push_source();
+            }
+            Field::CameraOn => self.camera_switched(st.get_camera_on()),
+            Field::Camera => {
+                let id = self.device_id(List::Cameras, st.get_camera());
+                self.update(|s| s.camera = id);
+                self.reopen_camera();
+            }
+            Field::MicOn => {
+                self.update(|s| s.microphone_on = st.get_mic_on());
+                self.sync_meter();
+            }
+            Field::Mic => {
+                let id = self.device_id(List::Microphones, st.get_mic());
+                self.update(|s| s.microphone = id);
+                self.sync_meter();
+            }
+            Field::SystemOn => self.update(|s| s.system_audio = st.get_system_on()),
+            Field::Corner => {
+                let corner = shapes::CORNERS[st.get_corner().clamp(0, 3) as usize];
+                self.restyle(|l| shapes::place(l, corner));
+            }
+            Field::Quality => {
+                let quality =
+                    [Quality::Automatic, Quality::Compact, Quality::High][st.get_quality().clamp(0, 2) as usize];
+                self.update(|s| s.quality = quality);
+            }
+            Field::Fps => self.update(|s| s.fps = if st.get_fps() == 60 { 60 } else { 30 }),
+            Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
+            Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
+            Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),
+            Field::Border => {
+                self.update(|s| s.border(st.get_border()));
+                self.restyled();
+            }
+            Field::BorderColor => {
+                let rgb = BORDER_COLORS[st.get_border_color().clamp(0, BORDER_COLORS.len() as i32 - 1) as usize];
+                self.update(|s| s.border_color(rgb));
+                self.restyled();
+            }
+            Field::Zoom => self.restyle(|l| l.zoom = st.get_zoom()),
+        }
+    }
+
+    /// Edits the camera layout and tells everything that shows it.
+    fn restyle(&self, f: impl FnOnce(&mut opr_engine::camera::CameraLayout)) {
+        self.update(|s| f(&mut s.layout));
+        self.restyled();
+    }
+
+    fn restyled(&self) {
+        let layout = self.settings.borrow().layout.clone();
+        self.recording.borrow().layout(&layout);
+        self.devices.borrow().preview_layout(&layout);
+        self.push_look();
+        self.mark_stage_dirty();
+    }
+
+    fn show_level(&self, level: f32) {
+        self.state().set_level(level);
+    }
+
+    /// Listens to the microphone while it is on and the application is idle on screen.
+    fn sync_meter(&self) {
+        let (on, device) = {
+            let s = self.settings.borrow();
+            (s.microphone_on, s.microphone.clone())
+        };
+        let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle && self.ui.window().is_visible();
+        *self.meter.borrow_mut() = (on && idle).then(|| meter::Meter::start(device));
+        if !(on && idle) {
+            self.show_level(0.0);
+        }
+    }
+
+    fn open_folder(&self) {
+        let folder = self.folder();
+        let opened =
+            std::fs::create_dir_all(&folder).map_err(Into::into).and_then(|()| opr_engine::platform::open(&folder));
+        if let Err(e) = opened {
+            self.notice(&format!("The folder could not be opened: {e}"));
+        }
+    }
+
+    fn choose_folder(self: &Rc<Self>) {
+        let start = self.folder();
+        let _ = slint::spawn_local(async move {
+            let picked =
+                rfd::AsyncFileDialog::new().set_title("Save recordings to").set_directory(start).pick_folder().await;
+            if let Some(dir) = picked {
+                with_app(|app| {
+                    app.update(|s| s.folder = Some(dir.path().to_path_buf()));
+                    app.state().set_folder(dir.path().display().to_string().into());
+                });
+            }
+        });
+    }
+}
+
+/// The swatches offered for the camera border; their order is what the settings page shows.
+const BORDER_COLORS: [[u8; 3]; 8] = [
+    [255, 255, 255],
+    [17, 17, 17],
+    [255, 77, 79],
+    [255, 159, 26],
+    [255, 211, 61],
+    [52, 199, 89],
+    [47, 129, 247],
+    [163, 113, 247],
+];
+
+/// The native handle of a window, or 0 where there is none.
+fn native_id(window: &slint::Window) -> u64 {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(&window.window_handle()).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64,
+        _ => 0,
+    }
+}

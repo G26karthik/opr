@@ -1,0 +1,100 @@
+export enum Page { home, settings, result, draw }
+
+// Names the control that changed; the application reads its value from State.
+export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, fps, cursor, countdown, mirror, border, border-color, zoom, corner }
+
+// Which device list the user is about to look at, so that it can be refreshed.
+export enum List { displays, windows, cameras, microphones }
+
+export global State {
+    in-out property <Page> page: Page.home;
+    in property <string> notice;
+
+    // Source and stage
+    in-out property <int> source;
+    in property <[string]> source-items;
+    in-out property <int> source-current;
+    in property <string> source-name;
+    in property <string> source-info;
+    in property <image> stage;
+    in property <string> stage-note;
+    in property <length> pic-x;
+    in property <length> pic-y;
+    in property <length> pic-w: 400px;
+    in property <length> pic-h: 225px;
+    in property <image> bubble;
+    in property <bool> bubble-visible;
+    in property <length> bubble-x;
+    in property <length> bubble-y;
+    in property <length> bubble-w;
+    in property <length> bubble-h;
+    in-out property <bool> strip-open;
+    in-out property <int> shape: -1;
+
+    // Dock
+    in-out property <bool> camera-on;
+    in property <[string]> cameras;
+    in-out property <int> camera;
+    in-out property <bool> mic-on;
+    in property <[string]> microphones;
+    in-out property <int> mic;
+    in property <float> level;
+    in-out property <bool> system-on;
+    in-out property <int> quality;
+    in property <string> hint;
+    in property <bool> busy;
+
+    // Settings
+    in-out property <length> settings-scroll;
+    in-out property <int> corner;
+    in-out property <int> fps;
+    in property <string> folder;
+    in-out property <bool> cursor: true;
+    in-out property <bool> countdown: true;
+    in-out property <bool> mirror: true;
+    in-out property <bool> border;
+    in-out property <int> border-color;
+    in-out property <float> zoom: 1;
+    in property <[string]> presets;
+    in-out property <[string]> shortcuts: ["", "", ""];
+    in property <[string]> shortcut-problems: ["", "", ""];
+    in property <[color]> border-colors;
+    in property <string> version;
+
+    // Result
+    in property <string> file-name;
+    in property <string> file-info;
+    in property <string> result-note;
+    in property <bool> recovered;
+    in property <string> toast;
+    in property <bool> toast-bad;
+
+    // Drawing a shape
+    in property <string> stroke;
+    in property <bool> stroke-ready;
+
+    callback edited(Field);
+    callback list-opened(List);
+    callback record();
+    callback change-area();
+    callback open-folder();
+    callback choose-folder();
+    callback pick-shape(int);
+    callback bubble-moved(float, float);
+    callback bubble-scrolled(float);
+    callback save-preset(string);
+    callback apply-preset(int);
+    callback delete-preset(int);
+    callback capture-shortcut(int, string, bool, bool, bool, bool) -> bool;
+    callback stroke-start();
+    callback stroke-to(float, float);
+    callback stroke-clear();
+    callback stroke-use();
+    callback play();
+    callback show-in-folder();
+    callback copy-file();
+    callback rename(string);
+    callback delete-file();
+    callback new-recording();
+    callback dismiss-notice();
+}

@@ -1,0 +1,112 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Button, Field, Icon, IconButton, Pressable, Shutter } from "widgets.slint";
+import { Page, State } from "state.slint";
+import { Stage } from "stage.slint";
+
+component Cell inherits Rectangle {
+    width: 76px;
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked();
+    VerticalLayout {
+        spacing: 4px;
+        Rectangle {
+            height: 72px;
+            IconButton {
+                size: 52px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: root.glyph;
+                label: root.label;
+                resting: true;
+                clicked => { root.clicked(); }
+            }
+        }
+        Text { text: root.label; color: root.danger ? Theme.record : Theme.ink-soft; font-size: 12px; horizontal-alignment: center; height: 24px; vertical-alignment: center; overflow: elide; accessible-role: none; }
+    }
+}
+
+export component Result inherits VerticalLayout {
+    property <bool> renaming;
+    property <bool> confirming;
+    property <string> draft;
+    padding: Theme.margin;
+    spacing: 16px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { color: Theme.ink; text: State.recovered ? "Recovered recording" : "Saved"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; horizontal-stretch: 1; }
+        IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 40px; clicked => { State.open-folder(); } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 40px; clicked => { State.page = Page.settings; } }
+    }
+    Stage { playable: true; play => { State.play(); } }
+    if !root.renaming: HorizontalLayout {
+        height: 32px;
+        spacing: 4px;
+        Text { color: Theme.ink; text: State.file-name; font-weight: 650; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
+        IconButton {
+            glyph: Glyph.pencil;
+            label: "Rename";
+            size: 32px;
+            clicked => {
+                root.draft = State.file-name;
+                root.renaming = true;
+            }
+        }
+    }
+    if root.renaming: HorizontalLayout {
+        spacing: 8px;
+        Field {
+            horizontal-stretch: 1;
+            label: "File name";
+            text <=> root.draft;
+            accepted => {
+                State.rename(self.text);
+                root.renaming = false;
+            }
+        }
+        Button { text: "Save"; kind: 1; clicked => { State.rename(root.draft); root.renaming = false; } }
+        IconButton { glyph: Glyph.close; label: "Cancel renaming"; clicked => { root.renaming = false; } }
+    }
+    Text { text: State.file-info; color: Theme.ink-soft; accessible-role: text; }
+    if State.result-note != "": Rectangle {
+        background: Theme.notice-ground;
+        border-radius: 12px;
+        HorizontalLayout {
+            padding: 12px;
+            Text { text: State.result-note; wrap: word-wrap; color: Theme.notice; accessible-role: text; }
+        }
+    }
+    if State.toast != "": Text {
+        text: State.toast;
+        color: State.toast-bad ? Theme.record : Theme.ink-soft;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+    if !root.confirming: HorizontalLayout {
+        Cell { glyph: Glyph.copy; label: "Copy file"; clicked => { State.copy-file(); } }
+        Cell { glyph: Glyph.folder; label: "Show"; clicked => { State.show-in-folder(); } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Rectangle {
+                height: 72px;
+                Shutter { x: (parent.width - self.width) / 2; label: "New recording"; clicked => { State.new-recording(); } }
+            }
+            Text { color: Theme.ink; text: "New"; font-size: 12px; font-weight: 650; horizontal-alignment: center; height: 24px; vertical-alignment: center; accessible-role: none; }
+        }
+        Cell { glyph: Glyph.play; label: "Play"; clicked => { State.play(); } }
+        Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }
+    }
+    if root.confirming: VerticalLayout {
+        spacing: 12px;
+        Text { color: Theme.ink; text: "Delete this recording for good? It cannot be restored."; wrap: word-wrap; accessible-role: text; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Keep it"; horizontal-stretch: 1; clicked => { root.confirming = false; } }
+            Button { text: "Delete"; kind: 2; horizontal-stretch: 1; clicked => { State.delete-file(); } }
+        }
+    }
+}

@@ -1,0 +1,201 @@
+//! The camera bubble's shape: import, freehand drawing, saved looks, and the shortcut editor.
+
+use super::{App, strings, with_app};
+use crate::{
+    Page, files,
+    hotkeys::{self, ACTIONS},
+    settings::Preset,
+    shapes::{self, CHOICES, Choice},
+};
+use opr_engine::camera::{CameraLayout, CameraRenderer};
+use slint::SharedString;
+use std::{fmt::Write, fs, io::Read, path::PathBuf, rc::Rc};
+
+/// Closest two points of a freehand stroke, in pixels; smaller moves are noise.
+const STEP: f32 = 3.0;
+
+#[derive(Default)]
+pub struct Sketch(Vec<(f32, f32)>);
+
+impl App {
+    pub(super) fn wire_look(self: &Rc<Self>) {
+        let st = self.state();
+        let app = self.clone();
+        st.on_pick_shape(move |i| app.pick_shape(i));
+        let app = self.clone();
+        st.on_stroke_start(move || app.sketch.borrow_mut().0.clear());
+        let app = self.clone();
+        st.on_stroke_to(move |x, y| app.stroke_to((x, y)));
+        let app = self.clone();
+        st.on_stroke_clear(move || {
+            app.sketch.borrow_mut().0.clear();
+            app.show_stroke();
+        });
+        let app = self.clone();
+        st.on_stroke_use(move || app.use_stroke());
+        let app = self.clone();
+        st.on_save_preset(move |name| app.save_preset(&name));
+        let app = self.clone();
+        st.on_apply_preset(move |i| app.apply_preset(i));
+        let app = self.clone();
+        st.on_delete_preset(move |i| app.delete_preset(i));
+        let app = self.clone();
+        st.on_capture_shortcut(move |i, key, ctrl, alt, shift, meta| {
+            app.capture_shortcut(i, &key, [ctrl, alt, shift, meta])
+        });
+    }
+
+    fn pick_shape(self: &Rc<Self>, index: i32) {
+        let Some(&choice) = usize::try_from(index).ok().and_then(|i| CHOICES.get(i)) else { return };
+        match choice {
+            Choice::Drawn => {
+                self.sketch.borrow_mut().0.clear();
+                self.show_stroke();
+                self.state().set_page(Page::Draw);
+            }
+            Choice::Svg => self.import("SVG shape", "svg"),
+            Choice::Frame => self.import("PNG frame", "png"),
+            _ => self.restyle(|l| shapes::set(l, choice)),
+        }
+    }
+
+    fn import(self: &Rc<Self>, what: &'static str, extension: &'static str) {
+        let _ = slint::spawn_local(async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title(format!("Choose a {what}"))
+                .add_filter(what, &[extension])
+                .pick_file()
+                .await;
+            if let Some(file) = picked {
+                with_app(|app| app.imported(file.path().to_path_buf()));
+            }
+        });
+    }
+
+    fn imported(&self, path: PathBuf) {
+        let mut layout = self.settings.borrow().layout.clone();
+        let copied = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("svg") => fs::read_to_string(&path).map(|source| shapes::svg(&mut layout, source)).map(|()| None),
+            _ => files::import(&self.dir.join("frames"), &path).and_then(|copy| {
+                let mut header = [0; 24];
+                fs::File::open(&copy)?.read_exact(&mut header)?;
+                let (w, h) =
+                    shapes::png_size(&header).ok_or_else(|| std::io::Error::other("this is not a PNG picture"))?;
+                shapes::frame(&mut layout, copy.clone(), w as f32 / h as f32);
+                Ok(Some(copy))
+            }),
+        };
+        let result = copied.map_err(|e| e.to_string()).and_then(|copy| match self.adopt(layout) {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                copy.into_iter().for_each(|c| drop(fs::remove_file(c)));
+                Err(why)
+            }
+        });
+        if let Err(why) = result {
+            self.notice(&format!("This file cannot be used as a camera shape: {why}"));
+        }
+    }
+
+    /// Takes a new layout if the engine can draw it.
+    fn adopt(&self, layout: CameraLayout) -> Result<(), String> {
+        CameraRenderer::new((64, 64)).set_layout(&layout).map_err(|e| e.to_string())?;
+        self.update(|s| s.layout = layout);
+        self.restyled();
+        Ok(())
+    }
+
+    fn stroke_to(&self, (x, y): (f32, f32)) {
+        let mut sketch = self.sketch.borrow_mut();
+        if sketch.0.last().is_some_and(|last| (last.0 - x).hypot(last.1 - y) < STEP) {
+            return;
+        }
+        sketch.0.push((x, y));
+        drop(sketch);
+        self.show_stroke();
+    }
+
+    fn show_stroke(&self) {
+        let sketch = self.sketch.borrow();
+        let mut path = String::new();
+        for (i, (x, y)) in sketch.0.iter().enumerate() {
+            let _ = write!(path, "{}{x:.0} {y:.0} ", if i == 0 { "M" } else { "L" });
+        }
+        if sketch.0.len() > 2 {
+            path.push('Z');
+        }
+        let st = self.state();
+        st.set_stroke(path.into());
+        st.set_stroke_ready(shapes::outline(&sketch.0).is_some());
+    }
+
+    fn use_stroke(&self) {
+        let Some((outline, aspect)) = shapes::outline(&self.sketch.borrow().0) else { return };
+        let mut layout = self.settings.borrow().layout.clone();
+        shapes::drawn(&mut layout, outline, aspect);
+        match self.adopt(layout) {
+            Ok(()) => self.state().set_page(Page::Home),
+            Err(why) => self.notice(&format!("This shape cannot be used: {why}")),
+        }
+    }
+
+    fn save_preset(&self, name: &SharedString) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.update(|s| {
+            let preset = Preset { name: name.clone(), layout: s.layout.clone() };
+            match s.presets.iter_mut().find(|p| p.name == name) {
+                Some(existing) => *existing = preset,
+                None => s.presets.push(preset),
+            }
+        });
+        self.push_presets();
+    }
+
+    fn apply_preset(&self, index: i32) {
+        let Some(preset) = usize::try_from(index).ok().and_then(|i| self.settings.borrow().presets.get(i).cloned())
+        else {
+            return;
+        };
+        let mut layout = preset.layout;
+        layout.visible = true;
+        // A broken look (say, a frame file that was deleted) leaves the current one in place.
+        if let Err(why) = self.adopt(layout) {
+            self.notice(&format!("The look \"{}\" cannot be used: {why}", preset.name));
+        }
+    }
+
+    fn delete_preset(&self, index: i32) {
+        if let Ok(i) = usize::try_from(index) {
+            self.update(|s| {
+                if i < s.presets.len() {
+                    s.presets.remove(i);
+                }
+            });
+            self.push_presets();
+        }
+    }
+
+    /// Returns whether the key press completed a shortcut.
+    fn capture_shortcut(&self, index: i32, key: &str, [ctrl, alt, shift, meta]: [bool; 4]) -> bool {
+        let Some(&action) = usize::try_from(index).ok().and_then(|i| ACTIONS.get(i)) else { return false };
+        let Some(text) = hotkeys::chord(ctrl, alt, shift, meta, key) else { return false };
+        self.update(|s| s.shortcuts.set(action, text));
+        self.apply_shortcuts();
+        true
+    }
+
+    /// Registers the shortcuts and shows which one could not be.
+    pub(super) fn apply_shortcuts(&self) {
+        let shortcuts = self.settings.borrow().shortcuts.clone();
+        let problems = self.hotkeys.borrow_mut().as_mut().map(|h| h.apply(&shortcuts)).unwrap_or_default();
+        let st = self.state();
+        st.set_shortcuts(strings(ACTIONS.map(|a| shortcuts.get(a).to_string())));
+        st.set_shortcut_problems(strings(
+            ACTIONS.map(|a| problems.iter().find(|p| p.0 == a).map(|p| p.1.clone()).unwrap_or_default()),
+        ));
+        st.set_hint(shortcuts.record.into());
+    }
+}
