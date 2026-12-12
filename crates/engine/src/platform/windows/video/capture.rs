@@ -20,7 +20,10 @@ use windows::{
         Foundation::HWND,
         Graphics::{
             Direct3D11::*,
-            Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+            Dxgi::{
+                Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+                IDXGIDevice,
+            },
             Gdi::HMONITOR,
         },
         System::WinRT::{
@@ -58,16 +61,32 @@ impl Item {
     }
 }
 
-/// The newest screen picture.
+/// The newest screen picture: a texture the compositor reads, or for the CPU path one that can be mapped.
 pub(super) struct Screen {
     pub tex: ID3D11Texture2D,
-    pub srv: ID3D11ShaderResourceView,
+    pub(super) srv: Option<ID3D11ShaderResourceView>,
     pub size: (u32, u32),
 }
 
 impl Screen {
-    fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+    fn new(gpu: &Gpu, size: (u32, u32), cpu: bool) -> Result<Self> {
         let err = fail("Creating the screen texture");
+        if cpu {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: size.0,
+                Height: size.1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            };
+            let mut tex = None;
+            unsafe { gpu.dev.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(err)?;
+            return Ok(Self { tex: tex.expect("set on success"), srv: None, size });
+        }
         let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         let tex = texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None)?;
         let (mut srv, mut rtv) = (None, None);
@@ -77,7 +96,12 @@ impl Screen {
             // Black until the first frame arrives.
             gpu.ctx.ClearRenderTargetView(&rtv.expect("set on success"), &[0.0, 0.0, 0.0, 1.0]);
         }
-        Ok(Self { tex, srv: srv.expect("set on success"), size })
+        Ok(Self { tex, srv, size })
+    }
+
+    /// The compositor's view of a screen made for the GPU path.
+    pub fn view(&self) -> &ID3D11ShaderResourceView {
+        self.srv.as_ref().expect("the GPU path creates a view")
     }
 }
 
@@ -92,6 +116,8 @@ pub(super) struct Capture {
     pool_size: SizeInt32,
     /// The part of the frame to keep; `None` is all of it.
     crop: Option<Rect>,
+    /// The screen is read on the CPU.
+    cpu: bool,
     pub screen: Screen,
 }
 
@@ -101,7 +127,7 @@ fn has(property: &str) -> bool {
 }
 
 impl Capture {
-    pub fn open(gpu: &Gpu, source: Item, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
+    pub fn open(gpu: &Gpu, source: Item, crop: Option<Rect>, cursor: bool, fps: u32, cpu: bool) -> Result<Self> {
         let err = fail("Starting the capture");
         let item = source.create()?;
         let dxgi = gpu.dev.cast::<IDXGIDevice>().map_err(&err)?;
@@ -140,7 +166,18 @@ impl Capture {
         session.StartCapture().map_err(&err)?;
         let size = crop.map_or((pool_size.Width as u32, pool_size.Height as u32), |c| (c.w, c.h));
         let window = if let Item::Window(w) = source { Some(w) } else { None };
-        Ok(Self { _item: item, window, pool, session, d3d, closed, pool_size, crop, screen: Screen::new(gpu, size)? })
+        Ok(Self {
+            _item: item,
+            window,
+            pool,
+            session,
+            d3d,
+            closed,
+            pool_size,
+            crop,
+            cpu,
+            screen: Screen::new(gpu, size, cpu)?,
+        })
     }
 
     /// Takes the newest frame, if any, into the screen texture. `SourceClosed` ends the recording.
@@ -170,7 +207,7 @@ impl Capture {
                 .map_err(&err)?;
             self.pool_size = content;
             if self.crop.is_none() {
-                self.screen = Screen::new(gpu, (content.Width as u32, content.Height as u32))?;
+                self.screen = Screen::new(gpu, (content.Width as u32, content.Height as u32), self.cpu)?;
             }
         }
         let frame_tex = frame
@@ -180,8 +217,14 @@ impl Capture {
             .map_err(&err)?;
         let (w, h) = self.screen.size;
         let (x, y) = self.crop.map_or((0, 0), |c| (c.x as u32, c.y as u32));
-        // The part of the frame inside the content, which may be smaller than the crop.
-        let (right, bottom) = ((x + w).min(content.Width as u32), (y + h).min(content.Height as u32));
+        // The part of the frame inside the content, which may be smaller than the crop. Right after a
+        // resize the surface is still the old size until the pool has recreated its buffers.
+        let mut surface = D3D11_TEXTURE2D_DESC::default();
+        unsafe { frame_tex.GetDesc(&mut surface) };
+        let (right, bottom) = (
+            (x + w).min(content.Width as u32).min(surface.Width),
+            (y + h).min(content.Height as u32).min(surface.Height),
+        );
         if x < right && y < bottom {
             let part = D3D11_BOX { left: x, top: y, front: 0, right, bottom, back: 1 };
             unsafe { gpu.ctx.CopySubresourceRegion(&self.screen.tex, 0, 0, 0, 0, &frame_tex, 0, Some(&part)) };
