@@ -8,11 +8,15 @@ pub struct Timeline {
     spans: Vec<(i64, i64)>,
     /// Host time at which the matching span ended; one shorter than `spans` while running.
     ends: Vec<i64>,
+    /// Latest host time passed to `advance`.
+    seen: i64,
 }
+
+const MAX_JUMP: i64 = 5_000_000_000;
 
 impl Timeline {
     pub fn start(host: i64) -> Self {
-        Self { spans: vec![(host, 0)], ends: Vec::new() }
+        Self { spans: vec![(host, 0)], ends: Vec::new(), seen: host }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -31,6 +35,16 @@ impl Timeline {
             let media = self.duration(host);
             self.spans.push((host.max(self.ends[self.ends.len() - 1]), media));
         }
+    }
+
+    /// Every thread calls this with the current time before using the timeline. A jump means the
+    /// computer slept (or the process was frozen); the gap becomes a pause.
+    pub fn advance(&mut self, now: i64) {
+        if now - self.seen > MAX_JUMP && !self.is_paused() {
+            self.pause(self.seen);
+            self.resume(now);
+        }
+        self.seen = self.seen.max(now);
     }
 
     /// Media time of a host instant, or `None` if it falls before the start or inside a pause.
@@ -53,6 +67,20 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_sleep_becomes_a_pause() {
+        let s = 1_000_000_000;
+        let mut t = Timeline::start(0);
+        t.advance(4 * s);
+        t.advance(3000 * s);
+        t.advance(3001 * s);
+        assert_eq!(t.duration(3001 * s), 5 * s);
+        assert_eq!(t.media_time(1000 * s), None);
+        t.pause(3001 * s);
+        t.advance(9000 * s);
+        assert!(t.is_paused());
+    }
 
     #[test]
     fn pauses_are_cut_out_even_for_late_samples() {

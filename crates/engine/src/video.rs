@@ -2,8 +2,9 @@
 
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12},
+    frame::{FrameView, Layer, Nv12, PixelFormat},
 };
+use std::sync::Arc;
 
 /// What the scheduler wants from one encoded frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +48,27 @@ pub trait VideoPath {
 
     /// For diagnostics, e.g. "WGC, D3D11, AMD H.264".
     fn name(&self) -> String;
+}
+
+/// An open webcam. The preview and the recording share it, so starting a recording does not
+/// interrupt the picture.
+pub trait Camera: Send + Sync {
+    /// The newest picture with a number that changes with every picture.
+    fn latest(&self) -> Option<(u64, Arc<CameraFrame>)>;
+}
+
+pub struct CameraFrame {
+    pub format: PixelFormat,
+    pub w: u32,
+    pub h: u32,
+    pub stride: usize,
+    pub data: Vec<u8>,
+}
+
+impl CameraFrame {
+    pub fn view(&self) -> FrameView<'_> {
+        FrameView { format: self.format, w: self.w, h: self.h, stride: self.stride, data: &self.data, dirty: &[] }
+    }
 }
 
 /// A screen source that delivers CPU-readable frames, for `SoftwarePath`.

@@ -1,0 +1,18 @@
+[package]
+name = "opr-bench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Synthetic screen-content generator and encoder/compression experiments for OPR"
+
+# Standalone for now; the architect merges it into the root workspace later.
+[workspace]
+
+[[bin]]
+name = "opr-bench"
+path = "src/main.rs"
+
+[dependencies]
+fontdue = "0.9.5"
+openh264 = { version = "0.9.10" }
