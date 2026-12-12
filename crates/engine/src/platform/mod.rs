@@ -1,14 +1,20 @@
 //! Operating-system adapters. Every target provides the same functions, so the rest of the
 //! engine and the application contain no platform conditionals.
 //!
-//! | Function | Contract |
-//! |---|---|
-//! | `now` | Monotonic host clock in nanoseconds, the same clock that stamps audio blocks |
-//! | `displays`, `windows`, `cameras`, `microphones` | What can be recorded right now |
-//! | `open_video` | The best working video path: GPU with hardware encoder first, CPU-only last |
-//! | `open_camera`, `open_microphone`, `open_system_audio` | Running captures |
-//! | `aac_encoder` | AAC-LC, 48 kHz stereo |
-//! | `free_space` | Bytes available on the volume that holds a path |
+//! ```text
+//! now() -> i64                                             monotonic host clock, nanoseconds; stamps audio blocks too
+//! displays() -> Result<Vec<Display>>                       primary first
+//! windows() -> Result<Vec<Window>>                         visible, titled, not our own
+//! cameras() -> Result<Vec<Device>>
+//! microphones() -> Result<Vec<Device>>                     default first
+//! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
+//! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
+//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera
+//! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
+//! open_system_audio() -> Result<Box<dyn AudioInput>>
+//! aac_encoder() -> Result<Box<dyn AacEncoder>>             AAC-LC, 48 kHz stereo
+//! free_space(&Path) -> Option<u64>                         bytes left on the volume
+//! ```
 
 use crate::frame::Rect;
 use serde::{Deserialize, Serialize};
