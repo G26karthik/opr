@@ -1,0 +1,266 @@
+//! Run against a real X server (Xvfb); skipped without `DISPLAY`.
+
+use super::*;
+use crate::{
+    frame::PixelFormat,
+    platform::{Quality, Source, VideoRequest},
+    video::CpuCapture,
+};
+use std::{thread::sleep, time::Duration};
+use x11rb::{
+    COPY_DEPTH_FROM_PARENT,
+    protocol::xproto::{
+        AtomEnum, ChangeGCAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux, PropMode, Rectangle, WindowClass,
+    },
+    wrapper::ConnectionExt as _,
+};
+
+/// A minimal X client that draws solid colours.
+pub struct Client {
+    conn: RustConnection,
+    root: u32,
+    gc: u32,
+}
+
+impl Client {
+    pub fn connect() -> Option<Self> {
+        std::env::var_os("DISPLAY")?;
+        let (conn, root) = connect().ok()?;
+        let gc = conn.generate_id().unwrap();
+        conn.create_gc(gc, root, &CreateGCAux::new()).unwrap();
+        Some(Self { conn, root, gc })
+    }
+
+    /// A mapped window filled with `rgb`. Without a window manager the client list is kept here.
+    pub fn window(&self, title: &str, at: Rect, rgb: u32) -> u32 {
+        let (conn, id) = (&self.conn, self.conn.generate_id().unwrap());
+        let (w, h) = (at.w as u16, at.h as u16);
+        let args = CreateWindowAux::new().background_pixel(rgb);
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            id,
+            self.root,
+            at.x as i16,
+            at.y as i16,
+            w,
+            h,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &args,
+        )
+        .unwrap();
+        let atoms = Atoms::new(conn).unwrap().reply().unwrap();
+        conn.change_property8(PropMode::REPLACE, id, atoms._NET_WM_NAME, atoms.UTF8_STRING, title.as_bytes()).unwrap();
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"opr\0OprTest\0").unwrap();
+        conn.map_window(id).unwrap();
+        let list = conn
+            .get_property(false, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, 1 << 10)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let mut ids: Vec<u32> = list.value32().into_iter().flatten().collect();
+        ids.push(id);
+        conn.change_property32(PropMode::REPLACE, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, &ids).unwrap();
+        conn.sync().unwrap();
+        id
+    }
+
+    pub fn fill(&self, window: u32, r: Rect, rgb: u32) {
+        self.conn.change_gc(self.gc, &ChangeGCAux::new().foreground(rgb)).unwrap();
+        let rect = Rectangle { x: r.x as i16, y: r.y as i16, width: r.w as u16, height: r.h as u16 };
+        self.conn.poly_fill_rectangle(window, self.gc, &[rect]).unwrap();
+        self.conn.sync().unwrap();
+    }
+
+    pub fn configure(&self, window: u32, at: Rect) {
+        let args = ConfigureWindowAux::new().x(at.x).y(at.y).width(at.w).height(at.h);
+        self.conn.configure_window(window, &args).unwrap();
+        self.conn.sync().unwrap();
+    }
+
+    pub fn destroy(&self, window: u32) {
+        self.conn.destroy_window(window).unwrap();
+        self.conn.sync().unwrap();
+    }
+
+    pub fn pointer(&self, x: i16, y: i16) {
+        self.conn.warp_pointer(x11rb::NONE, self.root, 0, 0, 0, 0, x, y).unwrap();
+        self.conn.sync().unwrap();
+    }
+}
+
+struct Picture {
+    w: u32,
+    h: u32,
+    bgra: Vec<u8>,
+    dirty: Vec<Rect>,
+}
+
+impl Picture {
+    fn px(&self, x: u32, y: u32) -> [u8; 3] {
+        let at = (y * self.w + x) as usize * 4;
+        self.bgra[at..at + 3].try_into().unwrap()
+    }
+}
+
+/// The next frame, waiting for the server's events to arrive; `None` when nothing changed.
+fn frame(capture: &mut Capture) -> Result<Option<Picture>> {
+    for _ in 0..20 {
+        let mut picture = None;
+        capture.latest(&mut |f| {
+            assert_eq!(f.format, PixelFormat::Bgra);
+            assert_eq!(f.stride, f.w as usize * 4);
+            picture = Some(Picture { w: f.w, h: f.h, bgra: f.data.to_vec(), dirty: f.dirty.to_vec() });
+        })?;
+        if picture.is_some() {
+            return Ok(picture);
+        }
+        sleep(Duration::from_millis(10));
+    }
+    Ok(None)
+}
+
+const RED: u32 = 0xff_00_00;
+const GREEN: u32 = 0x00_ff_00;
+const BLUE: u32 = 0x00_00_ff;
+/// As the capture stores them: blue, green, red.
+const BGR_RED: [u8; 3] = [0, 0, 255];
+const BGR_GREEN: [u8; 3] = [0, 255, 0];
+const BGR_BLUE: [u8; 3] = [255, 0, 0];
+
+fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn request(source: Source, cursor: bool) -> VideoRequest {
+    VideoRequest { source, quality: Quality::Automatic, fps: 30, cursor, software: true }
+}
+
+fn open(source: Source, cursor: bool) -> Capture {
+    Capture::open(&request(source, cursor)).unwrap()
+}
+
+fn primary() -> Display {
+    displays().unwrap().remove(0)
+}
+
+#[test]
+fn displays_and_windows_are_listed() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let list = displays().unwrap();
+    assert!(list[0].primary && list[0].rect.w > 0 && list[0].scale > 0.0, "{list:?}");
+    let shown = x.window("OPR test shown", rect(10, 10, 50, 50), RED);
+    let hidden = x.window("", rect(10, 10, 50, 50), RED);
+    let found = windows().unwrap();
+    let ours = found.iter().find(|w| w.id == u64::from(shown)).expect("the titled window is listed");
+    assert_eq!((ours.title.as_str(), ours.app.as_str()), ("OPR test shown", "OprTest"));
+    assert!(found.iter().all(|w| w.id != u64::from(hidden)), "untitled windows are not listed");
+    x.destroy(shown);
+    x.destroy(hidden);
+}
+
+#[test]
+fn screenshot_is_opaque_and_in_physical_pixels() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR shot", rect(0, 0, 40, 40), GREEN);
+    let display = primary();
+    let image = screenshot(&display.id).unwrap();
+    assert_eq!((image.w, image.h), (display.rect.w, display.rect.h));
+    assert_eq!(image.data.len(), (image.w * image.h * 4) as usize);
+    assert_eq!(image.data[..4], [0, 255, 0, 255]);
+    x.destroy(win);
+}
+
+#[test]
+fn a_region_reports_exactly_what_changed() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR region", rect(100, 100, 200, 100), RED);
+    let mut capture = open(Source::Region(primary().id, rect(100, 100, 200, 100)), false);
+
+    let first = frame(&mut capture).unwrap().unwrap();
+    assert_eq!((first.w, first.h), (200, 100));
+    assert!(first.dirty.is_empty(), "the first frame is whole");
+    assert!(first.bgra.chunks(4).all(|p| p[..3] == BGR_RED));
+    assert!(frame(&mut capture).unwrap().is_none(), "nothing changed");
+
+    x.fill(win, rect(10, 20, 30, 40), GREEN);
+    x.fill(win, rect(150, 5, 20, 10), GREEN);
+    let next = frame(&mut capture).unwrap().unwrap();
+    assert!(
+        next.dirty.contains(&rect(10, 20, 30, 40)) && next.dirty.contains(&rect(150, 5, 20, 10)),
+        "{:?}",
+        next.dirty
+    );
+    assert_eq!(
+        (next.px(10, 20), next.px(39, 59), next.px(9, 20), next.px(40, 60)),
+        (BGR_GREEN, BGR_GREEN, BGR_RED, BGR_RED)
+    );
+    x.destroy(win);
+}
+
+#[test]
+fn damage_outside_the_region_is_ignored() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let inside = x.window("OPR inside", rect(100, 400, 50, 50), RED);
+    let outside = x.window("OPR outside", rect(300, 400, 50, 50), RED);
+    let mut capture = open(Source::Region(primary().id, rect(100, 400, 50, 50)), false);
+    frame(&mut capture).unwrap().unwrap();
+    x.fill(outside, rect(0, 0, 50, 50), BLUE);
+    assert!(frame(&mut capture).unwrap().is_none());
+    x.destroy(inside);
+    x.destroy(outside);
+}
+
+#[test]
+fn the_cursor_is_drawn_moved_and_removed() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR cursor", rect(300, 300, 100, 100), BLUE);
+    x.pointer(5, 5);
+    let mut capture = open(Source::Region(primary().id, rect(300, 300, 100, 100)), true);
+    let plain = |p: &Picture| p.bgra.chunks(4).all(|px| px[..3] == BGR_BLUE);
+    assert!(plain(&frame(&mut capture).unwrap().unwrap()), "the pointer is outside");
+
+    x.pointer(350, 350);
+    let with = frame(&mut capture).unwrap().unwrap();
+    assert!(!plain(&with), "the cursor is in the picture");
+    assert!(
+        !with.dirty.is_empty()
+            && with.dirty.iter().all(|r| r.x >= 0 && r.x + r.w as i32 <= 100 && r.y + r.h as i32 <= 100)
+    );
+
+    x.pointer(5, 5);
+    let without = frame(&mut capture).unwrap().unwrap();
+    assert!(plain(&without), "the cursor left no trace");
+    x.destroy(win);
+}
+
+#[test]
+fn a_window_is_followed_through_moves_and_resizes_until_it_closes() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR followed", rect(500, 200, 160, 120), BLUE);
+    let mut capture = open(Source::Window(win.into()), false);
+    assert_eq!(capture.size(), (160, 120));
+    frame(&mut capture).unwrap().unwrap();
+
+    x.configure(win, rect(620, 300, 160, 120));
+    x.fill(win, rect(0, 0, 160, 120), GREEN);
+    let moved = frame(&mut capture).unwrap().unwrap();
+    assert_eq!((moved.w, moved.h, moved.px(80, 60)), (160, 120, BGR_GREEN));
+    assert!(moved.dirty.is_empty(), "a moved window is a whole new picture");
+
+    x.configure(win, rect(620, 300, 200, 80));
+    x.fill(win, rect(0, 0, 200, 80), RED);
+    let resized = frame(&mut capture).unwrap().unwrap();
+    assert_eq!((resized.w, resized.h, resized.px(199, 79)), (200, 80, BGR_RED));
+
+    x.destroy(win);
+    assert!(matches!(capture.latest(&mut |_| ()), Err(Error::SourceClosed)));
+}
+
+#[test]
+fn a_missing_window_or_display_is_a_closed_source() {
+    let Some(_) = Client::connect() else { return eprintln!("skipped: no X server") };
+    assert!(matches!(Capture::open(&request(Source::Window(0x7fff_fff0), false)), Err(Error::SourceClosed)));
+    assert!(matches!(Capture::open(&request(Source::Display("nope".into()), false)), Err(Error::SourceClosed)));
+}

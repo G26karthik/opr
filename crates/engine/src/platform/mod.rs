@@ -23,6 +23,10 @@
 use crate::frame::Rect;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -36,6 +40,9 @@ pub use macos::*;
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/logic.rs"]
 mod macos_logic;
+
+#[cfg(target_os = "linux")]
+mod openh264;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {

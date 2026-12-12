@@ -1,0 +1,240 @@
+//! Linux: X11 (XShm, XDamage, XFixes) or the xdg-desktop-portal ScreenCast with PipeWire for the
+//! screen, V4L2 for cameras, the PulseAudio protocol for sound, OpenH264 and chelys-aac for encoding.
+
+mod aac;
+mod audio;
+mod camera;
+mod portal;
+mod x11;
+
+pub use aac::aac_encoder;
+pub use audio::{microphones, open_microphone, open_system_audio};
+pub use camera::{cameras, open_camera};
+
+use super::{Display, VideoRequest, Window, openh264::OpenH264};
+use crate::{
+    Error, Result,
+    frame::{FrameView, Image, Rect},
+    soft::SoftwarePath,
+    video::{CpuCapture, VideoPath, output_size},
+};
+use std::path::Path;
+
+/// CLOCK_MONOTONIC in nanoseconds, the clock behind `std::time::Instant` and PulseAudio stream times.
+pub fn now() -> i64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec * 1_000_000_000 + t.tv_nsec as i64
+}
+
+/// Asks for a better nice value for this thread only. Unprivileged users usually get none (the
+/// limit is often 0) and the recording works without it.
+pub fn prioritize_thread() {
+    let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -10);
+}
+
+pub fn free_space(path: &Path) -> Option<u64> {
+    // The output file may not exist yet, so ask about the nearest directory that does.
+    let dir = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
+    let s = rustix::fs::statvfs(dir).ok()?;
+    Some(s.f_bavail * s.f_frsize)
+}
+
+/// A Wayland session has no screen access outside the portal, even for X11 clients. The session
+/// type decides; `WAYLAND_DISPLAY` alone is not reliable, for it can be left over in an X11 session.
+fn wayland() -> bool {
+    match std::env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("wayland") => true,
+        Ok("x11") => false,
+        _ => std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()),
+    }
+}
+
+pub fn displays() -> Result<Vec<Display>> {
+    if wayland() {
+        // The portal's dialog is where the user picks a display or a window.
+        let name = "Choose in the system dialog".to_owned();
+        return Ok(vec![Display {
+            id: portal::DISPLAY.into(),
+            name,
+            rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+            scale: 1.0,
+            primary: true,
+        }]);
+    }
+    x11::displays()
+}
+
+pub fn windows() -> Result<Vec<Window>> {
+    if wayland() { Ok(Vec::new()) } else { x11::windows() }
+}
+
+pub fn screenshot(display: &str) -> Result<Image> {
+    if wayland() {
+        return Err(Error::Unsupported("Wayland offers no screenshot without a dialog".into()));
+    }
+    x11::screenshot(display)
+}
+
+enum Screen {
+    X11(Box<x11::Capture>),
+    Portal(portal::Capture),
+}
+
+impl CpuCapture for Screen {
+    fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
+        match self {
+            Self::X11(c) => c.latest(lend),
+            Self::Portal(c) => c.latest(lend),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::X11(c) => c.name(),
+            Self::Portal(c) => c.name(),
+        }
+    }
+}
+
+/// Capture, conversion and OpenH264 on the video thread; the display server does the copying.
+pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
+    let (capture, size) = if wayland() {
+        let c = portal::Capture::open(request)?;
+        let size = c.size();
+        (Screen::Portal(c), size)
+    } else {
+        let c = x11::Capture::open(request)?;
+        let size = c.size();
+        (Screen::X11(Box::new(c)), size)
+    };
+    let (w, h) = output_size(size, request.quality, true);
+    let encoder = OpenH264::new(w, h, request.fps)?;
+    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        frame::Rect,
+        mp4::{Mp4Writer, VideoTrack},
+        platform::{Quality, Source},
+        video::FrameHint,
+    };
+    use std::{process::Command, thread::sleep, time::Duration};
+
+    const TICK: i64 = 33_333_333;
+    const SIZE: (u32, u32) = (640, 360);
+
+    fn tool(name: &str) -> Option<String> {
+        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()]
+            .into_iter()
+            .find(|t| Command::new(t).arg("-version").output().is_ok())
+    }
+
+    /// Records a window that changes at known ticks, through capture, conversion, OpenH264 and the
+    /// MP4 writer, and reads the file back with ffmpeg: packet times follow the changes, and the
+    /// decoded pictures show the colours that were drawn.
+    #[test]
+    fn x11_recording_decodes_to_the_pixels_and_times_that_were_drawn() {
+        let (Some(ffmpeg), Some(ffprobe)) = (tool("ffmpeg"), tool("ffprobe")) else {
+            return eprintln!("skipped: no ffmpeg");
+        };
+        let Some(x) = x11::tests::Client::connect().filter(|_| !wayland()) else {
+            return eprintln!("skipped: no X session");
+        };
+        let at = Rect { x: 200, y: 200, w: SIZE.0, h: SIZE.1 };
+        let window = x.window("OPR recording", at, 0xff_00_00);
+        let display = displays().unwrap().remove(0);
+        let request = VideoRequest {
+            source: Source::Region(display.id, at),
+            quality: Quality::Automatic,
+            fps: 30,
+            cursor: false,
+            software: true,
+        };
+        let mut path = open_video(&request).unwrap();
+        assert_eq!(path.size(), SIZE);
+
+        let file = std::env::temp_dir().join(format!("opr-x11-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1 }, None).unwrap();
+        let half = Rect { x: 0, y: 0, w: SIZE.0 / 2, h: SIZE.1 };
+        let whole = Rect { x: 0, y: 0, w: SIZE.0, h: SIZE.1 };
+        let mut sent = Vec::new();
+        for tick in 0..30 {
+            match tick {
+                10 => x.fill(window, half, 0x00_ff_00),
+                25 => x.fill(window, whole, 0x00_00_ff),
+                _ => {}
+            }
+            // Events cross the socket asynchronously, so a change may take a few polls to show.
+            let mut changed = false;
+            for _ in 0..20 {
+                changed = path.update().unwrap();
+                if changed || !matches!(tick, 10 | 25) {
+                    break;
+                }
+                sleep(Duration::from_millis(5));
+            }
+            let hint = match (tick, changed) {
+                (0, _) => FrameHint { key: true, qp: 26 },
+                (20, _) => FrameHint { key: false, qp: 16 }, // settled: encoded again at higher quality
+                (_, true) => FrameHint { key: false, qp: 26 },
+                _ => continue,
+            };
+            let pts = tick * TICK;
+            path.encode(&[], pts, hint, &mut |p| writer.video(p)).unwrap();
+            sent.push(pts);
+        }
+        path.finish(&mut |p| writer.video(p)).unwrap();
+        writer.finish(30 * TICK).unwrap();
+        assert_eq!(sent, [0, 10 * TICK, 20 * TICK, 25 * TICK]);
+
+        let probe = Command::new(&ffprobe)
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let packets: Vec<(f64, String)> = String::from_utf8(probe.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (t, flags) = l.split_once(',').unwrap();
+                (t.parse().unwrap(), flags.to_owned())
+            })
+            .collect();
+        assert_eq!(packets.len(), sent.len(), "{packets:?}");
+        for ((t, _), pts) in packets.iter().zip(&sent) {
+            assert!((t - *pts as f64 / 1e9).abs() < 0.002, "{packets:?}");
+        }
+        // OpenH264 may start a new key frame by itself when the whole picture changes.
+        assert!(packets[0].1.starts_with('K') && packets[1..3].iter().all(|p| !p.1.starts_with('K')), "{packets:?}");
+
+        let decoded = Command::new(&ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let size = (SIZE.0 * SIZE.1 * 3) as usize;
+        assert_eq!(decoded.stdout.len(), size * sent.len());
+        let colour = |frame: usize, x: u32, y: u32| -> [u8; 3] {
+            let at = frame * size + ((y * SIZE.0 + x) * 3) as usize;
+            decoded.stdout[at..at + 3].try_into().unwrap()
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(&p, q)| p.abs_diff(q) < 16);
+        let (left, right) = ((SIZE.0 / 4, SIZE.1 / 2), (SIZE.0 * 3 / 4, SIZE.1 / 2));
+        for (frame, want_left, want_right) in [
+            (0, [255, 0, 0], [255, 0, 0]),
+            (1, [0, 255, 0], [255, 0, 0]),
+            (2, [0, 255, 0], [255, 0, 0]),
+            (3, [0, 0, 255], [0, 0, 255]),
+        ] {
+            let (l, r) = (colour(frame, left.0, left.1), colour(frame, right.0, right.1));
+            assert!(near(l, want_left) && near(r, want_right), "frame {frame}: {l:?} {r:?}");
+        }
+        x.destroy(window);
+    }
+}
