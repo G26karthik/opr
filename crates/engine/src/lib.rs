@@ -12,10 +12,12 @@
 
 pub mod audio;
 pub mod camera;
+mod color;
 pub mod error;
 pub mod frame;
 pub mod mp4;
 pub mod platform;
+mod scale;
 pub mod schedule;
 pub mod session;
 pub mod soft;

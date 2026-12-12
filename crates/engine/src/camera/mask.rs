@@ -1,0 +1,201 @@
+//! Alpha masks of the camera shapes, and the border ring derived from them.
+
+use super::{MAX_SVG, MAX_USE, bad};
+use crate::{Result, camera::Shape};
+use resvg::{
+    tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform},
+    usvg::{self, ImageHrefResolver, Resolvers},
+};
+
+/// An A8 mask of `w` x `h` pixels; `Error` if the shape cannot be drawn or paints nothing.
+pub fn build(shape: &Shape, w: usize, h: usize) -> Result<Vec<u8>> {
+    let mask = match shape {
+        Shape::Ellipse => analytic(w, h, |x, y, rx, ry| {
+            let (k0, k1) = ((x / rx).hypot(y / ry), (x / (rx * rx)).hypot(y / (ry * ry)));
+            // First-order distance to the ellipse; exact enough for one pixel of antialiasing.
+            if k1 > 0.0 { k0 * (k0 - 1.0) / k1 } else { -rx.min(ry) }
+        }),
+        Shape::Rect { radius } => {
+            let r = radius * w.min(h) as f32;
+            analytic(w, h, |x, y, rx, ry| {
+                let (qx, qy) = (x.abs() - (rx - r), y.abs() - (ry - r));
+                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+            })
+        }
+        Shape::Outline(points) => outline(points, w, h)?,
+        Shape::Svg(src) => svg(src, w, h)?,
+    };
+    if mask.iter().all(|&a| a == 0) {
+        return Err(bad("the shape is empty at this size"));
+    }
+    Ok(mask)
+}
+
+/// Coverage from a signed distance (negative inside) at each pixel centre, relative to the middle.
+fn analytic(w: usize, h: usize, distance: impl Fn(f32, f32, f32, f32) -> f32) -> Vec<u8> {
+    let (rx, ry) = (w as f32 / 2.0, h as f32 / 2.0);
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 + 0.5 - rx, (i / w) as f32 + 0.5 - ry);
+            ((0.5 - distance(x, y, rx, ry)).clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect()
+}
+
+fn outline(points: &[(f32, f32)], w: usize, h: usize) -> Result<Vec<u8>> {
+    let mut path = PathBuilder::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let (x, y) = (x * w as f32, y * h as f32);
+        if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) }
+    }
+    path.close();
+    let path = path.finish().ok_or_else(|| bad("the outline has no area"))?;
+    let mut mask = Mask::new(w as u32, h as u32).ok_or_else(|| bad("the outline size is invalid"))?;
+    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+    Ok(mask.take())
+}
+
+/// The painted alpha of the drawing, stretched to `w` x `h`. Text, images and other files are
+/// not available, so a hostile drawing can only paint shapes.
+fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
+    if src.len() > MAX_SVG {
+        return Err(bad("the SVG is larger than 1 MB"));
+    }
+    // Entities and chains of <use> are the ways a small file expands into a huge one.
+    if src.contains("<!ENTITY") || src.matches("<use").count() > MAX_USE {
+        return Err(bad("the SVG declares entities or reuses too many elements"));
+    }
+    // Built field by field because `Resolvers` has more fields when usvg's text feature is on.
+    #[allow(clippy::field_reassign_with_default)]
+    let resolvers = {
+        let mut r = Resolvers::default();
+        r.image_href =
+            ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) };
+        r
+    };
+    let tree = usvg::Tree::from_str(src, &usvg::Options::default(), &resolvers)
+        .map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
+    let mut pixmap = Pixmap::new(w as u32, h as u32).ok_or_else(|| bad("the SVG size is invalid"))?;
+    let scale = Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height());
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    Ok(pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect())
+}
+
+/// Coverage of a border `width` pixels wide along the inside of the mask's edge.
+pub fn ring(mask: &[u8], w: usize, h: usize, width: f32) -> Vec<u8> {
+    let dist = distance_to_outside(mask, w, h);
+    mask.iter().zip(dist).map(|(&m, d)| (m as f32 * (width - d + 1.0).clamp(0.0, 1.0)).round() as u8).collect()
+}
+
+/// Euclidean distance from each pixel centre to the nearest pixel that is mostly transparent;
+/// everything beyond the picture counts as transparent.
+fn distance_to_outside(mask: &[u8], w: usize, h: usize) -> Vec<f32> {
+    const FAR: i32 = 1 << 26;
+    let (pw, ph) = (w + 2, h + 2);
+    let mut grid = vec![0i32; pw * ph];
+    for y in 0..h {
+        for x in 0..w {
+            grid[(y + 1) * pw + x + 1] = if mask[y * w + x] >= 128 { FAR } else { 0 };
+        }
+    }
+    let mut line = Line::default();
+    let mut col = vec![0; ph];
+    for x in 0..pw {
+        for y in 0..ph {
+            col[y] = grid[y * pw + x];
+        }
+        line.squared(&mut col);
+        for y in 0..ph {
+            grid[y * pw + x] = col[y];
+        }
+    }
+    for row in grid.chunks_exact_mut(pw) {
+        line.squared(row);
+    }
+    (0..w * h).map(|i| (grid[(i / w + 1) * pw + i % w + 1] as f32).sqrt()).collect()
+}
+
+/// One-dimensional squared distance transform by lower envelope of parabolas (Felzenszwalb).
+#[derive(Default)]
+struct Line {
+    v: Vec<usize>,
+    z: Vec<f64>,
+}
+
+impl Line {
+    fn squared(&mut self, f: &mut [i32]) {
+        let n = f.len();
+        let at = |q: usize| f[q] as i64 + (q * q) as i64;
+        let (v, z) = (&mut self.v, &mut self.z);
+        v.clear();
+        z.clear();
+        v.push(0);
+        z.push(f64::NEG_INFINITY);
+        for q in 1..n {
+            let s = loop {
+                let p = v[v.len() - 1];
+                let s = (at(q) - at(p)) as f64 / (2 * (q - p)) as f64;
+                if s > z[z.len() - 1] {
+                    break s;
+                }
+                v.pop();
+                z.pop();
+            };
+            v.push(q);
+            z.push(s);
+        }
+        z.push(f64::INFINITY);
+        let mut k = 0;
+        let out: Vec<i32> = (0..n)
+            .map(|q| {
+                while z[k + 1] < q as f64 {
+                    k += 1;
+                }
+                (((q as i64 - v[k] as i64).pow(2) + f[v[k]] as i64) as i32).min(1 << 26)
+            })
+            .collect();
+        f.copy_from_slice(&out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(mask: &[u8]) -> f64 {
+        mask.iter().map(|&a| a as f64 / 255.0).sum()
+    }
+
+    #[test]
+    fn shapes_have_the_right_area_centre_and_corners() {
+        let pi = std::f64::consts::PI;
+        let round = Shape::Rect { radius: 0.25 };
+        let triangle = Shape::Outline(vec![(0.0, 1.0), (0.5, 0.0), (1.0, 1.0)]);
+        let svg = Shape::Svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>"#.into(),
+        );
+        let cases = [
+            (Shape::Ellipse, 300, 200, pi * 150.0 * 100.0),
+            (round, 300, 200, 300.0 * 200.0 - (4.0 - pi) * 50.0 * 50.0),
+            (triangle, 300, 200, 300.0 * 200.0 / 2.0),
+            (svg, 300, 200, pi * 150.0 * 100.0),
+        ];
+        for (shape, w, h, want) in cases {
+            let mask = build(&shape, w, h).unwrap();
+            assert_eq!(mask[h / 2 * w + w / 2 + 1], 255, "{shape:?} centre");
+            assert_eq!(mask[0], 0, "{shape:?} corner");
+            assert!((area(&mask) / want - 1.0).abs() < 0.01, "{shape:?}: {} vs {want}", area(&mask));
+        }
+    }
+
+    #[test]
+    fn ring_is_as_wide_as_asked_and_follows_the_edge() {
+        let mask = build(&Shape::Ellipse, 200, 200).unwrap();
+        let ring = ring(&mask, 200, 200, 10.0);
+        let row = &ring[100 * 200..101 * 200];
+        let solid = row.iter().filter(|&&a| a == 255).count();
+        assert!((18..=21).contains(&solid), "left and right band, {solid} solid pixels");
+        assert_eq!(ring[100 * 200 + 100], 0);
+        assert_eq!(ring[0], 0);
+    }
+}
