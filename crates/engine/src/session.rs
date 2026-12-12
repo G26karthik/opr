@@ -42,6 +42,8 @@ pub struct Config {
     pub output: PathBuf,
     pub fps: u32,
     pub quality: Quality,
+    /// Recording begins this long after `start` is called; devices open in the meantime.
+    pub countdown: Duration,
     pub video: OpenVideo,
     pub camera: Option<Arc<dyn Camera>>,
     pub layout: CameraLayout,
@@ -126,7 +128,8 @@ pub struct Recording {
 impl Recorder {
     /// Returns once the first picture is recorded, or with the reason why that is impossible.
     pub fn start(config: Config) -> Result<Self> {
-        let Config { output, fps, quality, video, camera, layout, microphone, system_audio, aac } = config;
+        let Config { output, fps, quality, countdown, video, camera, layout, microphone, system_audio, aac } = config;
+        let begin = platform::now() + countdown.as_nanos() as i64;
         let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         let (ready, started) = sync_channel::<Result<()>>(2);
@@ -143,7 +146,7 @@ impl Recorder {
         }
         let video = {
             let shared = shared.clone();
-            spawn("video", move || record_video(&shared, &video, camera, (quality, fps), &packets, &ready))
+            spawn("video", move || record_video(&shared, &video, camera, (quality, fps), begin, &packets, &ready))
         };
         if let Err(e) = started.recv().unwrap_or(Err(Error::SourceClosed)) {
             shared.stop.store(true, Relaxed);
@@ -339,12 +342,14 @@ fn record_video(
     open: &OpenVideo,
     camera: Option<Arc<dyn Camera>>,
     (quality, fps): (Quality, u32),
+    begin: i64,
     packets: &SyncSender<Packet>,
     ready: &SyncSender<Result<()>>,
 ) {
     platform::prioritize_thread();
     let mut video = VideoLoop { shared, camera, packets, quality, fps, last_pts: -1 };
     let mut result = open_and_wait(shared, open).and_then(|mut path| {
+        thread::sleep(Duration::from_nanos((begin - platform::now()).max(0) as u64));
         *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
         let _ = ready.send(Ok(()));
         video.run(path.as_mut())

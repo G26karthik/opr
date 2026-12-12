@@ -119,6 +119,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         output: output.to_owned(),
         fps: 30,
         quality: Quality::Automatic,
+        countdown: Duration::ZERO,
         video,
         camera: None,
         layout: CameraLayout::default(),

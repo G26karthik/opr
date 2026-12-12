@@ -1,0 +1,457 @@
+//! Composes the screen picture and the layers on the GPU and converts the result to NV12.
+//!
+//! The screen is scaled to fit and the layers are blended over it in a BGRA scene texture. The
+//! scene is converted to NV12 in two passes, luma and chroma. When nothing is scaled and there are
+//! no layers, the screen is converted directly.
+
+use super::{
+    capture::Screen,
+    device::{Gpu, fail},
+};
+use crate::{
+    Result,
+    frame::{Image, Layer, Rect},
+};
+use std::sync::Arc;
+use windows::{
+    Win32::Graphics::{
+        Direct3D::{
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+            Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
+        },
+        Direct3D11::*,
+        Dxgi::Common::*,
+    },
+    core::{PCSTR, s},
+};
+
+const SHADERS: &str = include_str!("shaders.hlsl");
+
+/// An NV12 texture with a render target view for each plane.
+pub(super) struct Target {
+    pub tex: ID3D11Texture2D,
+    luma: ID3D11RenderTargetView,
+    chroma: ID3D11RenderTargetView,
+}
+
+pub(super) fn texture(
+    dev: &ID3D11Device,
+    (w, h): (u32, u32),
+    format: DXGI_FORMAT,
+    bind: D3D11_BIND_FLAG,
+    init: Option<&[u8]>,
+) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind.0 as u32,
+        ..Default::default()
+    };
+    let data =
+        init.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr().cast(), SysMemPitch: w * 4, SysMemSlicePitch: 0 });
+    let mut tex = None;
+    unsafe { dev.CreateTexture2D(&desc, data.as_ref().map(std::ptr::from_ref), Some(&mut tex)) }
+        .map_err(fail("Creating a texture"))?;
+    Ok(tex.expect("set on success"))
+}
+
+fn view(dev: &ID3D11Device, tex: &ID3D11Texture2D, format: DXGI_FORMAT) -> Result<ID3D11RenderTargetView> {
+    let desc = D3D11_RENDER_TARGET_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
+        ..Default::default()
+    };
+    let mut view = None;
+    unsafe { dev.CreateRenderTargetView(tex, Some(&desc), Some(&mut view)) }
+        .map_err(fail("Creating a render target"))?;
+    Ok(view.expect("set on success"))
+}
+
+impl Target {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, None)?;
+        // Y and UV are separate planes of one texture, rendered as R8 and R8G8.
+        let (luma, chroma) =
+            (view(&gpu.dev, &tex, DXGI_FORMAT_R8_UNORM)?, view(&gpu.dev, &tex, DXGI_FORMAT_R8G8_UNORM)?);
+        Ok(Self { tex, luma, chroma })
+    }
+}
+
+struct Sprite {
+    image: Arc<Image>,
+    x: i32,
+    y: i32,
+    tex: ID3D11Texture2D,
+    srv: ID3D11ShaderResourceView,
+}
+
+struct Passes {
+    scale: ID3D11PixelShader,
+    sprite: ID3D11PixelShader,
+    luma: ID3D11PixelShader,
+    chroma: ID3D11PixelShader,
+}
+
+pub(super) struct Composer {
+    dev: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    out: (u32, u32),
+    vs: ID3D11VertexShader,
+    ps: Passes,
+    bilinear: ID3D11SamplerState,
+    /// Premultiplied alpha: the source counts fully, the destination loses what the source covers.
+    over: ID3D11BlendState,
+    scene: ID3D11Texture2D,
+    scene_rtv: ID3D11RenderTargetView,
+    scene_srv: ID3D11ShaderResourceView,
+    /// The scene shows the current screen and layers.
+    scene_ok: bool,
+    sprites: Vec<Sprite>,
+}
+
+fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+    let (mut code, mut errors) = (None, None);
+    let result = unsafe {
+        D3DCompile(
+            SHADERS.as_ptr().cast(),
+            SHADERS.len(),
+            None,
+            None,
+            None,
+            entry,
+            target,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut code,
+            Some(&mut errors),
+        )
+    };
+    let blob_text = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
+        std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec()
+    };
+    match (result, code) {
+        (Ok(()), Some(code)) => Ok(blob_text(&code)),
+        (Err(e), _) => {
+            let log = errors.map(|b| String::from_utf8_lossy(&blob_text(&b)).into_owned()).unwrap_or_default();
+            Err(crate::Error::platform("Compiling the shaders", format!("{e}: {log}")))
+        }
+        (Ok(()), None) => unreachable!("D3DCompile returns code on success"),
+    }
+}
+
+/// The part of `out` that a picture of `source` size covers: centred, never enlarged, even offsets.
+fn fit(source: (u32, u32), out: (u32, u32)) -> Rect {
+    let scale = (out.0 as f32 / source.0 as f32).min(out.1 as f32 / source.1 as f32).min(1.0);
+    let size = |s: u32, o: u32| ((s as f32 * scale).round() as u32).clamp(1, o);
+    let (w, h) = (size(source.0, out.0), size(source.1, out.1));
+    Rect { x: (((out.0 - w) / 2) & !1) as i32, y: (((out.1 - h) / 2) & !1) as i32, w, h }
+}
+
+impl Composer {
+    pub fn new(gpu: &Gpu, out: (u32, u32)) -> Result<Self> {
+        let err = fail("Preparing the compositor");
+        let (dev, ctx) = (gpu.dev.clone(), gpu.ctx.clone());
+        let pixel = |entry: PCSTR| -> Result<ID3D11PixelShader> {
+            let mut shader = None;
+            unsafe { dev.CreatePixelShader(&compile(entry, s!("ps_5_0"))?, None, Some(&mut shader)) }.map_err(&err)?;
+            Ok(shader.expect("set on success"))
+        };
+        let ps = Passes {
+            scale: pixel(s!("scale"))?,
+            sprite: pixel(s!("sprite"))?,
+            luma: pixel(s!("luma"))?,
+            chroma: pixel(s!("chroma"))?,
+        };
+        let mut vs = None;
+        unsafe { dev.CreateVertexShader(&compile(s!("vs"), s!("vs_5_0"))?, None, Some(&mut vs)) }.map_err(&err)?;
+
+        let sampler = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            MaxLOD: D3D11_FLOAT32_MAX,
+            ..Default::default()
+        };
+        let mut bilinear = None;
+        unsafe { dev.CreateSamplerState(&sampler, Some(&mut bilinear)) }.map_err(&err)?;
+
+        let mut blend = D3D11_BLEND_DESC::default();
+        blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let mut over = None;
+        unsafe { dev.CreateBlendState(&blend, Some(&mut over)) }.map_err(&err)?;
+
+        let scene = texture(
+            &dev,
+            out,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+            None,
+        )?;
+        let (mut rtv, mut srv) = (None, None);
+        unsafe {
+            dev.CreateRenderTargetView(&scene, None, Some(&mut rtv)).map_err(&err)?;
+            dev.CreateShaderResourceView(&scene, None, Some(&mut srv)).map_err(&err)?;
+        }
+        Ok(Self {
+            dev,
+            ctx,
+            out,
+            vs: vs.expect("set on success"),
+            ps,
+            bilinear: bilinear.expect("set on success"),
+            over: over.expect("set on success"),
+            scene,
+            scene_rtv: rtv.expect("set on success"),
+            scene_srv: srv.expect("set on success"),
+            scene_ok: false,
+            sprites: Vec::new(),
+        })
+    }
+
+    /// Renders the picture into `target`. `fresh` says that `screen` changed since the last call.
+    pub fn render(&mut self, screen: &Screen, fresh: bool, layers: &[Layer], target: &Target) -> Result<()> {
+        let layers: Vec<&Layer> = layers
+            .iter()
+            .filter(|l| l.image.w > 0 && l.image.h > 0 && l.image.data.len() >= (l.image.w * l.image.h * 4) as usize)
+            .collect();
+        unsafe {
+            self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx.PSSetSamplers(0, Some(&[Some(self.bilinear.clone())]));
+        }
+        let mut source = &screen.srv;
+        if layers.is_empty() && screen.size == self.out {
+            self.sprites.clear();
+            self.scene_ok = false;
+        } else {
+            let changed = self.sync(&layers)?;
+            if fresh || changed || !self.scene_ok {
+                self.draw_scene(screen);
+                self.scene_ok = true;
+            }
+            source = &self.scene_srv;
+        }
+        let (w, h) = self.out;
+        self.draw(&self.ps.luma, source, &target.luma, Rect { x: 0, y: 0, w, h }, false);
+        self.draw(&self.ps.chroma, source, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
+        unsafe {
+            self.ctx.PSSetShaderResources(0, Some(&[None]));
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx.Flush();
+        }
+        Ok(())
+    }
+
+    /// Makes the sprites match `layers`, uploading only the images that changed. True if anything differs.
+    fn sync(&mut self, layers: &[&Layer]) -> Result<bool> {
+        let mut changed = layers.len() != self.sprites.len();
+        self.sprites.truncate(layers.len());
+        for (i, layer) in layers.iter().enumerate() {
+            let same = self.sprites.get(i).is_some_and(|s| Arc::ptr_eq(&s.image, &layer.image));
+            if !same {
+                self.upload(i, layer)?;
+                changed = true;
+            }
+            let s = &mut self.sprites[i];
+            changed |= (s.x, s.y) != (layer.x, layer.y);
+            (s.x, s.y) = (layer.x, layer.y);
+        }
+        Ok(changed)
+    }
+
+    fn upload(&mut self, i: usize, layer: &Layer) -> Result<()> {
+        let image = &layer.image;
+        if let Some(s) = self.sprites.get_mut(i).filter(|s| (s.image.w, s.image.h) == (image.w, image.h)) {
+            // A camera sprite keeps its size from picture to picture.
+            unsafe { self.ctx.UpdateSubresource(&s.tex, 0, None, image.data.as_ptr().cast(), image.w * 4, 0) };
+            s.image = image.clone();
+            return Ok(());
+        }
+        let err = fail("Uploading a layer");
+        let tex = texture(
+            &self.dev,
+            (image.w, image.h),
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_BIND_SHADER_RESOURCE,
+            Some(&image.data),
+        )?;
+        let mut srv = None;
+        unsafe { self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.map_err(err)?;
+        let sprite = Sprite { image: image.clone(), x: layer.x, y: layer.y, tex, srv: srv.expect("set on success") };
+        match self.sprites.get_mut(i) {
+            Some(slot) => *slot = sprite,
+            None => self.sprites.push(sprite),
+        }
+        Ok(())
+    }
+
+    fn draw_scene(&self, screen: &Screen) {
+        if screen.size == self.out {
+            // Nothing to scale: a copy costs a fraction of a pass, which matters most on WARP.
+            unsafe { self.ctx.CopyResource(&self.scene, &screen.tex) };
+        } else {
+            unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
+            self.draw(&self.ps.scale, &screen.srv, &self.scene_rtv, fit(screen.size, self.out), false);
+        }
+        for s in &self.sprites {
+            let (w, h) = (s.image.w as i32, s.image.h as i32);
+            let outside = s.x >= self.out.0 as i32 || s.y >= self.out.1 as i32 || s.x + w <= 0 || s.y + h <= 0;
+            if !outside {
+                self.draw(
+                    &self.ps.sprite,
+                    &s.srv,
+                    &self.scene_rtv,
+                    Rect { x: s.x, y: s.y, w: w as u32, h: h as u32 },
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Draws `pixel` over the part `area` of the render target; the rasteriser clips what lies outside it.
+    fn draw(
+        &self,
+        pixel: &ID3D11PixelShader,
+        src: &ID3D11ShaderResourceView,
+        dst: &ID3D11RenderTargetView,
+        area: Rect,
+        blend: bool,
+    ) {
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: area.x as f32,
+            TopLeftY: area.y as f32,
+            Width: area.w as f32,
+            Height: area.h as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        unsafe {
+            // Unbinding the old target first: a texture may not be bound for reading and writing.
+            self.ctx.OMSetRenderTargets(Some(&[Some(dst.clone())]), None);
+            self.ctx.OMSetBlendState(if blend { Some(&self.over) } else { None }, None, u32::MAX);
+            self.ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
+            self.ctx.PSSetShader(pixel, None);
+            self.ctx.RSSetViewports(Some(&[viewport]));
+            self.ctx.Draw(3, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+    };
+
+    #[test]
+    fn picture_fits_centred_and_is_never_enlarged() {
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        assert_eq!(fit((1920, 1080), (1920, 1080)), rect(0, 0, 1920, 1080));
+        assert_eq!(fit((3840, 2160), (1920, 1080)), rect(0, 0, 1920, 1080));
+        // A window that shrank: kept at its size, centred.
+        assert_eq!(fit((800, 600), (1920, 1080)), rect(560, 240, 800, 600));
+        // A window that became taller: scaled down with bars left and right.
+        assert_eq!(fit((1000, 2000), (1920, 1080)), rect(690, 0, 540, 1080));
+        // Odd sizes still start on an even pixel, which keeps chroma aligned.
+        assert_eq!(fit((801, 601), (1920, 1080)), rect(558, 238, 801, 601));
+    }
+
+    /// Renders `pixels` (B, G, R, A) of size `size` on WARP and returns the luma plane and the chroma plane.
+    fn render(size: (u32, u32), pixels: &[u8], out: (u32, u32), layers: &[Layer]) -> (Vec<u8>, Vec<u8>) {
+        let gpu = Gpu::warp().expect("WARP exists on every Windows");
+        let tex =
+            texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some(pixels)).unwrap();
+        let mut srv = None;
+        unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
+        let screen = Screen { tex, srv: srv.unwrap(), size };
+        let target = Target::new(&gpu, out).expect("WARP renders to NV12");
+        Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { target.tex.GetDesc(&mut desc) };
+        (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+        let mut staging = None;
+        unsafe { gpu.dev.CreateTexture2D(&desc, None, Some(&mut staging)) }.unwrap();
+        let staging = staging.unwrap();
+        let (w, h) = (out.0 as usize, out.1 as usize);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let rows = unsafe {
+            gpu.ctx.CopyResource(&staging, &target.tex);
+            gpu.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
+            let pitch = mapped.RowPitch as usize;
+            let rows: Vec<Vec<u8>> = (0..h * 3 / 2)
+                .map(|r| std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(r * pitch), w).to_vec())
+                .collect();
+            gpu.ctx.Unmap(&staging, 0);
+            rows
+        };
+        (rows[..h].concat(), rows[h..].concat())
+    }
+
+    fn solid(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+        [b, g, r, 255].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn colours_convert_to_bt709_limited_range() {
+        // White, black, red and blue as an encoder of this standard writes them.
+        for (rgb, yuv) in [
+            ([255, 255, 255], [235, 128, 128]),
+            ([0, 0, 0], [16, 128, 128]),
+            ([255, 0, 0], [63, 102, 240]),
+            ([0, 0, 255], [32, 240, 118]),
+        ] {
+            let (luma, chroma) = render((64, 64), &solid(64, 64, rgb), (64, 64), &[]);
+            let got = [luma[64 * 20 + 20], chroma[64 * 10 + 20], chroma[64 * 10 + 21]];
+            assert!(got.iter().zip(yuv).all(|(&g, e)| g.abs_diff(e) <= 1), "{rgb:?}: {got:?}, expected {yuv:?}");
+        }
+    }
+
+    #[test]
+    fn downscaling_averages_instead_of_skipping_pixels() {
+        // A one pixel checkerboard is the worst case for text: one tap per output pixel would keep
+        // either all the black or all the white.
+        for factor in [2u32, 3] {
+            let (w, h) = (64 * factor, 36 * factor);
+            let board: Vec<u8> =
+                (0..w * h).flat_map(|i| if (i % w + i / w) % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+            let (luma, _) = render((w, h), &board, (64, 36), &[]);
+            let (lo, hi) = (luma.iter().min().unwrap(), luma.iter().max().unwrap());
+            // Half white and half black is 126 in limited range. A block of an odd size holds one pixel
+            // more of one colour, which is as close as any box filter gets.
+            let slack = if factor % 2 == 0 { 3.0 } else { 219.0 / (2.0 * (factor * factor) as f32) + 1.5 };
+            assert!(f32::from(*lo) >= 126.0 - slack && f32::from(*hi) <= 126.0 + slack, "factor {factor}: {lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_picture_gets_black_bars_and_a_layer_may_hang_over_the_edge() {
+        let red =
+            Layer { image: Arc::new(Image { w: 40, h: 40, data: [0, 0, 255, 255].repeat(1600) }), x: -20, y: -20 };
+        let (luma, chroma) = render((100, 360), &solid(100, 360, [255, 255, 255]), (640, 360), &[red]);
+        let luma_at = |x: usize, y: usize| luma[y * 640 + x];
+        let chroma_at = |x: usize, y: usize| (chroma[y / 2 * 640 + x / 2 * 2], chroma[y / 2 * 640 + x / 2 * 2 + 1]);
+        // The picture stays 100 wide and stands in the middle, from x = 270.
+        assert_eq!((luma_at(100, 200), chroma_at(100, 200)), (16, (128, 128)), "left bar");
+        assert_eq!((luma_at(600, 200), chroma_at(600, 200)), (16, (128, 128)), "right bar");
+        assert_eq!(luma_at(320, 200), 235, "picture");
+        assert!(luma_at(10, 10).abs_diff(63) <= 1, "layer over the corner");
+        assert_eq!(luma_at(30, 10), 16, "bar again after the layer");
+    }
+}

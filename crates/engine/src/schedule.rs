@@ -15,8 +15,11 @@ const MS: i64 = 1_000_000;
 const SETTLE: i64 = 200 * MS;
 /// Longest gap between two encoded frames.
 const MAX_GAP: i64 = 1000 * MS;
-/// Longest distance between two key frames.
-const MAX_GOP: i64 = 10_000 * MS;
+/// A key frame follows after this much continuous motion. Seeking decodes from the last key frame,
+/// so what counts is the number of frames, and a static screen needs far fewer key frames.
+const GOP_SECONDS: u32 = 10;
+/// ... but never later than this, for players that only jump to key frames.
+const MAX_GOP: i64 = 30_000 * MS;
 /// How far the quantiser may rise to respect the bitrate cap; 6 steps halve the bitrate.
 const MAX_PENALTY: f64 = 18.0;
 
@@ -32,6 +35,9 @@ pub struct Scheduler {
     last_change: i64,
     last_frame: Option<i64>,
     last_key: i64,
+    /// Frames since the last key frame, and how many there may be.
+    gop: u32,
+    max_gop: u32,
     settled: bool,
 }
 
@@ -52,6 +58,8 @@ impl Scheduler {
             last_change: 0,
             last_frame: None,
             last_key: 0,
+            gop: 0,
+            max_gop: GOP_SECONDS * fps,
             settled: false,
         }
     }
@@ -64,15 +72,17 @@ impl Scheduler {
             self.last_change = now;
             self.settled = false;
         }
-        let key = self.last_frame.is_none() || now - self.last_key >= MAX_GOP;
+        let key = self.last_frame.is_none() || self.gop >= self.max_gop || now - self.last_key >= MAX_GOP;
         let settle = !changed && !self.settled && now - self.last_change >= SETTLE;
         let due = self.last_frame.is_none_or(|t| now - t >= MAX_GAP);
         if !(changed || settle || due) {
             return None;
         }
         self.last_frame = Some(now);
+        self.gop += 1;
         if key {
             self.last_key = now;
+            self.gop = 1;
         }
         self.settled |= settle;
         // A repeat of a settled picture must not be coarser than what it repeats.
@@ -109,14 +119,18 @@ mod tests {
         assert!(hints[1..].iter().all(|h| h.1.qp == s.settled_qp));
         assert!(hints.windows(2).all(|w| w[1].0 - w[0].0 <= 1033));
         assert!(hints.len() <= 12);
+        assert!(
+            (300..1000)
+                .all(|i| s.tick(i * 33 * MS, false).is_none_or(|h| h.key == (i * 33 >= 30_000 && i * 33 < 31_000)))
+        );
     }
 
     #[test]
     fn continuous_change_encodes_every_tick_with_periodic_keys() {
         let mut s = scheduler();
-        let hints: Vec<_> = (0..601).map(|i| s.tick(i * 33_333_333, true).unwrap()).collect();
+        let hints: Vec<_> = (0..600).map(|i| s.tick(i * 33_333_333, true).unwrap()).collect();
         assert!(hints.iter().all(|h| h.qp == s.motion_qp));
-        assert_eq!(hints.iter().filter(|h| h.key).count(), 2); // 0 s and 10 s; 20 s is just past the end
+        assert_eq!(hints.iter().filter(|h| h.key).count(), 2); // at 0 s and 10 s
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! WASAPI shared-mode capture of microphones and of the default output (loopback).
 
-use super::now;
+use super::{init_com, now};
 use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE},
@@ -11,10 +11,7 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::*,
-        System::Com::{
-            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            STGM_READ,
-        },
+        System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ},
     },
     core::{HRESULT, HSTRING},
 };
@@ -25,27 +22,6 @@ const BUFFER: i64 = 10_000_000;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as _);
 const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as _);
-
-thread_local! {
-    /// COM is initialised once per thread and released with it, whichever thread ends up
-    /// using a capture: the WASAPI objects live in the multithreaded apartment and are free-threaded.
-    static COM: Com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
-}
-
-struct Com(bool);
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // False when the thread already runs a single-threaded apartment: COM still works there.
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-pub(super) fn init_com() {
-    COM.with(|_| ());
-}
 
 pub fn microphones() -> Result<Vec<Device>> {
     init_com();
@@ -141,7 +117,7 @@ impl Capture {
     }
 }
 
-// SAFETY: the objects were created in the multithreaded apartment, where they are free-threaded,
+// SAFETY: the objects live in the multithreaded apartment, where they are free-threaded,
 // and the session opens and reads a capture on one thread, one call at a time.
 unsafe impl Send for Capture {}
 

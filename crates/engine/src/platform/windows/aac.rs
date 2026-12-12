@@ -1,6 +1,6 @@
 //! AAC-LC through the Media Foundation encoder that ships with Windows.
 
-use super::audio::init_com;
+use super::init_com;
 use crate::{
     Error, Result,
     audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE},

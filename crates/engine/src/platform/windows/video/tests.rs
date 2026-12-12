@@ -1,0 +1,425 @@
+//! The pipeline against a real desktop: a test window with known colours and moving content is
+//! recorded, the bitstream is decoded with ffmpeg and the pictures are checked. Everything skips
+//! where there is no desktop or no ffmpeg.
+
+use super::*;
+use crate::{frame::Image, platform::Quality, video::VideoPacket};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, MutexGuard, Once,
+        atomic::{AtomicU32, Ordering::Relaxed},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+const SIZE: (i32, i32) = (640, 360);
+const AT: (i32, i32) = (100, 100);
+const TICK: Duration = Duration::from_millis(33);
+/// Quadrants of the test window: top left, top right, bottom left, bottom right.
+const COLOURS: [[u8; 3]; 4] = [[200, 30, 30], [30, 160, 60], [40, 60, 200], [230, 200, 40]];
+const MAGENTA: [u8; 3] = [220, 50, 200];
+
+static FRAME: AtomicU32 = AtomicU32::new(0);
+static DESKTOP: Mutex<()> = Mutex::new(());
+
+/// One test at a time may use the desktop: windows of two tests would cover each other.
+fn desktop() -> Option<MutexGuard<'static, ()>> {
+    static AWARE: Once = Once::new();
+    // Without this the physical pixels of a scaled display are reported in logical units.
+    AWARE.call_once(|| drop(unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }));
+    if ffmpeg().is_none() {
+        eprintln!("skipped: no ffmpeg to decode with");
+        return None;
+    }
+    let guard = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    if device::display(r"\\.\DISPLAY1").is_err() && device::display_of(HWND::default()).is_err() {
+        eprintln!("skipped: no desktop");
+        return None;
+    }
+    Some(guard)
+}
+
+fn ffmpeg() -> Option<&'static str> {
+    ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"].into_iter().find(|f| Command::new(f).arg("-version").output().is_ok())
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_TIMER => {
+            FRAME.fetch_add(1, Relaxed);
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            unsafe { paint(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Four colour quadrants and a white square that travels along the line between them.
+unsafe fn paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let dc = unsafe { BeginPaint(hwnd, &mut ps) };
+    let mut r = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    let (w, h) = (r.right, r.bottom);
+    let memory = unsafe { CreateCompatibleDC(Some(dc)) };
+    let bitmap = unsafe { CreateCompatibleBitmap(dc, w, h) };
+    let old = unsafe { SelectObject(memory, bitmap.into()) };
+    let fill = |x0, y0, x1, y1, [r, g, b]: [u8; 3]| unsafe {
+        let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(
+            u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16,
+        ));
+        FillRect(memory, &RECT { left: x0, top: y0, right: x1, bottom: y1 }, brush);
+        let _ = DeleteObject(brush.into());
+    };
+    fill(0, 0, w / 2, h / 2, COLOURS[0]);
+    fill(w / 2, 0, w, h / 2, COLOURS[1]);
+    fill(0, h / 2, w / 2, h, COLOURS[2]);
+    fill(w / 2, h / 2, w, h, COLOURS[3]);
+    let x = (FRAME.load(Relaxed) as i32 * 7) % (w - 40).max(1);
+    fill(x, h / 2 - 10, x + 40, h / 2 + 10, [255, 255, 255]);
+    let _ = unsafe { BitBlt(dc, 0, 0, w, h, Some(memory), 0, 0, SRCCOPY) };
+    unsafe {
+        SelectObject(memory, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+struct TestWindow {
+    hwnd: isize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TestWindow {
+    fn open() -> Self {
+        let (sent, received) = mpsc::channel();
+        let thread = thread::spawn(move || unsafe {
+            let instance = GetModuleHandleW(None).expect("the module exists");
+            let class = w!("OprVideoTest");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let hwnd = CreateWindowExW(
+                style,
+                class,
+                w!("opr video test"),
+                WS_POPUP | WS_VISIBLE,
+                AT.0,
+                AT.1,
+                SIZE.0,
+                SIZE.1,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .expect("a window can be created");
+            SetTimer(Some(hwnd), 1, 16, None);
+            sent.send(hwnd.0 as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+        });
+        Self { hwnd: received.recv().unwrap(), thread: Some(thread) }
+    }
+
+    fn id(&self) -> u64 {
+        self.hwnd as u64
+    }
+
+    fn handle(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+
+    fn resize(&self, w: i32, h: i32) {
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe { SetWindowPos(self.handle(), None, 0, 0, w, h, flags) }.unwrap();
+    }
+
+    fn close(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = unsafe { PostMessageW(Some(self.handle()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn request(source: Source, software: bool) -> VideoRequest {
+    VideoRequest { source, quality: Quality::High, fps: 30, cursor: false, software }
+}
+
+struct Recording {
+    name: String,
+    size: (u32, u32),
+    packets: Vec<VideoPacket>,
+    pts: Vec<i64>,
+}
+
+/// Records `ticks` frames at 30 per second; `each` runs before every tick and chooses its hint.
+fn record(
+    request: &VideoRequest,
+    layers: &[Layer],
+    ticks: usize,
+    mut each: impl FnMut(usize) -> FrameHint,
+) -> Recording {
+    let mut path = open_video(request).expect("the video path opens");
+    let start = Instant::now();
+    while !path.update().unwrap() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no picture arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut packets = Vec::new();
+    let mut pts = Vec::new();
+    let mut sink = |p: VideoPacket| {
+        packets.push(p);
+        Ok(())
+    };
+    for i in 0..ticks {
+        thread::sleep(TICK);
+        let hint = each(i);
+        path.update().unwrap();
+        // Not a multiple of 100 ns: the pts must survive the encoder's own time unit.
+        let t = i as i64 * 33_333_333 + 7;
+        path.encode(layers, t, hint, &mut sink).unwrap();
+        pts.push(t);
+    }
+    path.finish(&mut sink).unwrap();
+    Recording { name: path.name(), size: path.size(), packets, pts }
+}
+
+fn hint(key: bool) -> FrameHint {
+    FrameHint { key, qp: 20 }
+}
+
+/// Decodes to RGB, reading BT.709 limited range explicitly because not every encoder tags it.
+fn decode(recording: &Recording) -> Vec<Vec<u8>> {
+    let (w, h) = recording.size;
+    let mut child = Command::new(ffmpeg().unwrap())
+        .args(["-v", "error", "-f", "h264", "-i", "-"])
+        .args([
+            "-vf",
+            "scale=in_color_matrix=bt709:in_range=tv:out_range=pc",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let data: Vec<u8> = recording.packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+    let feeder = thread::spawn(move || stdin.write_all(&data));
+    let out = child.wait_with_output().unwrap();
+    feeder.join().unwrap().unwrap();
+    out.stdout.chunks_exact((w * h * 3) as usize).map(<[u8]>::to_vec).collect()
+}
+
+fn near(frame: &[u8], w: u32, (x, y): (u32, u32), expected: [u8; 3], what: &str) {
+    let at = ((y * w + x) * 3) as usize;
+    let got = &frame[at..at + 3];
+    assert!(
+        got.iter().zip(expected).all(|(&g, e)| g.abs_diff(e) <= 3),
+        "{what} at ({x},{y}): {got:?}, expected {expected:?}"
+    );
+}
+
+fn quadrants(frame: &[u8], size: (u32, u32), what: &str) {
+    let (w, h) = size;
+    for (i, colour) in COLOURS.iter().enumerate() {
+        let (x, y) = (w / 4 + (i as u32 % 2) * w / 2, h / 4 + (i as u32 / 2) * h / 2);
+        near(frame, w, (x, y), *colour, what);
+    }
+}
+
+fn check_window_recording(software: bool, expect: &str) {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let recording = record(&request(Source::Window(window.id()), software), &[], 30, |i| hint(i == 0));
+    assert!(recording.name.contains(expect), "{}", recording.name);
+    assert_eq!(recording.size, (SIZE.0 as u32, SIZE.1 as u32));
+    assert_eq!(recording.packets.iter().map(|p| p.pts).collect::<Vec<_>>(), recording.pts, "pts are exact");
+    let first = &recording.packets[0];
+    let nals = nal_types(&first.data);
+    assert!(
+        first.key && [7, 8, 5].iter().all(|n| nals.contains(n)),
+        "the first packet has SPS, PPS and an IDR picture: {nals:?}"
+    );
+    let frames = decode(&recording);
+    assert_eq!(frames.len(), 30);
+    quadrants(&frames[0], recording.size, "first frame");
+    quadrants(frames.last().unwrap(), recording.size, "last frame");
+}
+
+#[test]
+fn window_is_recorded_with_exact_colours_geometry_and_pts() {
+    check_window_recording(false, "WGC");
+}
+
+#[test]
+fn software_request_records_on_warp() {
+    check_window_recording(true, "WARP");
+}
+
+#[test]
+fn region_starts_at_the_requested_pixel() {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let display = device::display_of(window.handle()).unwrap().name;
+    // The right half of the window, starting exactly where the colours change.
+    let region = Rect { x: AT.0 + SIZE.0 / 2, y: AT.1, w: SIZE.0 as u32 / 2, h: SIZE.1 as u32 };
+    let recording = record(&request(Source::Region(display, region), false), &[], 12, |i| hint(i == 0));
+    assert_eq!(recording.size, (320, 360));
+    let frame = &decode(&recording)[5];
+    near(frame, 320, (0, 90), COLOURS[1], "left edge");
+    near(frame, 320, (1, 270), COLOURS[3], "left edge");
+    near(frame, 320, (319, 90), COLOURS[1], "right edge");
+}
+
+#[test]
+fn layers_are_placed_blended_and_clipped() {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let solid = |w, h, [r, g, b]: [u8; 3], a: u8| {
+        let pixel = [b, g, r, 255].map(|c| (u16::from(c) * u16::from(a) / 255) as u8);
+        let pixel = [pixel[0], pixel[1], pixel[2], a];
+        Arc::new(Image { w, h, data: pixel.repeat((w * h) as usize) })
+    };
+    let layers = [
+        Layer { image: solid(40, 40, MAGENTA, 255), x: -10, y: 5 },
+        Layer { image: solid(40, 40, MAGENTA, 255), x: SIZE.0 - 10, y: SIZE.1 - 10 },
+        Layer { image: solid(40, 40, MAGENTA, 255), x: 10_000, y: -10_000 },
+        Layer { image: solid(20, 20, [255, 0, 0], 128), x: 100, y: 40 },
+    ];
+    let recording = record(&request(Source::Window(window.id()), false), &layers, 8, |i| hint(i == 0));
+    let (w, _) = recording.size;
+    let frame = &decode(&recording)[7];
+    near(frame, w, (15, 25), MAGENTA, "layer cut off on the left");
+    near(frame, w, (50, 25), COLOURS[0], "background right of it");
+    near(frame, w, (635, 355), MAGENTA, "layer cut off at the corner");
+    near(frame, w, (620, 340), COLOURS[3], "background left of it");
+    // Half-transparent red over the top left colour.
+    let blend = |bg: u8, over: u8| (u16::from(over) + u16::from(bg) * 127 / 255) as u8;
+    near(
+        frame,
+        w,
+        (110, 50),
+        [blend(COLOURS[0][0], 128), blend(COLOURS[0][1], 0), blend(COLOURS[0][2], 0)],
+        "blended layer",
+    );
+}
+
+#[test]
+fn resized_window_keeps_the_output_size_and_a_closed_one_ends_the_recording() {
+    let Some(_desktop) = desktop() else { return };
+    let mut window = TestWindow::open();
+    let source = request(Source::Window(window.id()), false);
+    let mut resized = false;
+    let recording = record(&source, &[], 24, |i| {
+        if i == 8 && !resized {
+            window.resize(400, 500);
+            resized = true;
+        }
+        hint(i == 0)
+    });
+    assert_eq!(recording.size, (640, 360));
+    let frame = decode(&recording).pop().unwrap();
+    // 400x500 shrinks to 288x360 and stands in the middle.
+    near(&frame, 640, (40, 180), [0, 0, 0], "bar on the left");
+    near(&frame, 640, (600, 180), [0, 0, 0], "bar on the right");
+    near(&frame, 640, (176 + 72, 90), COLOURS[0], "content");
+    near(&frame, 640, (176 + 216, 270), COLOURS[3], "content");
+
+    let mut path = open_video(&source).unwrap();
+    window.close();
+    let start = Instant::now();
+    let ended = loop {
+        match path.update() {
+            Err(e) => break e,
+            Ok(_) => assert!(start.elapsed() < Duration::from_secs(5), "the closed window went unnoticed"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(matches!(ended, Error::SourceClosed), "{ended}");
+}
+
+#[test]
+fn region_is_cut_to_the_display() {
+    let rect = |x, y, w, h| Rect { x, y, w, h };
+    assert_eq!(clamp(rect(10, 20, 300, 200), (1920, 1080)).unwrap(), rect(10, 20, 300, 200));
+    assert_eq!(clamp(rect(-50, 1000, 300, 200), (1920, 1080)).unwrap(), rect(0, 1000, 250, 80));
+    assert!(clamp(rect(1920, 0, 10, 10), (1920, 1080)).is_err());
+    assert!(clamp(rect(-20, 0, 10, 10), (1920, 1080)).is_err());
+}
+
+fn nal_types(data: &[u8]) -> Vec<u8> {
+    data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 0x1f).collect()
+}
+
+#[test]
+fn quantiser_and_key_requests_reach_the_bitstream() {
+    check_quantiser(false);
+}
+
+#[test]
+fn software_encoder_follows_the_quantiser_and_key_requests_too() {
+    check_quantiser(true);
+}
+
+fn check_quantiser(software: bool) {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let source = request(Source::Window(window.id()), software);
+    // The window is flat colours; noise gives the quantiser something to cost.
+    let noise: Vec<u8> = (0..300 * 200 * 4u32)
+        .map(|i| if i % 4 == 3 { 255 } else { (i.wrapping_mul(2_654_435_761) >> 24) as u8 })
+        .collect();
+    let layers = [Layer { image: Arc::new(Image { w: 300, h: 200, data: noise }), x: 20, y: 20 }];
+    let size_at = |qp| {
+        let r = record(&source, &layers, 12, |i| FrameHint { key: i == 0 || i == 6, qp });
+        let keys: Vec<usize> = (0..r.packets.len()).filter(|&i| r.packets[i].key).collect();
+        assert_eq!(keys, [0, 6], "only the requested frames are key frames");
+        for &k in &keys {
+            let nals = nal_types(&r.packets[k].data);
+            assert!(nals.contains(&7) && nals.contains(&8) && nals.contains(&5), "key frame {k} has {nals:?}");
+        }
+        r.packets.iter().map(|p| p.data.len()).sum::<usize>()
+    };
+    let (fine, coarse) = (size_at(20), size_at(40));
+    assert!(fine > coarse * 3 / 2, "qp 20 gave {fine} bytes, qp 40 gave {coarse}");
+}

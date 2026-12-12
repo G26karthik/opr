@@ -1,22 +1,27 @@
-//! Windows: Windows.Graphics.Capture or Desktop Duplication, Direct3D 11, Media Foundation, WASAPI.
+//! Windows: Windows.Graphics.Capture, Direct3D 11, Media Foundation, WASAPI.
 
 mod aac;
 mod audio;
 mod camera;
 mod preview;
 mod sources;
+mod video;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use preview::Preview;
 pub use sources::{displays, screenshot, source_rect, windows};
+pub use video::open_video;
 
-use std::{path::Path, sync::OnceLock};
+use std::{
+    path::Path,
+    sync::{Once, OnceLock},
+};
 use windows::{
     Win32::{
         Storage::FileSystem::GetDiskFreeSpaceExW,
-        System::{Performance::*, Threading::AvSetMmThreadCharacteristicsW},
+        System::{Com::CoIncrementMTAUsage, Performance::*, Threading::AvSetMmThreadCharacteristicsW},
     },
     core::{HSTRING, w},
 };
@@ -33,6 +38,13 @@ pub fn now() -> i64 {
     unsafe { QueryPerformanceCounter(&mut ticks) }.expect("QPC exists on Windows XP and later");
     // i128: ticks * 1e9 overflows i64 after about 10 days of uptime at 10 MHz.
     (ticks as i128 * 1_000_000_000 / frequency as i128) as i64
+}
+
+/// Makes COM usable on every thread. One multithreaded apartment lives as long as the process:
+/// the WinRT bindings cache factories globally, which would dangle if it ended with a recording.
+fn init_com() {
+    static APARTMENT: Once = Once::new();
+    APARTMENT.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
 }
 
 /// Registers the thread with the multimedia scheduler, so that a busy computer does not stall it.

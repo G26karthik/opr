@@ -1,6 +1,6 @@
 //! Webcams through a Media Foundation source reader that runs on a thread of its own.
 
-use super::audio::init_com;
+use super::init_com;
 use crate::{
     Error, Result,
     frame::PixelFormat,
