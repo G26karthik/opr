@@ -1,0 +1,401 @@
+//! Crash-tolerant MP4 writing.
+//!
+//! While recording, the file is a fragmented MP4, so everything up to the last flushed fragment
+//! survives a crash. `finish` appends a regular index and turns the fragments into one plain
+//! `mdat`, so the result is an ordinary MP4 without rewriting any media ("hybrid MP4").
+//!
+//! ```text
+//! ftyp | free (16 B) | moov (init) | moof mdat | moof mdat | ... | moov (final)     while recording / crashed
+//! ftyp | mdat (64-bit size, covers the init moov and all fragments)  | moov (final) after finish
+//! ```
+//!
+//! Finishing writes the final moov first, syncs, and only then rewrites the 16 reserved bytes into the
+//! `mdat` header. A crash before that leaves a fragmented file that players read (they skip the second
+//! moov) and `recover` completes; a crash after it leaves the finished file.
+//!
+//! Index memory is about 4 bytes per sample plus 16 per fragment: at 60 fps with 48 kHz AAC that is
+//! 0.86 MB (video sizes) + 0.68 MB (audio sizes) + about 0.1 MB (chunks, key frames) per hour, plus 8 bytes
+//! per frame whose duration differs from its predecessor's (at most 1.7 MB per hour).
+
+mod avc;
+mod boxes;
+mod index;
+mod recover;
+
+use crate::{Error, Result, audio::AAC_FRAME, video::VideoPacket};
+use avc::Params;
+use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
+use index::{Sample, Samples};
+use std::{
+    fs::File,
+    io::{self, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+pub use recover::recover;
+
+/// A fragment ends at every key frame, and when it holds this much video or audio.
+const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
+/// Audio that arrives before the first key frame waits in memory, at most this many packets (~21 s).
+const MAX_EARLY_AUDIO: usize = 1024;
+
+pub struct VideoTrack {
+    pub w: u32,
+    pub h: u32,
+}
+
+/// AAC-LC, 1024 samples per packet.
+pub struct AudioTrack {
+    pub rate: u32,
+    pub channels: u16,
+    /// AudioSpecificConfig.
+    pub config: Vec<u8>,
+    /// Samples the encoder emits before the first real one; hidden with an edit list.
+    pub priming: u32,
+}
+
+/// What the writer needs from a file; a trait so that tests can run out of disk space.
+trait Sink: Write + Seek {
+    fn truncate(&mut self, len: u64) -> io::Result<()>;
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+impl Sink for File {
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.set_len(len)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+/// Writes `bufs` at `at`. On failure the file is cut back to `at`, so it ends at a complete fragment.
+fn write_all(out: &mut dyn Sink, at: u64, bufs: &[&[u8]]) -> io::Result<()> {
+    out.seek(SeekFrom::Start(at))?;
+    let done = bufs.iter().try_for_each(|b| out.write_all(b));
+    if done.is_err() {
+        let _ = out.truncate(at).and_then(|()| out.seek(SeekFrom::Start(at)).map(drop));
+    }
+    done
+}
+
+/// Appends the final index to a file whose fragments end at `end`, then makes the fragments one `mdat`.
+fn seal(out: &mut dyn Sink, tracks: &[Track], samples: &[&Samples], end: u64, ticks: u64) -> Result<()> {
+    write_all(out, end, &[&boxes::final_moov(tracks, samples, ticks)])?;
+    out.sync()?;
+    out.seek(SeekFrom::Start(FTYP_LEN))?;
+    out.write_all(&boxes::mdat_header(end - FTYP_LEN))?;
+    out.sync()?;
+    Ok(())
+}
+
+fn err(detail: &'static str) -> Error {
+    Error::platform("mp4", detail)
+}
+
+fn ticks(ns: i64) -> u64 {
+    ((ns.max(0) as u128 * u128::from(MOVIE_SCALE) + 500_000_000) / 1_000_000_000) as u64
+}
+
+/// The newest video sample; its duration is known once the next one arrives.
+struct Held {
+    t: u64,
+    key: bool,
+    data: Vec<u8>,
+}
+
+/// Samples waiting for the next fragment.
+#[derive(Default)]
+struct Lane {
+    index: Samples,
+    pending: Vec<Sample>,
+    data: Vec<u8>,
+}
+
+/// Exists once the first key frame has fixed the stream parameters and the header is on disk.
+struct Started {
+    tracks: Vec<Track>,
+    params: Params,
+}
+
+pub struct Mp4Writer {
+    out: Box<dyn Sink>,
+    video: VideoTrack,
+    audio: Option<AudioTrack>,
+    started: Option<Started>,
+    /// Video, then audio.
+    lanes: [Lane; 2],
+    held: Option<Held>,
+    last_pts: i64,
+    seq: u32,
+    /// Length of the file up to the last complete fragment.
+    end: u64,
+    failed: Option<io::ErrorKind>,
+}
+
+impl Mp4Writer {
+    pub fn create(path: &Path, video: VideoTrack, audio: Option<AudioTrack>) -> Result<Self> {
+        Ok(Self::new(Box::new(File::create(path)?), video, audio))
+    }
+
+    fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Option<AudioTrack>) -> Self {
+        Self {
+            out,
+            video,
+            audio,
+            started: None,
+            lanes: Default::default(),
+            held: None,
+            last_pts: i64::MIN,
+            seq: 0,
+            end: 0,
+            failed: None,
+        }
+    }
+
+    /// Packets must arrive with strictly increasing pts; the first must be a key frame.
+    pub fn video(&mut self, packet: VideoPacket) -> Result<()> {
+        self.check()?;
+        if packet.pts <= self.last_pts {
+            return Err(err("video timestamps must increase"));
+        }
+        let (params, data) = avc::convert(&packet.data)?;
+        match &self.started {
+            None if !packet.key => return Err(err("the first video packet must be a key frame")),
+            None => self.start(params)?,
+            Some(s) if packet.key && !params.is_empty() && params != s.params => return Err(Error::StreamChanged),
+            Some(_) => {}
+        }
+        // The first frame starts at media time 0 whatever its pts. Rounded absolute times keep the
+        // durations free of accumulated error.
+        let t = self.held.as_ref().map_or(0, |h| ticks(packet.pts).max(h.t + 1));
+        if let Some(h) = self.held.take() {
+            let dur = t - h.t;
+            self.commit(h, dur);
+        }
+        if !self.lanes[0].pending.is_empty() && (packet.key || t - self.lanes[0].index.ticks >= FRAGMENT_TICKS) {
+            self.flush()?;
+        }
+        self.held = Some(Held { t, key: packet.key, data });
+        self.last_pts = packet.pts;
+        Ok(())
+    }
+
+    /// One AAC packet. Audio is contiguous from media time 0, so packets need no timestamp.
+    pub fn audio(&mut self, packet: &[u8]) -> Result<()> {
+        self.check()?;
+        let rate = self.audio.as_ref().ok_or(err("no audio track"))?.rate;
+        let lane = &mut self.lanes[1];
+        if self.started.is_none() && lane.pending.len() >= MAX_EARLY_AUDIO {
+            return Err(err("no video key frame arrived"));
+        }
+        lane.pending.push(Sample { size: packet.len() as u32, dur: AAC_FRAME as u32, key: true });
+        lane.data.extend_from_slice(packet);
+        if self.started.is_some() && lane.pending.len() as u64 * AAC_FRAME as u64 >= u64::from(rate) {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Writes the final index. `duration` (nanoseconds of media time) ends the last video frame.
+    pub fn finish(mut self, duration: i64) -> Result<()> {
+        let mut flushed = Ok(());
+        if self.failed.is_none() {
+            if let Some(h) = self.held.take() {
+                let dur = ticks(duration).saturating_sub(h.t).max(1);
+                self.commit(h, dur);
+            }
+            flushed = self.flush();
+        }
+        // After a failure the index covers what reached the disk, and the duration shrinks with it.
+        let Some(started) = &self.started else {
+            return Err(flushed.err().unwrap_or(err("no video was recorded")));
+        };
+        let n = started.tracks.len();
+        let samples: Vec<&Samples> = self.lanes[..n].iter().map(|l| &l.index).collect();
+        let sealed = seal(&mut *self.out, &started.tracks, &samples, self.end, self.lanes[0].index.ticks);
+        flushed.and(sealed)
+    }
+
+    fn check(&self) -> Result<()> {
+        self.failed.map_or(Ok(()), |kind| Err(io::Error::from(kind).into()))
+    }
+
+    /// Writes the header once the first key frame has fixed the stream parameters.
+    fn start(&mut self, params: Params) -> Result<()> {
+        let size = |v: u32| u16::try_from(v).map_err(|_| err("video size too large"));
+        let (w, h) = (size(self.video.w)?, size(self.video.h)?);
+        let entry = boxes::avc1(w, h, &avc::avcc(&params)?);
+        let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h }, entry }];
+        if let Some(a) = &self.audio {
+            let entry = boxes::mp4a(a.rate, a.channels, &a.config);
+            tracks.push(Track { id: 2, scale: a.rate, kind: Kind::Audio { priming: a.priming }, entry });
+        }
+        let header = boxes::header(&tracks);
+        if let Err(e) = write_all(&mut *self.out, 0, &[&header]) {
+            return Err(self.fail(e));
+        }
+        self.end = header.len() as u64;
+        self.started = Some(Started { tracks, params });
+        Ok(())
+    }
+
+    fn commit(&mut self, h: Held, dur: u64) {
+        let lane = &mut self.lanes[0];
+        let dur = u32::try_from(dur).unwrap_or(u32::MAX);
+        lane.pending.push(Sample { size: h.data.len() as u32, dur, key: h.key });
+        lane.data.extend_from_slice(&h.data);
+    }
+
+    /// Writes everything pending as one fragment.
+    fn flush(&mut self) -> Result<()> {
+        let Some(started) = &self.started else { return Ok(()) };
+        let used: Vec<usize> = (0..started.tracks.len()).filter(|&i| !self.lanes[i].pending.is_empty()).collect();
+        if used.is_empty() {
+            return Ok(());
+        }
+        let mut runs: Vec<Run> = used
+            .iter()
+            .map(|&i| {
+                let lane = &self.lanes[i];
+                Run { id: started.tracks[i].id, dts: lane.index.ticks, samples: &lane.pending, offset: 0 }
+            })
+            .collect();
+        // The moof does not change size when the offsets get their values.
+        let mut at = boxes::moof(self.seq + 1, &runs).len() as u32 + 8;
+        let first = at;
+        for (run, &i) in runs.iter_mut().zip(&used) {
+            run.offset = at;
+            at += self.lanes[i].data.len() as u32;
+        }
+        let moof = boxes::moof(self.seq + 1, &runs);
+        let offsets: Vec<u32> = runs.iter().map(|r| r.offset).collect();
+        let head = [&moof[..], &(at - first + 8).to_be_bytes(), b"mdat"].concat();
+        let (v, a) = (&self.lanes[0].data, &self.lanes[1].data);
+        if let Err(e) = write_all(&mut *self.out, self.end, &[&head, v, a]) {
+            return Err(self.fail(e));
+        }
+        for (&i, offset) in used.iter().zip(offsets) {
+            let lane = &mut self.lanes[i];
+            lane.index.chunks.push((self.end + u64::from(offset), lane.pending.len() as u32));
+            lane.pending.drain(..).for_each(|s| lane.index.push(s));
+            lane.data.clear();
+        }
+        self.seq += 1;
+        self.end += u64::from(at);
+        Ok(())
+    }
+
+    /// Remembers that the disk refused data. What was pending is lost; the file ends at a complete fragment.
+    fn fail(&mut self, e: io::Error) -> Error {
+        self.failed = Some(e.kind());
+        self.held = None;
+        for lane in &mut self.lanes {
+            lane.pending.clear();
+            lane.data.clear();
+        }
+        e.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    /// A disk that holds `room` bytes in total; a write that does not fit is cut short and then fails.
+    struct Disk {
+        data: Rc<RefCell<Vec<u8>>>,
+        room: Rc<Cell<usize>>,
+        pos: usize,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let n = buf.len().min(self.room.get().saturating_sub(self.pos));
+            if n == 0 && !buf.is_empty() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            let mut data = self.data.borrow_mut();
+            let len = data.len().max(self.pos + n);
+            data.resize(len, 0);
+            data[self.pos..self.pos + n].copy_from_slice(&buf[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Disk {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            let SeekFrom::Start(at) = to else { unimplemented!() };
+            self.pos = at as usize;
+            Ok(at)
+        }
+    }
+
+    impl Sink for Disk {
+        fn truncate(&mut self, len: u64) -> io::Result<()> {
+            self.data.borrow_mut().truncate(len as usize);
+            Ok(())
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The top-level box types; panics unless the boxes end exactly at the end of the data.
+    fn top_level(mut b: &[u8]) -> Vec<String> {
+        let mut kinds = Vec::new();
+        while !b.is_empty() {
+            let size = match u32::from_be_bytes(b[..4].try_into().unwrap()) {
+                1 => u64::from_be_bytes(b[8..16].try_into().unwrap()) as usize,
+                n => n as usize,
+            };
+            kinds.push(String::from_utf8(b[4..8].to_vec()).unwrap());
+            b = &b[size..];
+        }
+        kinds
+    }
+
+    #[test]
+    fn a_full_disk_leaves_a_playable_file_that_finish_completes() {
+        let (data, room) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(3000)));
+        let disk = Disk { data: data.clone(), room: room.clone(), pos: 0 };
+        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, None);
+        let packet = |i: i64| {
+            let mut au =
+                if i % 5 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };
+            au.extend([0, 0, 0, 1, if i % 5 == 0 { 0x65 } else { 0x41 }]);
+            au.extend([0x55; 300]);
+            VideoPacket { pts: i * 40_000_000, key: i % 5 == 0, data: au }
+        };
+        let failure = (0..100).find_map(|i| w.video(packet(i)).err()).expect("3000 bytes cannot hold 100 frames");
+        assert!(matches!(failure, Error::Io(ref e) if e.kind() == io::ErrorKind::StorageFull));
+
+        // The file ends with a complete fragment, so it plays as it is.
+        let kinds = top_level(&data.borrow());
+        assert_eq!(kinds[..3], ["ftyp", "free", "moov"]);
+        assert!(kinds[3..].chunks(2).all(|c| c == ["moof", "mdat"]));
+        let committed = (kinds.len() - 3) / 2 * 5;
+        assert!(committed >= 5);
+
+        // Once there is room again, finish writes an index for what is on disk.
+        room.set(usize::MAX);
+        assert!(w.video(packet(99)).is_err(), "a failed writer stays failed");
+        w.finish(1_000_000_000).unwrap();
+        let bytes = data.borrow();
+        assert_eq!(top_level(&bytes), ["ftyp", "mdat", "moov"]);
+        // The first stsz belongs to the empty init segment inside the mdat.
+        let stsz = bytes.windows(4).rposition(|w| w == b"stsz").unwrap();
+        assert_eq!(u32::from_be_bytes(bytes[stsz + 12..stsz + 16].try_into().unwrap()) as usize, committed);
+    }
+}

@@ -11,6 +11,8 @@ pub enum Error {
     DeviceLost(&'static str),
     /// The recorded window was closed or the display was disconnected.
     SourceClosed,
+    /// The encoder switched to different stream parameters; the file ends here and a new one starts.
+    StreamChanged,
     /// This backend cannot run here; the caller should try the next one.
     Unsupported(String),
     Io(std::io::Error),
@@ -34,6 +36,7 @@ impl fmt::Display for Error {
             }
             Self::DeviceLost(what) => write!(f, "The {what} was disconnected or is in use by another application."),
             Self::SourceClosed => write!(f, "The recorded window or display is no longer available."),
+            Self::StreamChanged => write!(f, "The video format changed, so the recording continues in a new file."),
             Self::Unsupported(why) => write!(f, "Not supported on this computer: {why}"),
             Self::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => write!(f, "The disk is full."),
             Self::Io(e) => write!(f, "The video file could not be written: {e}"),
