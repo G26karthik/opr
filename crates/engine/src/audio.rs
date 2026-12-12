@@ -1,6 +1,7 @@
 //! Audio contracts and the mixer. Everything is 48 kHz interleaved stereo f32.
 
 use crate::Result;
+use std::collections::VecDeque;
 
 pub const RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
@@ -26,27 +27,329 @@ pub trait AacEncoder {
 ///
 /// The media clock rules: gaps become silence, and a device clock that runs fast or slow is
 /// corrected continuously by stretching blocks by at most one sample, so drift never builds up.
-pub struct Mixer {}
+pub struct Mixer {
+    sources: Vec<Source>,
+    /// Position of the next frame `pull` returns.
+    next: i64,
+}
+
+/// Blocks starting within this many frames (10 ms) of the expected position are appended; the
+/// difference is absorbed one frame per block.
+const SLIP: i64 = 480;
+/// Differences up to this many frames are ignored.
+const JITTER: i64 = 1;
+/// Shorter blocks are appended unchanged: a one-frame stretch would change their pitch too much.
+const MIN_STRETCH: usize = 64;
+/// Longest buffered span per source. It also bounds the silence a timestamp can create.
+const MAX_BUFFER: i64 = 5 * RATE as i64;
+/// Where the soft limiter starts to act.
+const KNEE: f32 = 0.8;
+
+struct Source {
+    /// Interleaved samples, starting at frame `start`.
+    buf: VecDeque<f32>,
+    start: i64,
+    /// Gain at the start of the next pull, and the gain that pull ramps to.
+    from: f32,
+    to: f32,
+}
+
+impl Source {
+    fn frames(&self) -> i64 {
+        (self.buf.len() / CHANNELS) as i64
+    }
+
+    fn end(&self) -> i64 {
+        self.start + self.frames()
+    }
+
+    /// Appends `block`, which starts at frame `pos`.
+    fn append(&mut self, pos: i64, block: &[f32]) {
+        let err = pos - self.end();
+        if self.buf.is_empty() {
+            self.start = pos;
+            self.buf.extend(block);
+        } else if err > SLIP {
+            self.buf.extend(std::iter::repeat_n(0.0, err as usize * CHANNELS));
+            self.buf.extend(block);
+        } else if err < -SLIP {
+            // The start of the block is already buffered.
+            let skip = ((-err) as usize).min(block.len() / CHANNELS);
+            self.buf.extend(&block[skip * CHANNELS..]);
+        } else {
+            let frames = block.len() / CHANNELS;
+            if err.abs() <= JITTER || frames < MIN_STRETCH {
+                self.buf.extend(block);
+            } else {
+                // The buffer lags (err > 0) or leads, so one frame more or fewer brings its end
+                // towards the block's position.
+                let len = if err > 0 { frames + 1 } else { frames - 1 };
+                self.buf.extend(resample(block, len));
+            }
+        }
+        let excess = self.buf.len().saturating_sub(MAX_BUFFER as usize * CHANNELS);
+        self.buf.drain(..excess);
+        self.start += (excess / CHANNELS) as i64;
+    }
+
+    /// Drops the frames before `pos`.
+    fn drop_before(&mut self, pos: i64) {
+        let n = (pos - self.start).clamp(0, self.frames());
+        self.buf.drain(..n as usize * CHANNELS);
+        self.start = (self.start + n).max(pos);
+    }
+}
 
 impl Mixer {
-    pub fn new(_sources: usize) -> Self {
-        todo!()
+    pub fn new(sources: usize) -> Self {
+        let source = || Source { buf: VecDeque::new(), start: 0, from: 1.0, to: 1.0 };
+        Self { sources: (0..sources).map(|_| source()).collect(), next: 0 }
     }
 
     /// `media_time` is the nanosecond position of the first sample of `block`.
-    pub fn push(&mut self, _source: usize, _media_time: i64, _block: &[f32]) {
-        todo!()
+    pub fn push(&mut self, source: usize, media_time: i64, block: &[f32]) {
+        let block = &block[..block.len() / CHANNELS * CHANNELS];
+        let pos = frame_at(media_time);
+        if pos - self.next > MAX_BUFFER {
+            return; // a broken timestamp; buffering it would silence the source until then
+        }
+        // Frames before the pulled position can no longer be heard.
+        let late = (self.next - pos).clamp(0, (block.len() / CHANNELS) as i64) as usize;
+        let samples: Vec<f32> = block[late * CHANNELS..].iter().map(|&x| if x.is_finite() { x } else { 0.0 }).collect();
+        self.sources[source].append(pos + late as i64, &samples);
     }
 
     /// Linear gain per source; 0.0 mutes.
-    pub fn set_gain(&mut self, _source: usize, _gain: f32) {
-        todo!()
+    pub fn set_gain(&mut self, source: usize, gain: f32) {
+        self.sources[source].to = gain;
     }
 
     /// Fills `out` with the next samples if they all lie before `until` (nanoseconds of media
     /// time), else returns false. The caller keeps `until` behind the clock by the latency it
     /// grants late blocks.
-    pub fn pull(&mut self, _until: i64, _out: &mut [f32]) -> bool {
-        todo!()
+    pub fn pull(&mut self, until: i64, out: &mut [f32]) -> bool {
+        let frames = (out.len() / CHANNELS) as i64;
+        let next = self.next;
+        let end = next + frames;
+        if end > frame_at(until) {
+            return false;
+        }
+        out.fill(0.0);
+        let (out_frames, _) = out.as_chunks_mut::<CHANNELS>();
+        for s in &mut self.sources {
+            for (i, frame) in out_frames.iter_mut().enumerate() {
+                let idx = next + i as i64 - s.start;
+                if (0..s.frames()).contains(&idx) {
+                    let g = s.from + (s.to - s.from) * (i + 1) as f32 / frames as f32;
+                    let k = idx as usize * CHANNELS;
+                    for (c, y) in frame.iter_mut().enumerate() {
+                        *y += g * s.buf[k + c];
+                    }
+                }
+            }
+            s.from = s.to;
+            s.drop_before(end);
+        }
+        for x in out.iter_mut() {
+            *x = limit(*x);
+        }
+        self.next = end;
+        true
+    }
+}
+
+/// Sample position of a media time in nanoseconds.
+fn frame_at(media_time: i64) -> i64 {
+    (media_time as i128 * RATE as i128 / 1_000_000_000) as i64
+}
+
+/// Linearly resamples interleaved `block` to `frames` frames, keeping its first and last frame.
+fn resample(block: &[f32], frames: usize) -> Vec<f32> {
+    let n = block.len() / CHANNELS;
+    let mut out = Vec::with_capacity(frames * CHANNELS);
+    for i in 0..frames {
+        let t = i as f64 * (n - 1) as f64 / (frames - 1) as f64;
+        let j = t as usize;
+        let k = (j + 1).min(n - 1);
+        let f = (t - j as f64) as f32;
+        for c in 0..CHANNELS {
+            let (a, b) = (block[j * CHANNELS + c], block[k * CHANNELS + c]);
+            out.push(a + (b - a) * f);
+        }
+    }
+    out
+}
+
+/// Identity up to `KNEE`; above it the magnitude approaches 1.0 with a matching slope.
+fn limit(x: f32) -> f32 {
+    let m = x.abs();
+    if m <= KNEE {
+        return x;
+    }
+    let u = (m - KNEE) / (1.0 - KNEE);
+    (KNEE + (1.0 - KNEE) * u / (1.0 + u)).copysign(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    /// Media time of frame `frame`, rounded up so that `frame_at` maps it back to `frame`.
+    fn ns(frame: i64) -> i64 {
+        (frame * 1_000_000_000 + RATE as i64 - 1) / RATE as i64
+    }
+
+    /// Interleaved 100 Hz sine at amplitude 0.5, `frames` long, starting at media time `t` (ns).
+    /// The samples come at `rate` per second, which differs from the nominal rate for a drifting device.
+    fn tone(t: i64, frames: usize, rate: f64) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|i| {
+                let s = t as f64 / 1e9 + i as f64 / rate;
+                let v = (0.5 * (TAU * 100.0 * s).sin()) as f32;
+                [v; CHANNELS]
+            })
+            .collect()
+    }
+
+    /// The tone at frame `q` of the timeline.
+    fn ideal(q: i64) -> f64 {
+        0.5 * (TAU * 100.0 * q as f64 / RATE as f64).sin()
+    }
+
+    #[test]
+    fn contiguous_blocks_pass_bit_exact_at_unity_gain() {
+        let blocks: Vec<Vec<f32>> = (0..100).map(|k| tone(ns(480 * k), 480, RATE as f64)).collect();
+        let mut m = Mixer::new(1);
+        for (k, block) in blocks.iter().enumerate() {
+            m.push(0, ns(480 * k as i64), block);
+        }
+        let mut out = vec![0.0_f32; 48_000 * CHANNELS];
+        assert!(m.pull(ns(48_000), &mut out));
+        assert!(out == blocks.concat());
+    }
+
+    #[test]
+    fn gap_is_silence_of_exact_length_at_the_right_position() {
+        let mut m = Mixer::new(1);
+        m.push(0, ns(0), &[0.5; 480 * CHANNELS]);
+        m.push(0, ns(2480), &[0.25; 480 * CHANNELS]);
+        let mut out = [9.0_f32; 2960 * CHANNELS];
+        assert!(m.pull(ns(2960), &mut out));
+        assert!(out[..480 * CHANNELS].iter().all(|&x| x == 0.5));
+        assert!(out[480 * CHANNELS..2480 * CHANNELS].iter().all(|&x| x == 0.0));
+        assert!(out[2480 * CHANNELS..].iter().all(|&x| x == 0.25));
+    }
+
+    #[test]
+    fn drift_of_200_ppm_keeps_alignment_and_sample_count() {
+        const TICKS: i64 = 6_000; // one minute of 10 ms host ticks; uncorrected drift would reach 12 ms
+        for ppm in [200.0, -200.0] {
+            // The device delivers 480 frames per block at its own rate, so its timestamps drift
+            // against the host clock that paces the pulls.
+            let device_rate = RATE as f64 * (1.0 + ppm * 1e-6);
+            let stamp = |k: i64| (k as f64 * 480.0 * 1e9 / device_rate).round() as i64;
+            let mut m = Mixer::new(1);
+            let mut chunk = [0.0_f32; 480 * CHANNELS];
+            let (mut block, mut frames, mut max_err) = (0_i64, 0_i64, 0.0_f64);
+            for tick in 0..TICKS {
+                let now = tick * 10_000_000;
+                while stamp(block) <= now {
+                    let t = stamp(block);
+                    m.push(0, t, &tone(t, 480, device_rate));
+                    block += 1;
+                }
+                // Pulls trail the host clock by 20 ms, the latency grant for late blocks.
+                while m.pull(now - 20_000_000, &mut chunk) {
+                    for f in chunk.chunks(CHANNELS) {
+                        max_err = max_err.max((f[0] as f64 - ideal(frames)).abs());
+                        frames += 1;
+                    }
+                }
+            }
+            assert_eq!(frames, 480 * (TICKS - 3));
+            // An error of 1 ms in this tone reaches 0.5 * TAU * 100 * 1e-3.
+            assert!(max_err < 0.5 * TAU * 100.0 * 1e-3, "{ppm} ppm: max error {max_err}");
+        }
+    }
+
+    #[test]
+    fn overlap_beyond_tolerance_drops_the_start_of_the_block() {
+        let mut m = Mixer::new(1);
+        m.push(0, ns(0), &[0.1; 1000 * CHANNELS]);
+        m.push(0, ns(500), &[0.3; 1000 * CHANNELS]);
+        let mut out = [0.0_f32; 1500 * CHANNELS];
+        assert!(m.pull(ns(1500), &mut out));
+        assert!(out[..1000 * CHANNELS].iter().all(|&x| x == 0.1));
+        assert!(out[1000 * CHANNELS..].iter().all(|&x| x == 0.3));
+    }
+
+    #[test]
+    fn sources_sum_and_non_finite_samples_become_silence() {
+        let mut m = Mixer::new(2);
+        m.push(0, ns(0), &[0.25; 2 * CHANNELS]);
+        m.push(1, ns(0), &[0.125, 0.125, f32::NAN, f32::INFINITY]);
+        let mut out = [0.0_f32; 2 * CHANNELS];
+        assert!(m.pull(ns(2), &mut out));
+        assert_eq!(out, [0.375, 0.375, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn late_samples_are_trimmed() {
+        let mut m = Mixer::new(1);
+        let mut silence = [0.0_f32; 1000 * CHANNELS];
+        assert!(m.pull(ns(1000), &mut silence)); // the cursor is now at frame 1000
+        m.push(0, ns(0), &[0.5; 500 * CHANNELS]); // entirely late
+        let ramp: Vec<f32> = (0..500).flat_map(|i| [i as f32 * 1e-3; CHANNELS]).collect();
+        m.push(0, ns(800), &ramp); // its first 200 frames are late
+        let mut out = [0.0_f32; 300 * CHANNELS];
+        assert!(m.pull(ns(1300), &mut out));
+        let expected: Vec<f32> = (200..500).flat_map(|i| [i as f32 * 1e-3; CHANNELS]).collect();
+        assert_eq!(out.to_vec(), expected);
+    }
+
+    #[test]
+    fn far_future_and_oversized_blocks_are_bounded() {
+        let mut m = Mixer::new(1);
+        m.push(0, i64::MAX, &[0.5; 480 * CHANNELS]);
+        m.push(0, 0, &[0.25; 480 * CHANNELS]); // the source still works
+        let mut out = [1.0_f32; 480 * CHANNELS];
+        assert!(m.pull(ns(480), &mut out));
+        assert!(out.iter().all(|&x| x == 0.25));
+
+        let mut m = Mixer::new(1);
+        let long: Vec<f32> = (0..6 * RATE as usize).flat_map(|i| [i as f32; CHANNELS]).collect();
+        m.push(0, 0, &long);
+        assert_eq!(m.sources[0].buf.len(), MAX_BUFFER as usize * CHANNELS);
+        assert_eq!(m.sources[0].buf[0], 48_000.0); // the oldest second is dropped
+    }
+
+    #[test]
+    fn mute_ramps_linearly_over_one_pull() {
+        let mut m = Mixer::new(1);
+        m.push(0, ns(0), &[0.5; 2000 * CHANNELS]);
+        let mut out = [0.0_f32; 480 * CHANNELS];
+        assert!(!m.pull(ns(479), &mut out));
+        assert!(m.pull(ns(480), &mut out));
+        m.set_gain(0, 0.0);
+        assert!(m.pull(ns(960), &mut out));
+        for (i, f) in out.chunks(CHANNELS).enumerate() {
+            let want = 0.5 * (1.0 - (i as f32 + 1.0) / 480.0);
+            assert!((f[0] - want).abs() < 1e-6, "frame {i}: {} vs {want}", f[0]);
+        }
+        assert_eq!(out[out.len() - 1], 0.0);
+        assert!(m.pull(ns(1440), &mut out));
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn limiter_is_transparent_below_the_knee_and_bounded_above() {
+        assert_eq!(limit(0.5), 0.5);
+        assert_eq!(limit(-0.8), -0.8);
+        for x in [0.81, 1.0, 2.0, 1000.0] {
+            let y = limit(x);
+            assert!(0.8 < y && y < 1.0, "{x} -> {y}");
+            assert_eq!(limit(-x), -y);
+        }
     }
 }
