@@ -2,9 +2,11 @@
 //! screen, V4L2 for cameras, the PulseAudio protocol for sound, OpenH264 and chelys-aac for encoding.
 
 mod aac;
+mod audio;
 mod x11;
 
 pub use aac::aac_encoder;
+pub use audio::{microphones, open_microphone, open_system_audio};
 
 use super::{Display, OpenH264, VideoRequest, Window};
 use crate::{
