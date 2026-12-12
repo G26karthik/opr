@@ -19,10 +19,16 @@
 use crate::frame::Rect;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+mod openh264;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {
