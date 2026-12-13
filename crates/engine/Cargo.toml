@@ -33,6 +33,7 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
 chelys-aac = "0.0.3"
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+futures-core = "0.3"
 pipewire = "0.10"
 # Blocks on the portal's async calls; MIT or Apache-2.0.
 pollster = "1"

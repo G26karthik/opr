@@ -13,6 +13,7 @@ use ashpd::desktop::{
     PersistMode, Session,
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
+use futures_core::Stream;
 use pipewire::{self as pw, spa, stream::StreamState};
 use spa::{
     buffer::meta::{MetaRegion, MetaVideoCrop},
@@ -27,10 +28,12 @@ use spa::{
 use std::{
     io::Cursor,
     os::fd::OwnedFd,
+    pin::pin,
     sync::{
         Arc, Mutex, PoisonError,
-        mpsc::{self, Sender},
+        mpsc::{self, RecvTimeoutError, Sender},
     },
+    task::{Context, Waker},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -61,7 +64,8 @@ pub struct Capture {
     seen: u64,
     quit: Option<pw::channel::Sender<()>>,
     thread: Option<JoinHandle<()>>,
-    session: Option<Session<Screencast>>,
+    /// Dropping the sender closes the session.
+    session: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
 }
 
 impl Capture {
@@ -77,6 +81,11 @@ impl Capture {
         };
         let (session, node, remote) = pollster::block_on(start(request.cursor)).map_err(portal_error)?;
         let latest = Arc::new(Mutex::new(Latest::default()));
+        let (done, done_rx) = mpsc::channel();
+        let hold = {
+            let latest = latest.clone();
+            thread::Builder::new().name("opr-portal".into()).spawn(move || hold(session, &latest, &done_rx))?
+        };
         let (quit, quit_rx) = pw::channel::channel();
         let (ready, negotiated) = mpsc::channel();
         let thread = {
@@ -96,7 +105,7 @@ impl Capture {
             seen: 0,
             quit: Some(quit),
             thread: Some(thread),
-            session: Some(session),
+            session: Some((done, hold)),
         })
     }
 
@@ -136,11 +145,28 @@ impl Drop for Capture {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        // Closing the session ends the compositor's "screen is being shared" indicator.
-        if let Some(session) = self.session.take() {
-            let _ = pollster::block_on(session.close());
+        if let Some((done, hold)) = self.session.take() {
+            drop(done);
+            let _ = hold.join();
         }
     }
+}
+
+/// Keeps the portal session until `done` is dropped. "Stop sharing" on the desktop only suspends the
+/// PipeWire stream, which also happens for other reasons; the session's signal is what tells.
+fn hold(session: Session<Screencast>, latest: &Mutex<Latest>, done: &mpsc::Receiver<()>) {
+    if let Ok(closed) = pollster::block_on(session.receive_closed()) {
+        let mut closed = pin!(closed);
+        while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(Duration::from_millis(100)) {
+            if closed.as_mut().poll_next(&mut Context::from_waker(Waker::noop())).is_ready() {
+                latest.lock().unwrap_or_else(PoisonError::into_inner).ended = true;
+                return;
+            }
+        }
+    }
+    let _ = done.recv();
+    // Ends the compositor's "screen is being shared" indicator.
+    let _ = pollster::block_on(session.close());
 }
 
 async fn start(cursor: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd)> {
@@ -165,7 +191,9 @@ async fn start(cursor: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd
 
 fn portal_error(e: ashpd::Error) -> Error {
     match e {
-        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => Error::PermissionDenied("screen"),
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
+            Error::platform("Starting screen sharing", "nothing was chosen in the system dialog")
+        }
         ashpd::Error::PortalNotFound(_) => {
             Error::Unsupported("no desktop portal with screen sharing is running".into())
         }
