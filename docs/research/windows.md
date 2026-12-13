@@ -111,5 +111,59 @@ Setup: `opr-bench gen codetyping|browserscroll|slides 1920 1080 30 10 --pix nv12
 - **AVLowLatencyMode off** on the Microsoft encoder: 62 to 68 ms latency (frame reordering) and the bytes go +19 % (scrolling) or -33 % (typing): inconsistent, keep it on.
 - Not measured: Intel, other drivers, 4K, B-frames (the contract forbids them), content other than the three scenes. Per-frame QP kept working with every adopted setting (the quantiser tests still pass).
 
+## H. Start delay and the CPU-only path (measured 2026-12-13)
+Same computer as above (Ryzen 9 8945HS, Radeon 780M, 1920x1080), process at below-normal priority while the owner's other work and other jobs ran, so absolute times vary by up to 1.5x between runs; pairs below were run back to back.
+
+**Start delay.** `Recorder::start` returns when the clock has started and the first picture is waiting; timed with temporary prints in a loop of 10 starts in one process (screen and system sound, no countdown), median and range of starts 2 to 10, the first start of the process apart:
+
+| | before | after |
+|---|---|---|
+| hardware path, first start | 829 ms | 644 ms |
+| hardware path, later | 575 ms (545-672) | 384 ms (337-499) |
+| software path, first start | 516 ms | 428 ms |
+| software path, later | 422 ms (383-461) | 252 ms (233-284) |
+
+Where the 575 ms went (hardware, later starts): system sound 33 ms, AAC 10, the capture item made twice (about 130 ms each: `GraphicsCaptureSession::IsSupported` 50 ms, `CreateForMonitor` 70 ms), D3D11 device on the Radeon 80, encoder list 36, `CoCreateInstance` of the MFT 54 to 63, its settings 41, its test frame 34, capture pool and start 25, compositor 26. The audio and the video thread ran one after the other, as did every step of opening the video. Changed: the capture item is made once and the Direct3D device is made while it is made; the encoder (with its test frame) opens while the capture and the compositor open; the video opens while the sound opens, and the clock starts only when both are ready. What is left is the encoder chain (about 185 ms), which now decides the time. Not done: listing the encoders and creating the MFT need only the adapter's id, so they could start before the device exists (about 90 ms), and `IsSupported` could be skipped when making the item works (50 ms); both need a larger change in `encode.rs` and in the error messages. One more effect of overlapping: when the headset fails, the screen has been opened for a moment and is closed again, so the capture indicator can flash.
+
+**Where the time goes on the CPU path** (1080p30, scenes from `opr-bench gen`, QP 26, 120 frames unpaced, the real `SoftMft` with `Canvas`; times per frame):
+
+| stage | all 16 threads | 2 threads of one core | 2 cores | note |
+|---|---|---|---|---|
+| BGRA to NV12, 1080p to 1080p | 0.78 ms | 0.71 | 0.59 | AVX2 |
+| 1440p to 1080p | 5.8 ms | 12.8 | 7.9 | scaling |
+| 4K to 1080p | 6.5 ms | 14.1 | 8.5 | scaling |
+| capture on WARP: frame copy, `Map` | 4.3 ms (live) | 5.2 (live) | 4.7 (live) | `Map` waits for the copy; 2.6 to 3 ms in later runs |
+| encoder, effort 50 (now), rapid motion | 8-10 ms | 20-34 ms | 24-28 | |
+| encoder, effort 50, scrolling | 6 ms | 10-18 | 11 | |
+| encoder, effort 50, typing | 4-5 ms | 8-12 | 8 | |
+
+The core is a fast one (Zen 4 with its second thread), so "2 threads of one core" is a much better computer than what the question is about; there was no slower processor to measure. The encoder is 85 to 95 % of the time at 1:1 size; the conversion matters only when the screen is scaled down (1440p, 4K), where it is a third of the frame budget on that one core. Processor time per frame, all stages, rapid motion: 31 to 38 ms at effort 50 and 18 to 23 ms at the default effort (scrolling 15 to 20 and typing 12 to 17 ms at effort 50). Setting `CODECAPI_AVEncNumWorkerThreads` (exists, accepted) to 1, 2 or 4 was never faster than the default (rapid motion on 2 cores: default 25 ms per frame, 2 threads 27, 4 threads 34, 1 thread 50) but it changes the bytes by -5 to -17 % (decoded quality not measured, reason not investigated). Memory: peak working set 108 MB and peak commit 160 MB in the offline runs, peak private 165 MB in every live run from 15 to 30 frames per second.
+
+**Effort.** At QP 26, `AVEncCommonQualityVsSpeed` has two bands on this encoder: 0 to 33 give identical bytes and time, 50 and 66 give identical bytes and time (the same as section G). Effort 50 against 0, edge-SSIM / bytes / time per frame on one core with two threads (two back-to-back repetitions) and on one thread:
+
+| scene | edge-SSIM 0 / 50 | bytes 0 to 50 | 2 threads, 0 to 50 | 1 thread, 0 to 50 |
+|---|---|---|---|---|
+| rapid motion | 0.9700 / 0.9715 | 1927619 to 1623436 (-16 %) | 12.7 to 20.5-21.2 ms | 17-19 to 31-35 ms |
+| scrolling | 0.9933 / 0.9940 | 714718 to 323261 (-55 %) | 9.3-9.6 to 11.2-11.9 ms | 10.5-12.4 to 14.7-16.1 ms |
+| typing | 0.9903 / 0.9910 | 79646 to 79547 (0 %) | 7.9-8.2 to 9.7-9.8 ms | 8.5-8.8 to 11.0-11.8 ms |
+
+So the effort that makes files smaller costs 20 to 80 % more time per frame, most on fast motion, and gives the same or slightly better quality. The effort cannot be changed while an encoder runs (set on a running encoder, with and without a key frame: bytes and time unchanged).
+
+**Where 1080p30 stops being real time** (live, `opr-bench play rapidmotion`, the recorder pinned with `LIVE_AFFINITY`, 20 s, 30 fps wanted, software path, effort 50):
+
+| recorder on | pictures recorded | encoder per frame | pictures with a wrong or missing marker |
+|---|---|---|---|
+| all threads | 593 of 593 | 8.5 ms | 70 to 103 of 593 (the hardware path: 19) |
+| 2 threads of one core | 594 of 596 (a run 20 minutes earlier, under heavier load: 417) | 22 ms | 24 to 42 |
+| 1 thread | 448 of 593 (22 fps) | 35 ms | 175 |
+
+The last column is the frame-marker count of `live.py` (a 30 Hz player seen by a 30 Hz recorder), not lost frames of the recorder: with all threads it is 70 to 103 although the recorder made 593 pictures at an even 33.4 ms (95th percentile 41 ms). Real time stops at about 1.2 of these cores for rapid motion with effort 50 (31 to 38 ms of processor time per frame at 30 fps, plus 4 to 6 ms for capture and conversion), at about 0.8 with the default effort, and at 0.6 to 0.8 for scrolling and typing. Slower machines scale linearly; no weaker processor was available, so the speed at which 1080p30 fails on a real old computer was not measured.
+
+**Degrading.** At 1 thread the recorder kept an even pace (intervals 43.8 ms median, 52 at the 95th percentile, 65 at the maximum), the file was complete and its duration matched the scene (the slow-encoder test in `session.rs` also checks sound and duration); the live tool's private memory peak was the same 165 MB as at 30 fps and growth was 133 to 143 MB/min in every run, which is start-up and the same at all speeds; a run longer than 20 s was not made, so slow growth is not excluded.
+
+**Change made.** `SoftMft` times its encode calls and, when the mean over one second of frames is more than three quarters of the frame interval, replaces the encoder once by one without the extra effort (new MFT, about 75 ms once; it starts with a key frame; SPS and PPS are byte-identical). Live, same machine and scene, effort 50 against the change: 1 thread 448 pictures (22 fps, 175 markers wrong) to 587 (29 fps, 50 wrong); 2 threads of one core 594 to 597 or 589 (that machine kept up either way, the switch fired in one of two runs and cut the encoder from 22 to 13.5 ms and the processor use from 127 % to 90 % of a core); 2 cores 487 (an hour earlier, heavier load) to 595. Cost where it fires: at a fixed QP the files are 19 % (rapid motion) to 121 % (scrolling) larger; in the live recording the bitrate rose 8 % (2700 to 2927 kbit/s, rapid motion), because the scheduler adapts the quantiser. It never fires on this machine with all threads (8.5 ms per frame).
+
+**Dirty regions** were not implemented. The conversion is 0.6 to 0.8 ms at 1:1, so there is nothing to save there; for a scaled screen (6 to 14 ms) the changed area is 92 % of the picture when scrolling, 100 % in fast motion and 3 % when typing (`opr-bench dirty`), so the heavy scenes gain nothing. Mode 1 (`ReportAndRender`) reports true rectangles, but then the pool texture may hold only the changed parts (not checked), and the rectangles of every frame the loop skips would have to be merged. Not measured: Intel and NVIDIA CPUs without AVX2, the capture on WARP of a 1440p or 4K screen, power.
+
 ## Not verified
 ROI rectangles / dirty-rect sample attributes actually fed to encoders; AVEncVideoEncodeFrameTypeQP effect; AMD/NVIDIA B-frames or HEVC; DD static-desktop timeout and cursor pixels; HDR/advanced-colour desktops (DD format would be FP16/R10G10B10A2); AAC at other bitrates' delay; iTunes-style players vs 0-delay result.

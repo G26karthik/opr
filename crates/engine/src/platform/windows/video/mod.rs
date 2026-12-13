@@ -88,7 +88,7 @@ fn open_gpu(
     // The encoder needs the longest; the capture and the compositor open meanwhile.
     let (encoder, rest) = both(
         || -> Result<_> {
-            let mut encoder = Encoder::open(Some(&gpu), size, request.fps)?;
+            let mut encoder = Encoder::open(Some(&gpu), size, request.fps, false)?;
             encoder.test()?;
             Ok(encoder)
         },
