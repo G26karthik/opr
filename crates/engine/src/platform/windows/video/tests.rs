@@ -3,7 +3,7 @@
 //! where there is no desktop or no ffmpeg.
 
 use super::*;
-use crate::{frame::Image, platform::Quality, video::VideoPacket};
+use crate::{frame::Image, platform::Quality, testing::tool, video::VideoPacket};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -40,7 +40,7 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
     static AWARE: Once = Once::new();
     // Without this the physical pixels of a scaled display are reported in logical units.
     AWARE.call_once(|| drop(unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }));
-    if ffmpeg().is_none() {
+    if tool("ffmpeg").is_none() {
         eprintln!("skipped: no ffmpeg to decode with");
         return None;
     }
@@ -50,10 +50,6 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
         return None;
     }
     Some(guard)
-}
-
-fn ffmpeg() -> Option<&'static str> {
-    ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"].into_iter().find(|f| Command::new(f).arg("-version").output().is_ok())
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -227,7 +223,7 @@ fn hint(key: bool) -> FrameHint {
 /// Decodes to RGB, reading BT.709 limited range explicitly because not every encoder tags it.
 fn decode(recording: &Recording) -> Vec<Vec<u8>> {
     let (w, h) = recording.size;
-    let mut child = Command::new(ffmpeg().unwrap())
+    let mut child = Command::new(tool("ffmpeg").unwrap())
         .args(["-v", "error", "-f", "h264", "-i", "-"])
         .args([
             "-vf",

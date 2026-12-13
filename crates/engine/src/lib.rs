@@ -26,3 +26,16 @@ pub mod timeline;
 pub mod video;
 
 pub use error::{Error, Result};
+
+/// What tests of several modules need.
+#[cfg(test)]
+mod testing {
+    use std::process::Command;
+
+    /// A media tool that tests decode with (`ffmpeg`, `ffprobe`), if one is installed.
+    pub fn tool(name: &str) -> Option<String> {
+        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()]
+            .into_iter()
+            .find(|t| Command::new(t).arg("-version").output().is_ok())
+    }
+}

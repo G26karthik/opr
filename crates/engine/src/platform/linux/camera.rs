@@ -263,10 +263,7 @@ mod tests {
 
     #[test]
     fn mjpeg_pictures_decode_to_bgra() {
-        let Some(ffmpeg) = ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"]
-            .into_iter()
-            .find(|f| Command::new(f).arg("-version").output().is_ok())
-        else {
+        let Some(ffmpeg) = crate::testing::tool("ffmpeg") else {
             return eprintln!("skipped: no ffmpeg to make a JPEG with");
         };
         let jpeg = Command::new(ffmpeg)

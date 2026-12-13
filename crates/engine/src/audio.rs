@@ -279,10 +279,7 @@ pub mod tests {
     /// Encodes a chirp at the start and one at the end, decodes with ffmpeg, and checks that both come
     /// back intact, exactly `priming` samples late, and that the silence between them costs nothing.
     pub fn check_encoder(mut encoder: Box<dyn AacEncoder>) {
-        let Some(ffmpeg) = ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"]
-            .into_iter()
-            .find(|f| Command::new(f).arg("-version").output().is_ok())
-        else {
+        let Some(ffmpeg) = crate::testing::tool("ffmpeg") else {
             eprintln!("skipped: no ffmpeg to decode with");
             return;
         };
