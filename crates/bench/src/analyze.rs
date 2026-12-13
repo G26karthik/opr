@@ -24,7 +24,7 @@ pub fn reference(scene: &Scene, n: u16, fps: f64) -> Vec<u8> {
 fn row(scene: &Scene, fps: f64, decoded: &[u8]) -> String {
     let (w, h) = (scene.w as usize, scene.h as usize);
     let Some(n) = marker::read(&decoded[..w * h], w) else { return "-1,,,,,".into() };
-    let m = metrics::frame_metrics(&reference(scene, n, fps), decoded, w, h, true);
+    let m = metrics::frame_metrics(&reference(scene, n, fps), decoded, w, h);
     format!("{n},{:.3},{:.3},{:.5},{:.5},{:.3}", m.psnr_y, m.psnr_edge, m.ssim_edge, m.gms_edge, m.psnr_uv_edge)
 }
 

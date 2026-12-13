@@ -46,7 +46,6 @@ pub struct Scene {
     pub kind: Kind,
     pub w: i32,
     pub h: i32,
-    pub seed: u64,
     inner: Box<dyn SceneImpl>,
 }
 
@@ -63,7 +62,7 @@ impl Scene {
             Kind::WebcamOverlay => Box::new(Webcam::new(w, h, seed)),
             Kind::AvSync => Box::new(crate::avsync::AvSync { w, h }),
         };
-        Scene { kind, w, h, seed, inner }
+        Scene { kind, w, h, inner }
     }
     /// Renders the whole frame (BGRA, alpha 255) into bgra with the given stride (bytes).
     pub fn render(&self, frame_index: u64, fps: f64, bgra: &mut [u8], stride: usize) {
@@ -1007,8 +1006,7 @@ impl Desktop {
                 if cov > 0 {
                     let o = ((y * cw + x) * 4) as usize;
                     // outline black (outside), inner fill white
-                    let v = if cov > 0 { (white * 255 / cov) as u8 } else { 0 };
-                    let v = 255 - v;
+                    let v = 255 - (white * 255 / cov) as u8;
                     cursor.d[o..o + 3].copy_from_slice(&[v, v, v]);
                     cursor.d[o + 3] = (cov * 255 / 9) as u8;
                 }
@@ -1372,9 +1370,6 @@ mod tests {
                         }
                     }
                     changed_frames += any as u32;
-                    if !rects.is_empty() && !any {
-                        // over-reporting allowed but not for pure static scenes
-                    }
                 }
                 std::mem::swap(&mut prev, &mut cur);
             }

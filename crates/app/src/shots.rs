@@ -147,8 +147,6 @@ fn every_view_renders() {
         BORDER_COLORS.map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).to_vec(),
     )));
     st.set_stage(desktop());
-    st.set_pic_x(0.0);
-    st.set_pic_y(0.0);
     st.set_source_items(strings(["DELL U2723QE", "Built-in display"]));
     st.set_source_name("DELL U2723QE".into());
     st.set_source_info("2560 \u{d7} 1440".into());
@@ -221,7 +219,6 @@ fn every_view_renders() {
         st.set_cameras(strings(Vec::<String>::new()));
         st.set_camera_on(false);
         st.set_strip_open(false);
-        st.set_camera_on(false);
         st.set_bubble_visible(false);
         shoot("home-window-long-no-camera", 1.0);
         st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));

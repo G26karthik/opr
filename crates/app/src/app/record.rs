@@ -5,6 +5,7 @@ use crate::{
     controller::{COUNTDOWN, Done, Effect, Event, Phase},
     files,
     hotkeys::Action,
+    settings::SourceKind,
 };
 use opr_engine::{
     Result as EngineResult,
@@ -33,7 +34,6 @@ pub struct Live {
     recorder: Option<Recorder>,
     /// winit rewrites the window style whenever its flags change, so the tool-window style is applied after the show settles.
     float: Timer,
-    muted: bool,
     /// Numbers the opening of the recorder, so that one abandoned by the user can be told from the current one.
     start_id: u64,
     /// The warning the user closed, so that the same text does not return.
@@ -90,27 +90,23 @@ impl App {
         if phase == Phase::Picking || self.picking() {
             return self.finish_pick(false);
         }
+        let (needs_area, countdown) = {
+            let s = self.settings.borrow();
+            (s.source == SourceKind::Area && s.area.is_none(), s.countdown)
+        };
         if phase == Phase::Idle {
             // Displays come and go; what is recorded must be what is connected now.
             self.refresh_displays();
-            if let Some(problem) = self.cannot_start() {
+            // With no area yet, the selector comes first.
+            if !needs_area && let Some(problem) = self.cannot_start() {
                 self.notice(&problem);
                 return;
             }
         }
-        let s = self.settings.borrow();
-        let event = Event::Toggle {
-            needs_area: s.source == crate::settings::SourceKind::Area && s.area.is_none(),
-            countdown: s.countdown,
-        };
-        drop(s);
-        self.dispatch(event);
+        self.dispatch(Event::Toggle { needs_area, countdown });
     }
 
     fn cannot_start(&self) -> Option<String> {
-        if self.settings.borrow().source == crate::settings::SourceKind::Area && self.settings.borrow().area.is_none() {
-            return None; // the selector comes first
-        }
         if self.source().is_none() {
             return Some("Choose a window to record first.".into());
         }
@@ -267,7 +263,6 @@ impl App {
         // Written before the recording starts, so that even a crash leaves a way to repair the file.
         self.update(|s| s.active = Some(output.clone()));
         self.flush();
-        self.recording.borrow_mut().muted = false;
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
         self.toolbar.set_has_microphone(s.microphone_on);
@@ -419,12 +414,11 @@ impl App {
     }
 
     fn toggle_mute(&self) {
-        let mut live = self.recording.borrow_mut();
-        live.muted = !live.muted;
-        if let Some(recorder) = &live.recorder {
-            recorder.mute_microphone(live.muted);
+        let muted = !self.toolbar.get_muted();
+        if let Some(recorder) = &self.recording.borrow().recorder {
+            recorder.mute_microphone(muted);
         }
-        self.toolbar.set_muted(live.muted);
+        self.toolbar.set_muted(muted);
     }
 
     /// Shows or hides the camera in the picture; the bubble follows.

@@ -143,7 +143,7 @@ fn cmd_speed(a: &Args) {
         let t1 = Instant::now();
         bgra_to_yuv(&bgra, w * 4, w, h, Range::Limited, false, &mut yuv);
         tr.push((t1 - t0).as_secs_f64() * 1e3);
-        tc.push((t1.elapsed()).as_secs_f64() * 1e3);
+        tc.push(t1.elapsed().as_secs_f64() * 1e3);
     }
     let st = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -209,7 +209,7 @@ fn cmd_metric(a: &Args) {
                         let mut yuv = vec![0u8; fsz];
                         scene.render(base + i as u64, fps, &mut bgra, w * 4);
                         bgra_to_yuv(&bgra, w * 4, w, h, range, false, &mut yuv);
-                        metrics::frame_metrics(&yuv, dec, w, h, true)
+                        metrics::frame_metrics(&yuv, dec, w, h)
                     })
                 })
                 .collect();

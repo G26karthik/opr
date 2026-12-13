@@ -128,10 +128,6 @@ impl Img {
         let (w, h) = (self.w, self.h);
         Canvas { d: &mut self.d, stride: (w * 4) as usize, w, h }
     }
-    pub fn px(&self, x: i32, y: i32) -> [u8; 4] {
-        let o = ((y * self.w + x) * 4) as usize;
-        [self.d[o], self.d[o + 1], self.d[o + 2], self.d[o + 3]]
-    }
 }
 
 pub struct Canvas<'a> {

@@ -221,7 +221,6 @@ export component Home inherits VerticalLayout {
                 height: 72px;
                 Shutter {
                     x: (parent.width - self.width) / 2;
-                    enabled: !State.busy;
                     label: "Record";
                     clicked => { State.record(); }
                 }

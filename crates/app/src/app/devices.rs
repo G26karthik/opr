@@ -51,11 +51,11 @@ impl Devices {
     }
 }
 
-/// The first entry of a device list is the system default, which has the empty id.
 fn names(devices: &[Device]) -> impl Iterator<Item = String> + '_ {
     devices.iter().map(|d| d.name.clone())
 }
 
+/// The first entry of a device list is the system default, which has the empty id.
 fn index_of(devices: &[Device], id: &str) -> i32 {
     devices.iter().position(|d| d.id == id && !id.is_empty()).unwrap_or(0) as i32
 }

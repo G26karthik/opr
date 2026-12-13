@@ -190,12 +190,10 @@ impl App {
         st.set_folder_short(files::short_path(&self.folder()).into());
         st.set_cursor(s.cursor);
         st.set_countdown(s.countdown);
-        st.set_hint(s.shortcuts.record.clone().into());
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
             BORDER_COLORS.iter().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).collect::<Vec<_>>(),
         )));
-        st.set_shortcuts(strings([s.shortcuts.record, s.shortcuts.pause, s.shortcuts.camera]));
         self.push_look();
         self.push_presets();
         self.push_devices();
@@ -326,10 +324,6 @@ impl App {
         self.mark_stage_dirty();
     }
 
-    fn show_level(&self, level: f32) {
-        self.state().set_level(level);
-    }
-
     /// Listens to the microphone while it is on and the application is idle on screen.
     fn sync_meter(&self) {
         let (on, device) = {
@@ -339,7 +333,7 @@ impl App {
         let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle && self.ui.window().is_visible();
         *self.meter.borrow_mut() = (on && idle).then(|| meter::Meter::start(device));
         if !(on && idle) {
-            self.show_level(0.0);
+            self.state().set_level(0.0);
         }
     }
 

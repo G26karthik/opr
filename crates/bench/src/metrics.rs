@@ -34,8 +34,8 @@ fn sobel(p: &[u8], w: usize, x: usize, y: usize) -> (i32, i32) {
     (gx, gy)
 }
 
-/// r, d: full frames in NV12 or I420 layout; chroma compared as interleaved (nv12) when nv12==true.
-pub fn frame_metrics(r: &[u8], d: &[u8], w: usize, h: usize, nv12: bool) -> FrameMetrics {
+/// r, d: full NV12 frames (chroma interleaved).
+pub fn frame_metrics(r: &[u8], d: &[u8], w: usize, h: usize) -> FrameMetrics {
     let (ry, rc) = r.split_at(w * h);
     let (dy, dc) = d.split_at(w * h);
     let sse_all: u64 = ry.iter().zip(dy).map(|(&a, &b)| ((a as i32 - b as i32).pow(2)) as u64).sum();
@@ -87,8 +87,7 @@ pub fn frame_metrics(r: &[u8], d: &[u8], w: usize, h: usize, nv12: bool) -> Fram
             // chroma 4x4 samples per plane
             for y in y0 / 2..y0 / 2 + 4 {
                 for x in x0 / 2..x0 / 2 + 4 {
-                    let (iu, iv) = if nv12 { (y * w + 2 * x, y * w + 2 * x + 1) } else { (y * (w / 2) + x, (h / 2) * (w / 2) + y * (w / 2) + x) };
-                    for i in [iu, iv] {
+                    for i in [y * w + 2 * x, y * w + 2 * x + 1] {
                         let e = rc[i] as i32 - dc[i] as i32;
                         sse_c += (e * e) as u64;
                         n_c += 1;
