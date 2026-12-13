@@ -285,7 +285,7 @@ fn a_changed_video_format_continues_in_a_second_file() {
     let path = output("format");
     let recorder = Recorder::start(Config {
         microphone: tone(u32::MAX),
-        ..config(&path, Box::new(|| Ok(Box::new(Replay { other_format_at: 15, ..replay() }))))
+        ..config(&path, Box::new(|| Ok(Box::new(Replay { other_format_at: 8, ..replay() }))))
     })
     .unwrap();
     sleep(Duration::from_millis(1200));
@@ -294,7 +294,7 @@ fn a_changed_video_format_continues_in_a_second_file() {
     let recording = recorder.stop().unwrap();
     assert_eq!(recording.files, [path.clone(), path.with_file_name("out (2).mp4")]);
     if let (Some(first), Some(second)) = (probe(&recording.files[0], "v"), probe(&recording.files[1], "v")) {
-        assert!(first.1 == 15 && close(first.0 + second.0, duration, 0.1), "{first:?} {second:?} {duration}");
+        assert!(first.1 == 8 && close(first.0 + second.0, duration, 0.1), "{first:?} {second:?} {duration}");
     }
 }
 

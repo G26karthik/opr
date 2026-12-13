@@ -160,6 +160,7 @@ def points(box, w, scale):
 
 
 def main_check():
+    run("osascript", "-e", 'tell application "Finder" to activate')  # an earlier test may have left no program in front
     focus = front()
     verdict("a program is in front before", bool(focus), focus)
     e = Example("bubble")
