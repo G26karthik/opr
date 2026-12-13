@@ -98,7 +98,8 @@ impl App {
             (s.source, s.area.clone(), s.display.clone())
         };
         let d = self.devices.borrow();
-        let size = |r: Option<Rect>| r.map(|r| format!("{} \u{d7} {}", r.w, r.h)).unwrap_or_default();
+        let size =
+            |r: Option<Rect>| r.filter(|r| r.w > 0).map(|r| format!("{} \u{d7} {}", r.w, r.h)).unwrap_or_default();
         match kind {
             crate::settings::SourceKind::Screen => {
                 let at = d.displays.iter().position(|x| x.id == display).unwrap_or(0);
@@ -169,6 +170,9 @@ impl App {
                 if app.stage.borrow().generation == generation {
                     match picture {
                         Some((pixels, size)) => app.stage_ready(slint::Image::from_rgba8(pixels), size),
+                        None if app.state().get_portal() => {
+                            app.stage_failed("Your desktop asks what to record when you press Record.");
+                        }
                         None => app.stage_failed("A preview is not available."),
                     }
                 }

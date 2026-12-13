@@ -40,19 +40,11 @@ pub fn merge_dirty(seen: &mut Option<Vec<Rect>>, new: Option<Vec<Rect>>) {
         (Some(rects), Some(new)) => {
             rects.extend(new);
             if rects.len() > MAX_DIRTY {
-                *rects = vec![bounds(rects)];
+                *rects = vec![Rect::bounds(rects)];
             }
         }
         _ => *seen = None,
     }
-}
-
-fn bounds(rects: &[Rect]) -> Rect {
-    let x0 = rects.iter().map(|r| r.x).min().unwrap_or(0);
-    let y0 = rects.iter().map(|r| r.y).min().unwrap_or(0);
-    let x1 = rects.iter().map(|r| r.x + r.w as i32).max().unwrap_or(0);
-    let y1 = rects.iter().map(|r| r.y + r.h as i32).max().unwrap_or(0);
-    Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
 }
 
 /// Rewrites length-prefixed NAL units (AVCC, what VideoToolbox produces) as Annex B start codes.

@@ -204,6 +204,8 @@ impl App {
         self.devices.borrow_mut().preview = None;
         match Preview::open(camera, layout, area, moved) {
             Ok(preview) => self.devices.borrow_mut().preview = Some((source, preview)),
+            // No floating bubble on this system; the camera is still recorded where the stage shows it.
+            Err(opr_engine::Error::Unsupported(_)) => {}
             Err(e) => self.notice(&e.to_string()),
         }
     }

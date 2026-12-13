@@ -95,6 +95,11 @@ pub fn float_window(window: u64) -> Result<()> {
     set_capturable(window, false)
 }
 
+/// The application's windows can be kept out of the recording (Windows 10 version 2004 and later).
+pub fn can_hide_windows() -> bool {
+    true
+}
+
 /// Whether screen capture, and so a recording or a screenshot, contains the window.
 pub fn set_capturable(window: u64, capturable: bool) -> Result<()> {
     let affinity = if capturable { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };

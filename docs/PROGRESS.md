@@ -8,6 +8,7 @@ Resume here. Update after every step.
   CPU canvas, session. Independently reviewed; every finding fixed with a regression test.
 - Windows: complete. Hardware path (WGC, D3D11, Media Foundation) and CPU-only path, recorded on real hardware.
 - Linux: X11 recorded under Xvfb; Wayland portal and V4L2 compiled only. macOS: type-checked and linted only, never run.
+  Application: builds and runs on Linux (wt/linuxapp, see research/macos-linux.md), checks and lints for macOS.
 - Application: complete on Windows. Packaging, CI and release workflows written, never run on GitHub.
 - Benchmark tooling (crates/bench, scripts/live.py) incl. OBS 33.0.3 and ffmpeg; a first full matrix ran on 2026-12-13
   (worktree livebench, crates/bench/results/live_raw.csv, not committed: taken before pacing and silence changes).

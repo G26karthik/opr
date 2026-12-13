@@ -99,7 +99,7 @@ export component Home inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        Tabs {
+        if !State.portal: Tabs {
             width: 264px;
             label: "What to record";
             model: ["Screen", "Window", "Area"];

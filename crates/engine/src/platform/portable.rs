@@ -1,7 +1,7 @@
-//! Shell integration for the systems that have no dedicated implementation yet.
+//! Shell integration and the fallbacks of the systems that cannot keep a window out of the recording.
 
-use crate::{Error, Result};
-use std::{path::Path, process::Command};
+use crate::{Error, Result, camera::CameraLayout, frame::Rect, video::Camera};
+use std::{path::Path, process::Command, sync::Arc};
 
 const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
 
@@ -19,8 +19,9 @@ pub fn reveal(path: &Path) -> Result<()> {
     }
 }
 
-pub fn copy_file(_: &Path) -> Result<()> {
-    Err(Error::Unsupported("copying a file to the clipboard".into()))
+pub fn free_space(path: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(super::existing_dir(path)).ok()?;
+    Some(s.f_bavail * s.f_frsize)
 }
 
 pub fn float_window(_: u64) -> Result<()> {
@@ -31,6 +32,28 @@ pub fn set_capturable(_: u64, _: bool) -> Result<()> {
     Ok(())
 }
 
+/// ScreenCaptureKit leaves out the application's own windows; X11 and Wayland cannot.
+pub fn can_hide_windows() -> bool {
+    cfg!(target_os = "macos")
+}
+
 pub fn check_media() -> Result<()> {
     Ok(())
+}
+
+/// There is no floating camera bubble here: on X11 and Wayland it would be recorded twice, and
+/// macOS has none yet. The camera is still recorded, and the stage shows where.
+pub enum Preview {}
+
+impl Preview {
+    pub fn open(
+        _: Arc<dyn Camera>,
+        _: CameraLayout,
+        _: Box<dyn Fn() -> Option<Rect> + Send>,
+        _: Box<dyn Fn(CameraLayout) + Send>,
+    ) -> Result<Self> {
+        Err(Error::Unsupported("a floating camera preview".into()))
+    }
+
+    pub fn set_layout(&self, _: CameraLayout) {}
 }

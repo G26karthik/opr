@@ -3,7 +3,7 @@
 use crate::{
     Error, Result,
     frame::{Image, Rect},
-    platform::{Display, Source, Window},
+    platform::{Display, Source, Window, locate},
 };
 use std::{collections::HashMap, mem, ptr, slice};
 use windows::{
@@ -103,17 +103,14 @@ pub fn windows() -> Result<Vec<Window>> {
 /// minimised, hidden or gone.
 pub fn source_rect(source: &Source) -> Option<Rect> {
     let _physical = Physical::enter();
-    match source {
-        Source::Display(id) => display_rect(id),
-        Source::Region(id, r) => display_rect(id).map(|d| Rect { x: d.x + r.x, y: d.y + r.y, ..*r }),
-        Source::Window(id) => {
-            let hwnd = HWND(*id as _);
-            let gone = !unsafe { IsWindow(Some(hwnd)) }.as_bool()
-                || unsafe { IsIconic(hwnd) }.as_bool()
-                || !unsafe { IsWindowVisible(hwnd) }.as_bool();
-            if gone { None } else { frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0) }
-        }
-    }
+    let window = |id| {
+        let hwnd = HWND(id as _);
+        let gone = !unsafe { IsWindow(Some(hwnd)) }.as_bool()
+            || unsafe { IsIconic(hwnd) }.as_bool()
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+        if gone { None } else { frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0) }
+    };
+    locate(source, display_rect, window)
 }
 
 /// An opaque copy of the display as it looks now.

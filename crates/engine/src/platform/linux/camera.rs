@@ -5,13 +5,13 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame},
+    video::{Camera, CameraFrame, Latest},
 };
 use std::{
     cmp::Reverse,
     io::ErrorKind,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     },
@@ -131,7 +131,7 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     } else {
         id.to_owned()
     };
-    let shared = Arc::new(Mutex::new(None));
+    let shared = Arc::new(Latest::default());
     let stop = Arc::new(AtomicBool::new(false));
     let (ready, started) = mpsc::channel();
     let thread = {
@@ -145,8 +145,6 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     }
 }
 
-type Latest = Mutex<Option<(u64, Arc<CameraFrame>)>>;
-
 struct Webcam {
     latest: Arc<Latest>,
     stop: Arc<AtomicBool>,
@@ -155,7 +153,7 @@ struct Webcam {
 
 impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
-        self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.latest.get()
     }
 }
 
@@ -197,22 +195,20 @@ fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Resu
         Err(e) => return drop(ready.send(Err(e))),
     };
     let _ = ready.send(Ok(()));
-    let mut count = 0;
     while !stop.load(Relaxed) {
         match stream.next() {
             Ok((data, meta)) => {
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
                 if let Some(frame) = picture(kind, data, format.width, format.height, format.stride as usize) {
-                    count += 1;
-                    *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((count, Arc::new(frame)));
+                    latest.publish(Arc::new(frame));
                 }
             }
             Err(e) if e.kind() == ErrorKind::TimedOut => {}
             Err(_) => break,
         }
     }
-    *latest.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    latest.clear();
 }
 
 fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<CameraFrame> {

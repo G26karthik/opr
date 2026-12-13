@@ -5,7 +5,10 @@ use crate::{
     frame::{FrameView, Layer, Nv12, PixelFormat},
     platform::Quality,
 };
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 /// Output size for a source: never enlarged, capped by quality, even in both dimensions.
 pub fn output_size(source: (u32, u32), quality: Quality, software: bool) -> (u32, u32) {
@@ -88,6 +91,43 @@ impl CameraFrame {
     }
 }
 
+/// The newest picture of a webcam, shared by its capture thread and every reader.
+#[derive(Default)]
+pub struct Latest(Mutex<Slot>);
+
+#[derive(Default)]
+struct Slot {
+    /// Counts pictures for good, also across a `clear`.
+    number: u64,
+    frame: Option<(Arc<CameraFrame>, Instant)>,
+}
+
+impl Latest {
+    /// A picture older than this is not shown: the device stalled without reporting an error.
+    const STALE: Duration = Duration::from_secs(2);
+
+    pub fn publish(&self, frame: Arc<CameraFrame>) {
+        let mut slot = self.lock();
+        slot.number += 1;
+        slot.frame = Some((frame, Instant::now()));
+    }
+
+    /// Hides the overlay instead of freezing it, e.g. when the device is gone.
+    pub fn clear(&self) {
+        self.lock().frame = None;
+    }
+
+    /// The newest picture and its number; `None` when there is none or it is stale.
+    pub fn get(&self) -> Option<(u64, Arc<CameraFrame>)> {
+        let slot = self.lock();
+        slot.frame.as_ref().filter(|(_, at)| at.elapsed() < Self::STALE).map(|(frame, _)| (slot.number, frame.clone()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A screen source that delivers CPU-readable frames, for `SoftwarePath`.
 pub trait CpuCapture {
     /// Lends the newest frame, if there is one since the last call. Never blocks.
@@ -105,6 +145,21 @@ pub trait Nv12Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {
+        let frame = || Arc::new(CameraFrame { format: PixelFormat::Nv12, w: 2, h: 2, stride: 2, data: vec![0; 6] });
+        let latest = Latest::default();
+        assert!(latest.get().is_none());
+        latest.publish(frame());
+        assert_eq!(latest.get().map(|l| l.0), Some(1));
+        latest.clear();
+        assert!(latest.get().is_none());
+        latest.publish(frame());
+        assert_eq!(latest.get().map(|l| l.0), Some(2));
+        latest.lock().frame.as_mut().unwrap().1 -= Latest::STALE;
+        assert!(latest.get().is_none());
+    }
 
     #[test]
     fn output_is_even_capped_and_never_enlarged() {

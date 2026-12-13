@@ -15,6 +15,10 @@ resvg = { version = "0.51", default-features = false }
 yuv = "0.8"
 serde = { version = "1", features = ["derive"] }
 
+# statvfs on Linux and macOS; memfd, clock_gettime and setpriority on Linux, all as safe calls.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Software H.264 built from source (needs nasm).
 openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
@@ -22,8 +26,6 @@ openh264 = { version = "0.9.10", default-features = false, features = ["source"]
 openh264-sys2 = { version = "0.9.10", default-features = false, features = ["source"] }
 # X11 capture without unsafe code: memfd + XShm, XDamage dirty rectangles, XFixes cursor.
 x11rb = { version = "0.14", features = ["shm", "damage", "xfixes", "randr"] }
-# memfd, statvfs, clock_gettime and setpriority as safe calls.
-rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Pure-Rust AAC-LC encoder (MIT); the only candidate that was fast and as good as ffmpeg's.
