@@ -81,6 +81,8 @@ class Player:
         ready = Lines(self.proc.stdout).wait("READY", 30)
         if not ready:
             self.close()
+            if lp.idle_seconds() < MIN_IDLE:
+                raise InputAbort("input from the owner")
             raise RuntimeError("player did not start")
         self.ready = ready[0]
 
