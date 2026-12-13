@@ -110,6 +110,8 @@ impl App {
         // Looking at the application again is the moment to take a fresh picture of the screen.
         self.ui.window().on_winit_window_event(|_, event| {
             if matches!(event, slint::winit_030::winit::event::WindowEvent::Focused(true)) {
+                #[cfg(target_os = "linux")]
+                with_app(|app| app.make_room_for_title_bar());
                 // Displays may have been unplugged or changed their resolution while we were away.
                 with_app(|app| {
                     app.refresh_displays();
@@ -122,9 +124,12 @@ impl App {
             let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
         });
-        match Hotkeys::new(|action| on_ui(move |app| app.hotkey(action))) {
-            Ok(hotkeys) => *self.hotkeys.borrow_mut() = Some(hotkeys),
-            Err(e) => self.state().set_notice(format!("Global shortcuts are unavailable: {e}").into()),
+        // On Wayland they would fire only while an X11 application has the focus, so there are none.
+        if !portal {
+            match Hotkeys::new(|action| on_ui(move |app| app.hotkey(action))) {
+                Ok(hotkeys) => *self.hotkeys.borrow_mut() = Some(hotkeys),
+                Err(e) => self.state().set_notice(format!("Global shortcuts are unavailable: {e}").into()),
+            }
         }
         self.apply_shortcuts();
         if let Err(e) = opr_engine::platform::check_media() {
@@ -132,8 +137,28 @@ impl App {
                 "Recording is not possible: {e}. Install the Media Feature Pack from Windows optional features."
             ));
         }
+        // Ties the windows to the desktop entry, for the name and the icon in the dock.
+        let _ = slint::set_xdg_app_id("dev.opr.recorder");
         let _ = self.ui.show();
         self.start_workers();
+    }
+
+    /// On Wayland winit sends the size limits before it adds its title bar, and the desktop then takes
+    /// the height of the bar from the contents. Sent again now, the limits include the bar.
+    #[cfg(target_os = "linux")]
+    fn make_room_for_title_bar(&self) {
+        use slint::winit_030::{WinitWindowAccessor, winit::dpi::LogicalSize};
+        let window = self.ui.window();
+        let size = slint::LogicalSize::new(
+            window.size().to_logical(window.scale_factor()).width,
+            self.ui.get_content_height(),
+        );
+        window.with_winit_window(|w| {
+            let limit = Some(LogicalSize::new(size.width, size.height));
+            w.set_min_inner_size(limit);
+            w.set_max_inner_size(limit);
+        });
+        window.set_size(size);
     }
 
     /// Saves now; used on exit and before a recording starts.

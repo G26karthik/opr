@@ -17,7 +17,7 @@ export component Stage inherits Rectangle {
     background: Theme.surface;
     clip: true;
     Image { x: State.pic-x; y: State.pic-y; width: State.pic-w; height: State.pic-h; source: State.stage; image-fit: fill; accessible-role: none; }
-    if State.stage-note != "": Text {
+    if State.stage-note != "" && !playable: Text {
         width: parent.width - 48px;
         x: 24px;
         height: parent.height;

@@ -256,8 +256,8 @@ export component Settings inherits VerticalLayout {
                 Button { text: "Apply"; accessible-label: "Apply " + name; cross-axis-self-alignment: center; clicked => { State.apply-preset(i); } }
                 IconButton { glyph: Glyph.trash; label: "Delete " + name; cross-axis-self-alignment: center; clicked => { State.delete-preset(i); } }
             }
-            Heading { text: "Shortcuts"; }
-            for label[i] in ["Start or stop recording", "Pause or resume", "Show or hide the camera"]: Row {
+            if !State.portal: Heading { text: "Shortcuts"; }
+            for label[i] in State.portal ? [] : ["Start or stop recording", "Pause or resume", "Show or hide the camera"]: Row {
                 label: label;
                 help: State.shortcut-problems[i];
                 ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }

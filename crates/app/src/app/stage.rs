@@ -168,7 +168,10 @@ impl App {
                     match picture {
                         Some((pixels, size)) => app.stage_ready(slint::Image::from_rgba8(pixels), size),
                         None if app.state().get_portal() => {
-                            app.stage_failed("Your desktop asks what to record when you press Record.");
+                            app.stage_failed(
+                                "Your desktop asks what to record when you press Record. To stop, open OPR again or \
+                                 end the screen sharing in your desktop's panel.",
+                            );
                         }
                         None => app.stage_failed("A preview is not available."),
                     }
