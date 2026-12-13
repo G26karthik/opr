@@ -19,7 +19,7 @@ use crate::{
     soft::SoftwarePath,
     video::{CpuCapture, VideoPath, output_size},
 };
-use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
+use ashpd::zbus;
 use std::{
     sync::mpsc::{Sender, channel},
     thread,
@@ -37,7 +37,7 @@ pub fn prioritize_thread() {
     let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -10);
 }
 
-/// Asks the desktop not to sleep and not to darken the screen, until dropped. Desktops without a portal do not answer.
+/// Asks the desktop not to darken the screen and not to sleep, until dropped.
 pub struct Awake(#[allow(dead_code)] Sender<()>);
 
 pub fn keep_awake() -> Awake {
@@ -45,11 +45,13 @@ pub fn keep_awake() -> Awake {
     // Its own thread: the desktop may take its time, or never answer.
     thread::spawn(move || {
         pollster::block_on(async {
-            let options = InhibitOptions::default().set_reason("Recording the screen");
-            let flags = InhibitFlags::IDLE | InhibitFlags::SUSPEND;
-            let request = InhibitProxy::new().await?.inhibit(None, flags, options).await?;
-            let _ = dropped.recv();
-            request.close().await
+            // Not the portal's Inhibit: GNOME ignores it, without saying so, from a program that was not installed.
+            let name = "org.freedesktop.ScreenSaver";
+            let bus = zbus::Connection::session().await?;
+            let reason = ("OPR", "Recording the screen");
+            bus.call_method(Some(name), "/org/freedesktop/ScreenSaver", Some(name), "Inhibit", &reason).await?;
+            let _ = dropped.recv(); // the request ends with the connection
+            zbus::Result::Ok(())
         })
     });
     Awake(held)
