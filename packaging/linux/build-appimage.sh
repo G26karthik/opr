@@ -3,7 +3,7 @@
 # architecture in APPIMAGETOOL:
 #   APPIMAGETOOL=/path/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh <opr binary> <version> <x86_64|aarch64> <output dir>
 #
-# Build on the oldest supported Ubuntu (22.04): the binary needs the glibc of the build host or newer.
+# Build on the oldest supported Ubuntu (24.04): the binary needs the glibc of the build host (2.39) or newer.
 #
 # Bundled: the opr binary, the desktop entry, the AppStream metadata and the icon.
 # Deliberately not bundled, and taken from the host:
