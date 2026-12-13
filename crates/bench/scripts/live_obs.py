@@ -115,7 +115,7 @@ class Obs:
                    "uuid": "00000000-0000-4000-8000-000000000003", "enabled": True, "settings": {"device_id": "default"},
                    "mixers": 255, "muted": False, "volume": 1.0}
         return {"current_scene": "Scene", "current_program_scene": "Scene", "scene_order": [{"name": "Scene"}], "name": "livebench",
-                "sources": [display, scene, desktop], "groups": [], "quick_transitions": [], "transitions": [], "DesktopAudioDevice1": "Desktop Audio"}
+                "sources": [display, scene], "groups": [], "quick_transitions": [], "transitions": [], "DesktopAudioDevice1": desktop}
 
     # -- driver interface ---------------------------------------------------
     def launch(self, out, fps):

@@ -99,7 +99,7 @@ fn hardware(vendor: u32, pending: Pending) -> Hardware {
         .find(|a| unsafe { a.GetDesc1() }.unwrap().VendorId == vendor)
         .expect("there is an adapter of this vendor");
     let gpu = Gpu::on(&adapter).unwrap();
-    let mut encoder = Encoder::open(Some(&gpu), SIZE, FPS).unwrap();
+    let mut encoder = Encoder::open(Some(&gpu), SIZE, FPS, false).unwrap();
     encoder.test().unwrap();
     let composer = Composer::new(&gpu, SIZE).unwrap();
     let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;

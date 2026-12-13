@@ -47,6 +47,9 @@ impl Silence {
     /// A stereo AAC-LC frame without any spectrum.
     const PACKET: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
     const REMEMBERED: usize = 64;
+    /// Three steps of 16-bit samples, -81 dBFS. Windows dithers an output that some program keeps open, also
+    /// while nothing plays, with peaks of up to two steps.
+    const INAUDIBLE: f32 = 3.0 / 32768.0;
 
     pub fn new(priming: u32) -> Self {
         Self { priming: priming.into(), recent: VecDeque::new(), blocks: 0, packets: 0 }
@@ -54,8 +57,7 @@ impl Silence {
 
     /// Notes a block on its way into the encoder.
     pub fn block(&mut self, pcm: &[f32]) {
-        // Half a step of the 16-bit samples that encoders take.
-        self.recent.push_back(pcm.iter().all(|s| s.abs() < 1.5e-5));
+        self.recent.push_back(pcm.iter().all(|s| s.abs() < Self::INAUDIBLE));
         self.blocks += 1;
         if self.recent.len() > Self::REMEMBERED {
             self.recent.pop_front();
@@ -327,6 +329,19 @@ pub mod tests {
             assert_eq!(lag - at, priming as usize, "chirp at {at}");
             assert!(score(lag) > 0.9 * energy, "chirp at {at} is damaged: {} of {energy}", score(lag));
         }
+    }
+
+    #[test]
+    fn the_dither_of_a_sound_card_is_silence_and_a_whisper_is_not() {
+        let packet = |level: f32| {
+            let mut silence = Silence::new(0);
+            let noise: Vec<f32> = (0..AAC_FRAME * CHANNELS).map(|i| [level, -level, 0.0][i % 3]).collect();
+            (0..8).for_each(|_| silence.block(&noise));
+            (0..4).map(|_| silence.packet(vec![0; 300]).len()).last()
+        };
+        // Measured on a laptop whose output was open and played nothing: peaks of 1.6 steps of 16 bits.
+        assert_eq!(packet(2.0 / 32768.0), Some(6));
+        assert_eq!(packet(10f32.powf(-60.0 / 20.0)), Some(300));
     }
 
     /// Media time of frame `frame`, rounded up so that `frame_at` maps it back to `frame`.
