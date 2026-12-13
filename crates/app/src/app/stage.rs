@@ -1,6 +1,6 @@
 //! The stage: a miniature of what will be recorded, with the live camera bubble where it will be.
 
-use super::{App, native_id, on_ui, strings};
+use super::{App, native_id, on_ui, rgba, strings};
 use crate::{controller::Phase, selector, settings::SourceKind};
 use opr_engine::{
     camera::CameraRenderer,
@@ -120,7 +120,7 @@ impl App {
             }
             SourceKind::Area => {
                 st.set_source_items(strings(Vec::<String>::new()));
-                let text = area.map(|a| format!("{} \u{d7} {}", a.w, a.h));
+                let text = area.map(|a| selector::size_text(Rect { x: a.x, y: a.y, w: a.w, h: a.h }));
                 st.set_source_name(text.clone().unwrap_or_else(|| "No area chosen yet".into()).into());
                 st.set_source_info(text.unwrap_or_default().into());
             }
@@ -250,11 +250,7 @@ impl App {
         let Some(layer) = layer else { return st.set_bubble_visible(false) };
         let (w, h) = (layer.image.w, layer.image.h);
         stage.sprite = (w, h);
-        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
-        for (out, bgra) in pixels.make_mut_slice().iter_mut().zip(layer.image.data.as_chunks::<4>().0) {
-            *out = Rgba8Pixel::new(bgra[2], bgra[1], bgra[0], bgra[3]);
-        }
-        st.set_bubble(slint::Image::from_rgba8_premultiplied(pixels));
+        st.set_bubble(slint::Image::from_rgba8_premultiplied(rgba(&layer.image)));
         st.set_bubble_x(st.get_pic_x() + layer.x as f32 / scale);
         st.set_bubble_y(st.get_pic_y() + layer.y as f32 / scale);
         st.set_bubble_w(w as f32 / scale);

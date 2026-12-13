@@ -6,7 +6,6 @@ use opr_bench::convert::{bgra_to_yuv, bgra_to_yuv_mt, frame_size, Pix, Range};
 use opr_bench::scenes::{Kind, Scene};
 use opr_bench::{chroma, metrics};
 use std::io::{Read, Write};
-use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!(
@@ -15,15 +14,11 @@ fn usage() -> ! {
   opr-bench gen <scene> <w> <h> <fps> <seconds> [--pix nv12|bgra|i420] [--range limited|full] [--seed N] [--threads N] [--marker]
         raw frames to stdout (pipe into ffmpeg -f rawvideo -pix_fmt <pix> -s WxH -r FPS -i -); --marker draws the frame
         number as the live player does
-  opr-bench speed <scene> <w> <h> [--frames N]
-        render + NV12 convert cost per frame (real-time check)
   opr-bench metric <scene> <w> <h> <fps> <seconds> [--seed N] [--range limited|full] [--per-frame file.csv] [--marker] [--pts file]
         reads decoded NV12 frames on stdin, compares with the regenerated reference, prints one JSON line;
         with --pts (one time in ns per decoded frame) a frame stays on screen until the next one, as a viewer sees it
   opr-bench plan <scene> <w> <h> <fps> <seconds> --qp-motion A --qp-refine B [--hold-ms 200] [--min-area 0.0..1.0] [--qp-first Q] [--zones] [--out file]
         per-frame QP plan for the static-refinement experiment: qpfile lines, or an x264 --zones string (+ stats on stderr)
-  opr-bench dirty <scene> <w> <h> <fps> <seconds>
-        per-second fraction of frames with changes and dirty area (dirty-rect statistics)
   opr-bench chroma <scene> <w> <h> [--frames 0,100,200]
         RGB error of limited/full range and 4:2:0 chroma subsampling (no codec)
   opr-bench play <scene> --seconds N --fps 30|60 [--display \\\\.\\DISPLAYn] [--log file.csv]
@@ -106,10 +101,8 @@ fn main() {
     let a = Args::parse(&argv[1..]);
     match argv[0].as_str() {
         "gen" => cmd_gen(&a),
-        "speed" => cmd_speed(&a),
         "metric" => cmd_metric(&a),
         "plan" => cmd_plan(&a),
-        "dirty" => cmd_dirty(&a),
         "chroma" => cmd_chroma(&a),
         "play" => cmd_play(&a),
         "analyze" => cmd_analyze(&a),
@@ -151,29 +144,6 @@ fn cmd_gen(a: &Args) {
         }
     }
     let _ = so.flush();
-}
-
-fn cmd_speed(a: &Args) {
-    let scene = a.scene();
-    let (w, h) = (scene.w as usize, scene.h as usize);
-    let n: u64 = a.f("frames", 300);
-    let mut bgra = vec![0u8; w * h * 4];
-    let mut yuv = vec![0u8; w * h * 3 / 2];
-    let (mut tr, mut tc) = (vec![], vec![]);
-    for f in 0..n {
-        let t0 = Instant::now();
-        scene.render(f * 2, 60.0, &mut bgra, w * 4);
-        let t1 = Instant::now();
-        bgra_to_yuv(&bgra, w * 4, w, h, Range::Limited, false, &mut yuv);
-        tr.push((t1 - t0).as_secs_f64() * 1e3);
-        tc.push(t1.elapsed().as_secs_f64() * 1e3);
-    }
-    let st = |v: &mut Vec<f64>| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        (v[v.len() / 2], v[v.len() * 99 / 100], v[v.len() - 1])
-    };
-    let (r, c) = (st(&mut tr), st(&mut tc));
-    println!("{} {}x{}: render ms median {:.2} p99 {:.2} max {:.2} | nv12 convert ms median {:.2} p99 {:.2} max {:.2}", scene.kind.name(), w, h, r.0, r.1, r.2, c.0, c.1, c.2);
 }
 
 fn percentile_low(v: &[f64], frac: f64) -> f64 {
@@ -296,22 +266,6 @@ fn cmd_metric(a: &Args) {
         percentile_low(&ge, 0.05),
         mean(&col(|m| m.edge_frac))
     );
-}
-
-fn cmd_dirty(a: &Args) {
-    let scene = a.scene();
-    let (fps, secs): (f64, f64) = (a.p(3), a.p(4));
-    let n = (fps * secs).round() as u64;
-    let total = (scene.w * scene.h) as f64;
-    let (mut changed, mut area) = (0u64, 0f64);
-    for f in 1..n {
-        let d = scene.dirty(f, fps);
-        if !d.is_empty() {
-            changed += 1;
-            area += d.iter().map(|r| r.w as f64 * r.h as f64).sum::<f64>().min(total) / total;
-        }
-    }
-    println!("{} frames_with_change={:.3} mean_dirty_area_when_changed={:.3}", scene.kind.name(), changed as f64 / (n - 1) as f64, area / changed.max(1) as f64);
 }
 
 fn cmd_plan(a: &Args) {

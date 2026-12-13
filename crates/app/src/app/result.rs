@@ -2,13 +2,16 @@
 
 use super::{App, on_ui, with_app};
 use crate::{Page, controller::Done, files};
-use opr_engine::{mp4, platform};
-use std::{fs, path::Path, rc::Rc, thread, time::Duration};
+use opr_engine::{Error, Result as EngineResult, mp4, platform};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread,
+    time::Duration,
+};
 
-#[derive(Default)]
-pub struct Shown(Option<Done>);
-
-fn size_of(files: &[std::path::PathBuf]) -> u64 {
+fn size_of(files: &[PathBuf]) -> u64 {
     files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
 
@@ -40,7 +43,7 @@ impl App {
         st.on_delete_file(move || app.delete());
         let app = self.clone();
         st.on_new_recording(move || {
-            app.result.borrow_mut().0 = None;
+            app.result.take();
             app.back_home();
         });
     }
@@ -51,9 +54,13 @@ impl App {
         st.set_toast_bad(bad);
     }
 
+    fn shown_file(&self) -> Option<PathBuf> {
+        self.result.borrow().as_ref()?.files.first().cloned()
+    }
+
     /// Runs a file action on the first file; shows the reason if it fails.
-    fn on_file(&self, action: impl FnOnce(&Path) -> opr_engine::Result<()>) -> bool {
-        let Some(path) = self.result.borrow().0.as_ref().and_then(|d| d.files.first().cloned()) else { return false };
+    fn on_file(&self, action: impl FnOnce(&Path) -> EngineResult<()>) -> bool {
+        let Some(path) = self.shown_file() else { return false };
         match action(&path) {
             Ok(()) => true,
             Err(e) => {
@@ -79,18 +86,18 @@ impl App {
         st.set_result_note(notes.join(" ").into());
         st.set_recovered(done.recovered);
         self.toast("", false);
-        self.result.borrow_mut().0 = Some(done);
+        *self.result.borrow_mut() = Some(done);
         st.set_page(Page::Result);
         self.sync_preview();
         self.show_main();
     }
 
     fn rename(&self, name: &str) {
-        let Some(path) = self.result.borrow().0.as_ref().and_then(|d| d.files.first().cloned()) else { return };
+        let Some(path) = self.shown_file() else { return };
         match files::rename(&path, name) {
             Ok(renamed) => {
                 self.state().set_file_name(file_name(&renamed).into());
-                if let Some(done) = &mut self.result.borrow_mut().0 {
+                if let Some(done) = &mut *self.result.borrow_mut() {
                     done.files[0] = renamed;
                 }
                 self.toast("", false);
@@ -100,9 +107,9 @@ impl App {
     }
 
     fn delete(self: &Rc<Self>) {
-        let Some(done) = self.result.borrow_mut().0.take() else { return };
+        let Some(done) = self.result.take() else { return };
         if let Err(e) = files::delete(&done.files) {
-            self.result.borrow_mut().0 = Some(done);
+            *self.result.borrow_mut() = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
         self.back_home();
@@ -118,22 +125,75 @@ impl App {
     }
 
     /// At start: finishes the recording that was running when the application died, with the files that
-    /// continue it. The marker stays if that fails, so that the next start tries again.
+    /// continue it. The marker stays while another attempt may help, for example once the disk has room.
     pub(super) fn recover(self: &Rc<Self>) {
         let Some(path) = self.settings.borrow().active.clone() else { return };
         thread::spawn(move || {
-            let files = files::parts(&path);
-            let repaired = files.iter().map(|f| mp4::recover(f)).collect::<opr_engine::Result<Vec<_>>>();
-            on_ui(move |app| match repaired {
-                // A file that was complete needed nothing, and then there is nothing to announce.
-                Ok(fixed) => {
+            let Repaired { files, fixed, problem, again } = repair(files::parts(&path), mp4::recover);
+            on_ui(move |app| {
+                if !again {
                     app.update(|s| s.active = None);
-                    if fixed.contains(&true) {
-                        app.show_result(Done { files, duration: None, notice: None, recovered: true });
-                    }
                 }
-                Err(e) => app.notice(&format!("The last recording could not be repaired: {e}")),
+                // A file that was complete needed nothing, and then there is nothing to announce.
+                if fixed {
+                    app.show_result(Done { files, duration: None, notice: problem, recovered: true });
+                } else if let Some(problem) = problem {
+                    app.notice(&problem);
+                }
             });
         });
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Repaired {
+    /// The files that can be played.
+    files: Vec<PathBuf>,
+    fixed: bool,
+    problem: Option<String>,
+    again: bool,
+}
+
+/// One damaged file does not keep the others from being repaired.
+fn repair(files: Vec<PathBuf>, recover: impl Fn(&Path) -> EngineResult<bool>) -> Repaired {
+    let mut done = Repaired { files: Vec::new(), fixed: false, problem: None, again: false };
+    for file in files {
+        match recover(&file) {
+            Ok(fixed) => {
+                done.fixed |= fixed;
+                done.files.push(file);
+            }
+            // The application died before the first picture.
+            Err(_) if fs::metadata(&file).is_ok_and(|m| m.len() == 0) => drop(fs::remove_file(&file)),
+            Err(e) => {
+                done.again |= matches!(e, Error::Io(_));
+                done.problem = Some(format!("{} could not be repaired: {e}", file.display()));
+            }
+        }
+    }
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_damaged_file_does_not_keep_the_others_from_being_repaired() {
+        let empty = std::env::temp_dir().join(format!("opr-repair-{}.mp4", std::process::id()));
+        fs::write(&empty, []).unwrap();
+        let files = ["good.mp4".into(), "damaged.mp4".into(), empty.clone(), "complete.mp4".into()];
+        let recover = |f: &Path| match f.to_str().unwrap() {
+            "good.mp4" => Ok(true),
+            "complete.mp4" => Ok(false),
+            _ => Err(Error::platform("recover", "no video frame was written")),
+        };
+        let done = repair(files.to_vec(), recover);
+        assert_eq!(done.files, [PathBuf::from("good.mp4"), "complete.mp4".into()]);
+        assert!(done.fixed && !done.again && done.problem.unwrap().starts_with("damaged.mp4"));
+        assert!(!empty.exists());
+        // A full disk may have room next time.
+        let full = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        assert!(repair(vec!["good.mp4".into()], full).again);
     }
 }

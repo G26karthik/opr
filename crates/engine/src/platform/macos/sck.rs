@@ -18,6 +18,8 @@ use std::{
 
 /// ScreenCaptureKit answers asynchronously; this is how long a call may take before it counts as lost.
 const WAIT: Duration = Duration::from_secs(10);
+/// Starting may put a question of the system to the user first: macOS 15 asks about recording without its picker.
+const ANSWER: Duration = Duration::from_secs(120);
 
 type OnSample = Box<dyn Fn(&CMSampleBuffer, SCStreamOutputType) + Send + Sync>;
 
@@ -143,7 +145,7 @@ impl Stream {
             let _ = tx.send(unsafe { error.as_ref() }.map(|e| error_of(e, "Starting the screen capture")));
         });
         unsafe { stream.startCaptureWithCompletionHandler(Some(&started)) };
-        match rx.recv_timeout(WAIT) {
+        match rx.recv_timeout(ANSWER) {
             Ok(None) => Ok(Self { stream, stopped, gone, _sink: sink }),
             Ok(Some(e)) => Err(e),
             Err(_) => Err(lost("Starting the screen capture")),

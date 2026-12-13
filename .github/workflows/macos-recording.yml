@@ -12,9 +12,9 @@ on:
         default: macos-15
         options: [macos-15, macos-26, macos-15-intel]
       tests:
-        description: Run the test suite and clippy as well
+        description: Run the test suite and clippy as well, which CI does on a Mac too
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read

@@ -8,11 +8,11 @@
 
 use crate::{
     Error, Result,
-    camera::{CameraLayout, CameraRenderer},
+    camera::CameraLayout,
     frame::{Image, Layer, Rect},
     platform::macos_logic::{from_appkit, placement, to_appkit},
-    preview::{drag, toggle_large, zoom},
-    video::{Camera, CameraFrame},
+    preview::Bubble,
+    video::Camera,
 };
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -50,49 +50,29 @@ struct Placed {
     main: f64,
 }
 
-struct Bubble {
-    camera: Arc<dyn Camera>,
-    changed: Box<dyn Fn(CameraLayout) + Send>,
+/// The bubble on its panel.
+struct Panel {
+    bubble: Bubble,
     /// The helper thread's latest answer.
     polled: Arc<Mutex<Option<Placed>>>,
     placed: Option<Placed>,
-    layout: CameraLayout,
-    renderer: CameraRenderer,
-    frame: Option<(u64, Arc<CameraFrame>)>,
-    /// The layout or the area changed since the sprite was drawn.
-    stale: bool,
     /// The sprite on the panel, in desktop pixels; `None` while the panel is hidden.
     shown: Option<Rect>,
     /// Where in the panel the mouse button went down, in points, while dragging.
     grab: Option<(f64, f64)>,
-    /// The size to return to after a double click enlarged the bubble.
-    restore: Option<f32>,
 }
 
-impl Bubble {
+impl Panel {
     /// Looks at the area and the camera and redraws what changed.
     fn refresh(&mut self, panel: &NSWindow, view: &NSView) {
         if self.grab.is_none() {
             let placed = *self.polled.lock().unwrap_or_else(PoisonError::into_inner);
             if placed != self.placed {
-                if let Some(p) =
-                    placed.filter(|p| self.placed.is_none_or(|o| (o.area.w, o.area.h) != (p.area.w, p.area.h)))
-                {
-                    self.renderer = CameraRenderer::new((p.area.w, p.area.h));
-                    let _ = self.renderer.set_layout(&self.layout);
-                }
                 self.placed = placed;
-                self.stale = true;
+                self.bubble.set_area(placed.map(|p| (p.area.w, p.area.h)));
             }
         }
-        let latest = self.camera.latest();
-        let fresh = latest.as_ref().map(|l| l.0) != self.frame.as_ref().map(|f| f.0);
-        if !fresh && !self.stale {
-            return;
-        }
-        self.frame = latest;
-        self.stale = false;
-        let layer = self.frame.as_ref().and_then(|(_, f)| self.renderer.render(&f.view()));
+        let Some(layer) = self.bubble.redraw() else { return };
         match (layer, self.placed) {
             (Some(layer), Some(placed)) => self.show(&layer, placed, panel, view),
             _ => self.hide(panel),
@@ -128,7 +108,7 @@ impl Bubble {
         let (mouse, origin) = (NSEvent::mouseLocation(), panel.frame().origin);
         self.grab = Some((mouse.x - origin.x, mouse.y - origin.y));
         if clicks == 2 {
-            self.edit(toggle_large);
+            self.bubble.toggle_large();
         }
     }
 
@@ -138,20 +118,7 @@ impl Bubble {
         let top_left = from_appkit(origin, (at.w, at.h), p.scale, p.main);
         let centre =
             (top_left.0 - p.area.x as f64 + at.w as f64 / 2.0, top_left.1 - p.area.y as f64 + at.h as f64 / 2.0);
-        drag(&mut self.layout, (p.area.w, p.area.h), (at.w, at.h), (centre.0 as f32, centre.1 as f32), snap);
-        self.notify();
-    }
-
-    fn edit(&mut self, change: impl FnOnce(&mut CameraLayout, (u32, u32), &mut Option<f32>)) {
-        let Some(p) = self.placed else { return };
-        change(&mut self.layout, (p.area.w, p.area.h), &mut self.restore);
-        self.notify();
-    }
-
-    fn notify(&mut self) {
-        let _ = self.renderer.set_layout(&self.layout);
-        self.stale = true;
-        (self.changed)(self.layout.clone());
+        self.bubble.drag((at.w, at.h), (centre.0 as f32, centre.1 as f32), snap);
     }
 }
 
@@ -160,7 +127,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OprBubbleView"]
-    #[ivars = RefCell<Bubble>]
+    #[ivars = RefCell<Panel>]
     struct BubbleView;
 
     impl BubbleView {
@@ -172,47 +139,47 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            self.with(|b, panel| b.press(panel, event.clickCount()));
+            self.with(|p, window| p.press(window, event.clickCount()));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             let (mouse, snap) = (NSEvent::mouseLocation(), !event.modifierFlags().contains(NSEventModifierFlags::Option));
-            self.with(|b, _| {
-                if let Some((gx, gy)) = b.grab {
-                    b.drag_to((mouse.x - gx, mouse.y - gy), snap);
+            self.with(|p, _| {
+                if let Some((gx, gy)) = p.grab {
+                    p.drag_to((mouse.x - gx, mouse.y - gy), snap);
                 }
             });
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _: &NSEvent) {
-            self.with(|b, _| b.grab = None);
+            self.with(|p, _| p.grab = None);
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             let unit = if event.hasPreciseScrollingDeltas() { POINTS_PER_NOTCH } else { 1.0 };
             let notches = (event.scrollingDeltaY() / unit) as f32;
-            self.with(|b, _| b.edit(|layout, _, _| zoom(layout, notches)));
+            self.with(|p, _| p.bubble.zoom(notches));
         }
     }
 );
 
 impl BubbleView {
-    fn new(mtm: MainThreadMarker, bubble: Bubble) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(RefCell::new(bubble));
+    fn new(mtm: MainThreadMarker, panel: Panel) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(RefCell::new(panel));
         // SAFETY: NSView's designated initialiser.
         unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] }
     }
 
     /// Runs `change` on the bubble, then draws what it changed. The `changed` callback of the application only
-    /// queues its work, so nothing comes back in while the bubble is borrowed.
-    fn with(&self, change: impl FnOnce(&mut Bubble, &NSWindow)) {
-        let Some(panel) = self.window() else { return };
-        let mut bubble = self.ivars().borrow_mut();
-        change(&mut bubble, &panel);
-        bubble.refresh(&panel, self);
+    /// queues its work, so nothing comes back in while the panel is borrowed.
+    fn with(&self, change: impl FnOnce(&mut Panel, &NSWindow)) {
+        let Some(window) = self.window() else { return };
+        let mut panel = self.ivars().borrow_mut();
+        change(&mut panel, &window);
+        panel.refresh(&window, self);
     }
 }
 
@@ -276,8 +243,7 @@ impl Preview {
     ) -> Result<Self> {
         let fail = |e| Error::platform("Creating the camera preview", e);
         let mtm = MainThreadMarker::new().ok_or_else(|| fail("not on the main thread"))?;
-        let mut renderer = CameraRenderer::new((1, 1));
-        renderer.set_layout(&layout)?;
+        let bubble = Bubble::new(camera, layout, changed)?;
 
         let polled = Arc::new(Mutex::new(None));
         let (stop, stopped) = mpsc::channel::<()>();
@@ -296,20 +262,7 @@ impl Preview {
             }
         })?;
 
-        let bubble = Bubble {
-            camera,
-            changed,
-            polled,
-            placed: None,
-            layout,
-            renderer,
-            frame: None,
-            stale: true,
-            shown: None,
-            grab: None,
-            restore: None,
-        };
-        let view = BubbleView::new(mtm, bubble);
+        let view = BubbleView::new(mtm, Panel { bubble, polled, placed: None, shown: None, grab: None });
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             mtm.alloc(),
             CGRect::ZERO,
@@ -347,12 +300,7 @@ impl Preview {
     /// Adopts a layout chosen elsewhere, e.g. in the settings; it does not call `changed`. Main thread only.
     pub fn set_layout(&self, layout: CameraLayout) {
         let Some(parts) = &self.0 else { return };
-        parts.view.with(|b, _| {
-            if b.renderer.set_layout(&layout).is_ok() {
-                b.layout = layout;
-                b.stale = true;
-            }
-        });
+        parts.view.with(|p, _| p.bubble.set_layout(layout));
     }
 }
 

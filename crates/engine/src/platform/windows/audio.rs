@@ -17,8 +17,8 @@ use windows::{
     core::{HRESULT, HSTRING},
 };
 
-/// Device buffer, in 100 ns units: a late reader loses nothing for a whole second.
-const BUFFER: i64 = 10_000_000;
+/// Device buffer, in 100 ns units: the reader loses nothing while the other source takes seconds to open again.
+const BUFFER: i64 = 50_000_000;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as _);
 const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as _);

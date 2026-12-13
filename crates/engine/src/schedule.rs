@@ -127,8 +127,11 @@ impl Scheduler {
 
     /// Reports the size of every encoded packet.
     pub fn spent(&mut self, bytes: usize) {
-        self.debt += bytes as f64 * 8.0;
-        self.easy_debt += bytes as f64 * 8.0;
+        // A debt beyond the last step would only keep the quality down long after the heavy change has ended.
+        let most = |limit: f64, steps: f64| limit * (BURST + (steps + 1.0) / 3.0);
+        let (bits, easy) = (bytes as f64 * 8.0, self.cap * EASY);
+        self.debt = (self.debt + bits).min(most(self.cap, MAX_PENALTY));
+        self.easy_debt = (self.easy_debt + bits).min(most(easy, self.easy_steps));
     }
 }
 
@@ -205,6 +208,20 @@ mod tests {
         let rest: Vec<_> = frames.iter().filter(|f| f.0 >= 60_000).collect();
         assert!(rest[0].0 < 60_240 && rest[0].1.qp == 24, "{:?}", rest[0]);
         assert_eq!(rest.len(), 2); // then one repeat
+    }
+
+    #[test]
+    fn text_is_sharp_again_within_seconds_however_long_the_video_before_it_was() {
+        // Five minutes at four times the cap or just above the easy rate, then typing.
+        for rate in [24e6, 4e6] {
+            let end = 300_000 * MS;
+            let size = |s: &Scheduler, hint: FrameHint| {
+                if s.now < end { rate / 30.0 * 2f64.powf((24.0 - hint.qp as f64) / 6.0) } else { 3000.0 }
+            };
+            let frames = run(Quality::Automatic, 306, |_| true, size);
+            let blurred = frames.iter().filter(|f| f.0 >= 300_000 && f.1.qp > 24).map(|f| f.0 - 300_000).max();
+            assert!(blurred.is_none_or(|ms| ms < 3_000), "{rate}: {blurred:?} ms");
+        }
     }
 
     #[test]

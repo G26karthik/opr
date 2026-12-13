@@ -11,8 +11,9 @@ crates/engine   capture, composition, encoding, MP4; no UI
   soft/         CPU-only path: NV12 canvas, dirty rectangles, sprite blending
   audio.rs      mixer on the media timeline: gaps, drift, limiter
   mp4/          crash-tolerant hybrid MP4 writer and recovery
+  preview.rs    the floating camera bubble; its window is in platform/
   platform/     one module per OS, all with the same functions
-crates/app      user interface, settings, floating camera preview
+crates/app      user interface, settings
 crates/bench    deterministic workloads, quality metrics, competitor harness
 ```
 
@@ -49,7 +50,7 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 - **Output size** is fixed when the recording starts. A resized window is scaled to fit.
 - **Failure.** Explicitly chosen devices must open and the file must be writable, or the start fails with a
   clear message. After the start, lost audio devices turn into silence and are reopened, and a reset
-  graphics driver is given 60 s to return and continues in a second file. A full disk, a closed window or
+  graphics driver is given 60 s to return and continues in a second file, as does a stream whose parameters change. A full disk, a closed window or
   a driver that stays away end the recording; the file is completed in every case, at the latest 5 s after
   the stop even if a driver hangs.
 - **Silence.** Packets that hold only digital silence are replaced with a 6-byte one (`audio::Silence`), which saves
@@ -67,7 +68,7 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 | The scheduler sets the QP of every frame and caps the bitrate itself | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality (research/compression.md); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
 | No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
 | Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |
-| Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux; 1,160 lines including tests, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
+| Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
 | One sprite renderer for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
 | Slint with software renderer | 176 ms start, 6 MB private memory, works without OpenGL (research/ui.md) | egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB |
 | MIT OR Apache-2.0 for our code | All engine dependencies are permissive. Slint is used under its royalty-free licence, which requires the AboutSlint notice in every binary | GPL |

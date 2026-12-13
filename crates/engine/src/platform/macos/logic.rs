@@ -4,10 +4,6 @@
 
 use crate::{Error, Result, frame::Rect, platform::Display};
 
-/// Rectangles beyond this many are replaced by their bounding box: converting a few large areas
-/// is cheaper than keeping track of hundreds of small ones.
-const MAX_DIRTY: usize = 16;
-
 /// The size ScreenCaptureKit renders at. Its own scaler is free, so it gets the output size
 /// whenever that keeps the aspect ratio (within 1 %); otherwise the compositor letterboxes.
 pub fn capture_size(source: (u32, u32), output: (u32, u32)) -> (u32, u32) {
@@ -24,27 +20,6 @@ pub fn region_points(r: Rect, scale: f64) -> (f64, f64, f64, f64) {
 pub fn pixels(points: (f64, f64), scale: f64) -> (u32, u32) {
     let px = |p: f64| ((p * scale).round() as u32).max(2);
     (px(points.0), px(points.1))
-}
-
-/// The part of a frame that a dirty rectangle (x, y, w, h in pixels) covers, rounded outwards.
-pub fn dirty_rect(x: f64, y: f64, w: f64, h: f64, frame: (u32, u32)) -> Option<Rect> {
-    let (x0, y0) = (x.floor().max(0.0), y.floor().max(0.0));
-    let (x1, y1) = ((x + w).ceil().min(frame.0 as f64), (y + h).ceil().min(frame.1 as f64));
-    (x1 > x0 && y1 > y0).then_some(Rect { x: x0 as i32, y: y0 as i32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
-}
-
-/// Adds the regions of a newer frame to those of the frames the consumer has not seen yet.
-/// `None` means that everything may have changed.
-pub fn merge_dirty(seen: &mut Option<Vec<Rect>>, new: Option<Vec<Rect>>) {
-    match (seen.as_mut(), new) {
-        (Some(rects), Some(new)) => {
-            rects.extend(new);
-            if rects.len() > MAX_DIRTY {
-                *rects = vec![Rect::bounds(rects)];
-            }
-        }
-        _ => *seen = None,
-    }
 }
 
 /// What the floating camera bubble needs to place itself: the scale of the display that holds the middle of the
@@ -179,28 +154,6 @@ mod tests {
         assert_eq!(placement(&displays, rect(100, 100, 800, 600)), (2.0, 600.0));
         assert_eq!(placement(&displays, rect(9000, 0, 10, 10)), (2.0, 600.0), "the main display, when none holds it");
         assert_eq!(placement(&[], rect(0, 0, 10, 10)), (1.0, 0.0));
-    }
-
-    #[test]
-    fn dirty_rectangles_round_outwards_and_stay_inside_the_frame() {
-        assert_eq!(dirty_rect(10.4, 20.5, 5.2, 3.0, (100, 100)), Some(rect(10, 20, 6, 4)));
-        assert_eq!(dirty_rect(-5.0, 90.0, 20.0, 20.0, (100, 100)), Some(rect(0, 90, 15, 10)));
-        assert_eq!(dirty_rect(100.0, 0.0, 5.0, 5.0, (100, 100)), None);
-        assert_eq!(dirty_rect(5.0, 5.0, 0.0, 5.0, (100, 100)), None);
-    }
-
-    #[test]
-    fn dirty_rectangles_of_skipped_frames_accumulate() {
-        let mut seen = Some(vec![]);
-        merge_dirty(&mut seen, Some(vec![rect(0, 0, 10, 10)]));
-        merge_dirty(&mut seen, Some(vec![rect(50, 50, 10, 10)]));
-        assert_eq!(seen, Some(vec![rect(0, 0, 10, 10), rect(50, 50, 10, 10)]));
-        merge_dirty(&mut seen, Some((0..20).map(|i| rect(i, 100 + i, 1, 1)).collect()));
-        assert_eq!(seen, Some(vec![rect(0, 0, 60, 120)]));
-        merge_dirty(&mut seen, None);
-        assert_eq!(seen, None);
-        merge_dirty(&mut seen, Some(vec![]));
-        assert_eq!(seen, None, "unknown stays unknown until the consumer has seen the frame");
     }
 
     #[test]

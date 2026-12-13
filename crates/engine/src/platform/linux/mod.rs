@@ -203,10 +203,10 @@ mod tests {
                 _ => continue,
             };
             let pts = tick * TICK;
-            path.encode(&[], pts, hint, &mut |p| writer.video(p)).unwrap();
+            path.encode(&[], pts, hint, &mut |p| writer.video(&p)).unwrap();
             sent.push(pts);
         }
-        path.finish(&mut |p| writer.video(p)).unwrap();
+        path.finish(&mut |p| writer.video(&p)).unwrap();
         writer.finish(30 * TICK).unwrap();
         assert_eq!(sent, [0, 10 * TICK, 20 * TICK, 25 * TICK]);
 

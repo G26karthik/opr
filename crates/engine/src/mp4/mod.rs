@@ -39,6 +39,7 @@ const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
 /// Audio that arrives before the first key frame waits in memory, at most this many packets (~21 s).
 const MAX_EARLY_AUDIO: usize = 1024;
 
+#[derive(Clone, Copy)]
 pub struct VideoTrack {
     pub w: u32,
     pub h: u32,
@@ -149,8 +150,8 @@ impl Drop for Mp4Writer {
 impl Mp4Writer {
     pub fn create(path: &Path, video: VideoTrack, audio: Option<AudioTrack>) -> Result<Self> {
         let file = File::create_new(path)?; // never overwrites a recording
-        // Keeps `recover` in another instance of the application away from the live file.
-        file.try_lock().map_err(io::Error::from)?;
+        // Keeps `recover` in another instance of the application away from the live file. Some network drives know no locks.
+        let _ = file.try_lock();
         Ok(Self::new(Box::new(file), video, audio))
     }
 
@@ -170,7 +171,7 @@ impl Mp4Writer {
     }
 
     /// Packets must arrive with strictly increasing pts; the first must be a key frame.
-    pub fn video(&mut self, packet: VideoPacket) -> Result<()> {
+    pub fn video(&mut self, packet: &VideoPacket) -> Result<()> {
         self.check()?;
         if packet.pts <= self.last_pts {
             return Err(err("video timestamps must increase"));
@@ -408,7 +409,7 @@ mod tests {
             au.extend([0x55; 300]);
             VideoPacket { pts: i * 40_000_000, key: i % 5 == 0, data: au }
         };
-        let failure = (0..100).find_map(|i| w.video(packet(i)).err()).expect("3000 bytes cannot hold 100 frames");
+        let failure = (0..100).find_map(|i| w.video(&packet(i)).err()).expect("3000 bytes cannot hold 100 frames");
         assert!(matches!(failure, Error::Io(ref e) if e.kind() == io::ErrorKind::StorageFull));
 
         // The file ends with a complete fragment, so it plays as it is.
@@ -420,7 +421,7 @@ mod tests {
 
         // Once there is room again, finish writes an index for what is on disk.
         room.set(usize::MAX);
-        assert!(w.video(packet(99)).is_err(), "a failed writer stays failed");
+        assert!(w.video(&packet(99)).is_err(), "a failed writer stays failed");
         w.finish(1_000_000_000).unwrap();
         let bytes = data.borrow();
         assert_eq!(top_level(&bytes), ["ftyp", "mdat", "moov"]);

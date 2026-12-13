@@ -124,7 +124,11 @@ impl Nv12Encoder for SoftMft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{testing::tool, video::VideoPacket};
+    use crate::{
+        mp4::{Mp4Writer, VideoTrack},
+        testing::tool,
+        video::VideoPacket,
+    };
     use std::process::Command;
 
     #[test]
@@ -139,11 +143,13 @@ mod tests {
         let Some(ffmpeg) = tool("ffmpeg") else { return };
         let (w, h) = (320, 240);
         let mut encoder = SoftMft::open((w, h), 30).unwrap();
-        let (mut stream, mut keys) = (Vec::new(), Vec::new());
+        let file = std::env::temp_dir().join(format!("opr-replace-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h }, None).unwrap();
+        let mut keys = Vec::new();
         let mut sink = |p: VideoPacket| {
-            stream.extend_from_slice(&p.data);
             keys.push(p.key);
-            Ok(())
+            writer.video(&p) // refuses other parameter sets
         };
         let mut frame = Nv12::new(w, h);
         for i in 0..40 {
@@ -155,8 +161,7 @@ mod tests {
         }
         encoder.finish(&mut sink).unwrap();
         assert!(encoder.cheaper && keys.len() == 40 && keys[20], "{keys:?}");
-        let file = std::env::temp_dir().join(format!("opr-replace-{}.h264", std::process::id()));
-        std::fs::write(&file, &stream).unwrap();
+        writer.finish(40 * 33_333_333).unwrap();
         let decoded = Command::new(ffmpeg)
             .args(["-v", "error", "-i"])
             .arg(&file)

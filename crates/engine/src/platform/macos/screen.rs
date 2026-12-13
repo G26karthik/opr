@@ -6,16 +6,15 @@ use crate::{
     frame::{FrameView, Image, PixelFormat, Rect},
     platform::{
         Display, Source, VideoRequest, Window, locate,
-        macos_logic::{capture_size, dirty_rect, merge_dirty, pixels, region_points},
+        macos_logic::{capture_size, pixels, region_points},
     },
     soft::SoftwarePath,
     video::{CpuCapture, VideoPath, output_size},
 };
 use objc2::{AllocAnyThread, rc::Retained};
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFDictionary, CFNumber, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID,
-    CGRectMakeWithDictionaryRepresentation, kCGColorSpaceSRGB,
+    CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -25,8 +24,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStreamConfiguration, SCStreamFrameInfoDirtyRects,
-    SCStreamFrameInfoStatus, SCStreamOutputType, SCWindow,
+    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStreamConfiguration, SCStreamFrameInfoStatus,
+    SCStreamOutputType, SCWindow,
 };
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -217,8 +216,6 @@ struct Slot {
     pixels: Vec<u8>,
     size: (u32, u32),
     stride: usize,
-    /// Changed since the consumer's last look; None when that is unknown or everything.
-    dirty: Option<Vec<Rect>>,
     fresh: bool,
 }
 
@@ -226,7 +223,6 @@ pub struct SckCapture {
     slot: Arc<Mutex<Slot>>,
     /// The consumer's buffer, swapped with the slot's so that neither side allocates per frame.
     spare: Vec<u8>,
-    dirty: Vec<Rect>,
     stream: Stream,
 }
 
@@ -255,7 +251,7 @@ impl SckCapture {
             || Error::SourceClosed,
             move |sample, _| store(&sink, sample),
         )?;
-        Ok(Self { slot, spare: Vec::new(), dirty: Vec::new(), stream })
+        Ok(Self { slot, spare: Vec::new(), stream })
     }
 }
 
@@ -264,29 +260,19 @@ impl CpuCapture for SckCapture {
         if let Some(e) = self.stream.failure() {
             return Err(e);
         }
-        let (size, stride, dirty) = {
+        let (size, stride) = {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             if !slot.fresh {
                 return Ok(false);
             }
             slot.fresh = false;
-            // Nothing changed, e.g. only the clock of an idle screen was redrawn elsewhere.
-            if slot.dirty.as_ref().is_some_and(Vec::is_empty) {
-                return Ok(false);
-            }
             std::mem::swap(&mut slot.pixels, &mut self.spare);
-            let dirty = slot.dirty.replace(Vec::new());
-            (slot.size, slot.stride, dirty)
+            (slot.size, slot.stride)
         };
-        self.dirty = dirty.unwrap_or_default();
-        lend(FrameView {
-            format: PixelFormat::Bgra,
-            w: size.0,
-            h: size.1,
-            stride,
-            data: &self.spare,
-            dirty: &self.dirty,
-        });
+        // ScreenCaptureKit lists the changed rectangles, but in which unit on a Retina or scaled screen, and whether
+        // the pointer counts, is not documented and has not been measured; a wrong guess leaves old parts in the picture.
+        let (data, dirty) = (&self.spare[..], &[][..]);
+        lend(FrameView { format: PixelFormat::Bgra, w: size.0, h: size.1, stride, data, dirty });
         Ok(true)
     }
 
@@ -317,13 +303,8 @@ fn store(slot: &Mutex<Slot>, sample: &CMSampleBuffer) {
         let base = CVPixelBufferGetBaseAddress(&image);
         if !base.is_null() {
             let size = (size.0 as u32, size.1 as u32);
-            let dirty = dirty_rects(sample, size);
             let pixels = std::slice::from_raw_parts(base.cast::<u8>(), stride * size.1 as usize);
             let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-            if (slot.size, slot.stride) != (size, stride) {
-                slot.dirty = None;
-            }
-            merge_dirty(&mut slot.dirty, dirty);
             slot.pixels.clear();
             slot.pixels.extend_from_slice(pixels);
             (slot.size, slot.stride, slot.fresh) = (size, stride, true);
@@ -347,21 +328,4 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     let status = unsafe { info.value(SCStreamFrameInfoStatus as *const _ as *const _) };
     let status = unsafe { status.cast::<CFNumber>().as_ref() }?;
     status.as_i64().map(|n| SCFrameStatus(n as isize))
-}
-
-/// The changed rectangles of the frame, or None when ScreenCaptureKit does not say.
-fn dirty_rects(sample: &CMSampleBuffer, frame: (u32, u32)) -> Option<Vec<Rect>> {
-    let info = frame_info(sample)?;
-    // SAFETY: the value is an array of CGRect dictionaries under this key.
-    let list = unsafe { info.value(SCStreamFrameInfoDirtyRects as *const _ as *const _).cast::<CFArray>().as_ref() }?;
-    let list = unsafe { list.cast_unchecked::<CFDictionary>() };
-    let mut rects = Vec::new();
-    for i in 0..list.len() {
-        let mut rect = CGRect::ZERO;
-        if !unsafe { CGRectMakeWithDictionaryRepresentation(list.get(i).as_deref(), &mut rect) } {
-            return None;
-        }
-        rects.extend(dirty_rect(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, frame));
-    }
-    Some(rects)
 }

@@ -16,6 +16,7 @@ use crate::{
 };
 use std::{
     cell::Cell,
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -56,6 +57,8 @@ pub struct Config {
     pub microphone: Option<OpenAudio>,
     pub system_audio: Option<OpenAudio>,
     pub aac: OpenAac,
+    /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
+    pub cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,7 +137,8 @@ pub struct Recording {
 impl Recorder {
     /// Returns once the first picture is recorded, or with the reason why that is impossible.
     pub fn start(config: Config) -> Result<Self> {
-        let Config { output, fps, quality, countdown, video, camera, layout, microphone, system_audio, aac } = config;
+        let Config { output, fps, quality, countdown, video, camera, layout, microphone, system_audio, aac, cancel } =
+            config;
         let begin = platform::now() + countdown.as_nanos() as i64;
         let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
@@ -161,12 +165,18 @@ impl Recorder {
             })
         };
         let recorder = Self { shared, writer: Some(writer) };
-        if let Some(audio) = audio {
-            // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
-            audio.recv().unwrap_or(Err(Error::DeviceLost("audio device")))?;
+        // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
+        let started = audio
+            .map_or(Ok(()), |audio| report(&audio, &cancel, Error::DeviceLost("audio device")))
+            .inspect(|()| recorder.shared.devices_open.store(true, Relaxed))
+            .and_then(|()| report(&opened, &cancel, Error::SourceClosed));
+        if let Err(e) = started {
+            // Ends the threads. A cancelled start may have written something already.
+            for file in recorder.stop().map(|r| r.files).unwrap_or_default() {
+                let _ = fs::remove_file(file);
+            }
+            return Err(e);
         }
-        recorder.shared.devices_open.store(true, Relaxed);
-        opened.recv().unwrap_or(Err(Error::SourceClosed))?; // dropping the recorder ends its threads
         Ok(recorder)
     }
 
@@ -217,6 +227,18 @@ impl Drop for Recorder {
         self.shared.end();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
+        }
+    }
+}
+
+/// Waits for the report of a thread that opens devices; `lost` if it died without one.
+fn report(opened: &Receiver<Result<()>>, cancel: &AtomicBool, lost: Error) -> Result<()> {
+    loop {
+        match opened.recv_timeout(Duration::from_millis(50)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Disconnected) => return Err(lost),
+            Err(RecvTimeoutError::Timeout) if cancel.load(Relaxed) => return Err(lost),
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -324,7 +346,8 @@ impl Source {
         let now = platform::now();
         if self.input.is_none() && now >= self.retry_at {
             self.input = (self.open)().ok();
-            self.retry_at = now + SECOND;
+            // Opening can take longer than a second, and the other source has to be read in between.
+            self.retry_at = platform::now() + SECOND;
         }
         let Some(input) = &mut self.input else { return };
         let microphone = self.microphone;
@@ -356,7 +379,8 @@ fn record_video(
 ) {
     platform::prioritize_thread();
     let _awake = platform::keep_awake();
-    let mut video = VideoLoop { shared, camera, packets, quality, fps, last_pts: -1 };
+    let mut video =
+        VideoLoop { shared, camera, packets, quality, fps, start: 0, last_pts: -1, delivered: Cell::new(false) };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
         Ok(path) => path,
         Err(e) => {
@@ -374,16 +398,22 @@ fn record_video(
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+    let mut failing_since = platform::now();
     while let Err(e) = video.run(path.as_mut())
         && !matches!(e, Error::SourceClosed)
         && !shared.stop.load(Relaxed)
     {
         // Typically a graphics driver reset. The clock keeps running: audio still records.
         shared.warn(&e);
-        path = match open_and_wait(shared, open, REOPEN_TIMEOUT) {
+        // A driver that fails again before its first picture gets no new minute.
+        if video.delivered.take() {
+            failing_since = platform::now();
+        }
+        path = match open_and_wait(shared, open, failing_since + REOPEN_TIMEOUT - platform::now()) {
             Ok(path) => path,
             Err(_) => break,
         };
+        video.start = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
     }
     shared.end();
     let _ = packets.send(Packet::VideoEnd);
@@ -391,30 +421,33 @@ fn record_video(
 
 /// Opens the video path and waits for its first picture.
 fn open_and_wait(shared: &Shared, open: &OpenVideo, timeout: i64) -> Result<Box<dyn VideoPath>> {
-    let mut deadline = platform::now() + timeout;
-    let mut failure = Error::Unsupported("the screen capture delivered no picture".into());
+    let deadline = platform::now() + timeout;
+    // While starting, an error is final; after a driver reset, the device needs a moment.
+    let starting = lock(&shared.timeline).is_none();
+    let mut failure = Error::Unsupported("the screen capture did not start".into());
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
-        match open() {
-            Ok(mut path) => {
-                // Opening may have shown a system dialog; the time the user took does not count.
-                deadline = platform::now() + timeout;
-                while platform::now() < deadline && !shared.stop.load(Relaxed) {
-                    if path.update()? {
-                        *lock(&shared.backend) = path.name();
-                        return Ok(path);
-                    }
-                    thread::sleep(Duration::from_millis(2));
-                }
-            }
-            // While starting, an error is final; after a driver reset, the device needs a moment.
-            Err(e) if lock(&shared.timeline).is_none() => return Err(e),
-            Err(e) => {
+        match open().and_then(|path| first_picture(shared, path)) {
+            Err(e) if !starting => {
                 failure = e;
                 thread::sleep(Duration::from_millis(500));
             }
+            result => return result,
         }
     }
     Err(failure)
+}
+
+/// Opening may have shown a system dialog, so the time for the first picture only begins here.
+fn first_picture(shared: &Shared, mut path: Box<dyn VideoPath>) -> Result<Box<dyn VideoPath>> {
+    let deadline = platform::now() + OPEN_TIMEOUT;
+    while platform::now() < deadline && !shared.stop.load(Relaxed) {
+        if path.update()? {
+            *lock(&shared.backend) = path.name();
+            return Ok(path);
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Err(Error::Unsupported("the screen capture delivered no picture".into()))
 }
 
 struct VideoLoop<'a> {
@@ -423,7 +456,11 @@ struct VideoLoop<'a> {
     packets: &'a SyncSender<Packet>,
     quality: Quality,
     fps: u32,
+    /// Media time at which the current path begins.
+    start: i64,
     last_pts: i64,
+    /// The current path has encoded something.
+    delivered: Cell<bool>,
 }
 
 impl VideoLoop<'_> {
@@ -431,12 +468,12 @@ impl VideoLoop<'_> {
     fn run(&mut self, path: &mut dyn VideoPath) -> Result<()> {
         let (shared, step) = (self.shared, SECOND / self.fps as i64);
         let (w, h) = path.size();
-        let start = if self.last_pts < 0 { 0 } else { shared.clock(|t, now| t.duration(now)).unwrap_or(0) };
-        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }, start));
-        let packets = self.packets;
+        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }, self.start));
+        let (packets, delivered) = (self.packets, &self.delivered);
         let spent = Cell::new(0);
         let mut sink = |p: VideoPacket| {
             spent.set(spent.get() + p.data.len());
+            delivered.set(true);
             packets.send(Packet::Video(p)).map_err(|_| Error::SourceClosed)
         };
 
@@ -501,8 +538,11 @@ const MIN_FREE_SPACE: u64 = 200 << 20;
 /// One output file.
 struct Part {
     mp4: Mp4Writer,
+    track: VideoTrack,
     /// Media time at which it begins.
     start: i64,
+    /// No picture has arrived yet.
+    empty: bool,
 }
 
 struct Writer<'a> {
@@ -553,10 +593,8 @@ impl<'a> Writer<'a> {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             if let Err(e) = written {
-                if self.files.is_empty() {
-                    if let Some(ready) = self.ready.take() {
-                        let _ = ready.send(Err(e));
-                    }
+                if let Some(ready) = self.ready.take() {
+                    let _ = ready.send(Err(e));
                     return Ok(self.files);
                 }
                 self.shared.warn(&e);
@@ -564,12 +602,16 @@ impl<'a> Writer<'a> {
             }
         }
         self.shared.end();
-        let end = self.shared.clock(|t, now| t.duration(now)).unwrap_or(0);
-        self.close_previous()?;
-        if let Some(part) = self.part.take() {
-            part.mp4.finish(end - part.start)?;
-        }
+        self.drop_empty();
+        let previous = self.close_previous();
+        let end = self.end();
+        let current = self.part.take().map_or(Ok(()), |part| part.mp4.finish(end - part.start));
+        previous.and(current)?;
         Ok(self.files)
+    }
+
+    fn end(&self) -> i64 {
+        self.shared.clock(|t, now| t.duration(now)).unwrap_or(0)
     }
 
     fn write(&mut self, packet: Packet) -> Result<()> {
@@ -580,29 +622,19 @@ impl<'a> Writer<'a> {
                 self.close_previous()?;
             }
             Packet::VideoEnd => self.video_running = false,
-            Packet::VideoStart(track, start) => {
-                self.close_previous()?;
-                self.closing = self.part.take();
-                let audio = self.audio.as_ref().map(|a| AudioTrack {
-                    config: a.config.clone(),
-                    // The encoder delay exists only at the start of the stream.
-                    priming: if self.files.is_empty() { a.priming } else { 0 },
-                    ..*a
-                });
-                let path = part_path(self.output, self.files.len());
-                self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, start });
-                self.files.push(path);
-                if let Some(ready) = self.ready.take() {
-                    let _ = ready.send(Ok(()));
-                }
-                if !self.audio_running {
-                    self.close_previous()?;
-                }
-            }
+            Packet::VideoStart(track, start) => self.begin(track, start)?,
             Packet::Video(mut packet) => {
                 let part = self.part.as_mut().expect("VideoStart comes first");
+                let (track, start) = (part.track, packet.pts);
                 packet.pts -= part.start;
-                part.mp4.video(packet)?;
+                match part.mp4.video(&packet) {
+                    Err(Error::StreamChanged) => {
+                        self.begin(track, start)?;
+                        return self.write(Packet::Video(VideoPacket { pts: start, ..packet }));
+                    }
+                    written => written?,
+                }
+                part.empty = false;
             }
             Packet::Audio(data) => {
                 let track = self.audio.as_ref().expect("AudioStart comes first");
@@ -611,8 +643,10 @@ impl<'a> Writer<'a> {
                 if self.part.as_ref().is_some_and(|p| time >= p.start) {
                     self.close_previous()?;
                 }
-                // Before the first video there is no file yet; that audio precedes the recording.
-                if let Some(part) = self.closing.as_mut().or(self.part.as_mut()) {
+                // Before the first video there is no file yet; that audio precedes the recording. Nor does sound belong
+                // to a file that begins after it: it was played while the video had failed.
+                let current = self.part.as_mut().filter(|p| p.start == 0 || time >= p.start);
+                if let Some(part) = self.closing.as_mut().or(current) {
                     part.mp4.audio(&data)?;
                 }
             }
@@ -620,12 +654,41 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Goes on in a new file from the media time `start`.
+    fn begin(&mut self, track: VideoTrack, start: i64) -> Result<()> {
+        if self.part.is_some() && !self.drop_empty() {
+            self.close_previous()?;
+            self.closing = self.part.take();
+        }
+        let audio = self.audio.as_ref().map(|a| AudioTrack {
+            config: a.config.clone(),
+            // The encoder delay exists only at the start of the stream.
+            priming: if start == 0 { a.priming } else { 0 },
+            ..*a
+        });
+        let path = part_path(self.output, self.files.len());
+        self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
+        self.files.push(path);
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(Ok(()));
+        }
+        if self.audio_running { Ok(()) } else { self.close_previous() }
+    }
+
+    /// Removes the current file if the driver failed before its first picture; the previous one then goes on.
+    fn drop_empty(&mut self) -> bool {
+        let empty = self.part.take_if(|p| p.empty).is_some(); // closes the file
+        if empty && let Some(path) = self.files.pop() {
+            let _ = fs::remove_file(path);
+        }
+        empty
+    }
+
     /// Completes the previous file; it lasts until the current one begins.
     fn close_previous(&mut self) -> Result<()> {
-        match (self.closing.take(), &self.part) {
-            (Some(closing), Some(part)) => closing.mp4.finish(part.start - closing.start),
-            _ => Ok(()),
-        }
+        let Some(closing) = self.closing.take() else { return Ok(()) };
+        let end = self.part.as_ref().map_or_else(|| self.end(), |p| p.start);
+        closing.mp4.finish(end - closing.start)
     }
 
     fn check_space(&mut self, now: i64) -> Result<()> {
