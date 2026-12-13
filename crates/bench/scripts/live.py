@@ -9,6 +9,7 @@ the file against the player's log. Raw rows go to results/live_raw.csv, the tabl
   python live.py report            # rebuild results/live.md from results/live_raw.csv
   python live.py plan ...          # screen time the run would need, nothing is shown
 
+LIVE_AFFINITY=<hex mask> runs the recorder on those logical processors only (a weak computer).
 Stdlib only. The screen is the owner's: nothing runs while there was input in the last 3 minutes, a
 run stops when input arrives, files whose first frame has no marker are deleted, and the total screen
 time is capped (the account is kept in the work directory).
@@ -130,6 +131,8 @@ class Opr:
 
     def launch(self, out, fps):
         self.proc = subprocess.Popen(self.command(out, fps), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if mask := os.environ.get("LIVE_AFFINITY"):  # a weak computer: the recorder gets these logical processors only (hex)
+            lp.ctypes.windll.kernel32.SetProcessAffinityMask(lp.ctypes.c_void_p(int(self.proc._handle)), lp.ctypes.c_size_t(int(mask, 16)))
         self.lines = Lines(self.proc.stdout)
 
     def go(self, sampler):

@@ -127,9 +127,16 @@ fn has(property: &str) -> bool {
 }
 
 impl Capture {
-    pub fn open(gpu: &Gpu, source: Item, crop: Option<Rect>, cursor: bool, fps: u32, cpu: bool) -> Result<Self> {
+    pub fn open(
+        gpu: &Gpu,
+        source: Item,
+        item: GraphicsCaptureItem,
+        crop: Option<Rect>,
+        cursor: bool,
+        fps: u32,
+        cpu: bool,
+    ) -> Result<Self> {
         let err = fail("Starting the capture");
-        let item = source.create()?;
         let dxgi = gpu.dev.cast::<IDXGIDevice>().map_err(&err)?;
         let d3d = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .map_err(&err)?

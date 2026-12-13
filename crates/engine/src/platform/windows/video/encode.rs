@@ -142,11 +142,12 @@ fn quality_for(qp: u8) -> u32 {
 
 impl Encoder {
     /// Opens the first encoder that accepts the settings: the hardware encoder of `gpu`, fed with its
-    /// textures, or without a GPU the software encoder, fed from memory.
-    pub fn open(gpu: Option<&Gpu>, size: (u32, u32), fps: u32) -> Result<Self> {
+    /// textures, or without a GPU the software encoder, fed from memory. `cheaper` leaves the software
+    /// encoder at the effort it has by default, which takes less time per frame.
+    pub fn open(gpu: Option<&Gpu>, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
         let mut last = Error::Unsupported("there is no H.264 encoder".into());
         for activate in candidates(gpu)? {
-            match Self::configure(gpu, &activate, size, fps) {
+            match Self::configure(gpu, &activate, size, fps, cheaper) {
                 Ok(encoder) => return Ok(encoder),
                 Err(e) => last = e,
             }
@@ -154,7 +155,7 @@ impl Encoder {
         Err(last)
     }
 
-    fn configure(gpu: Option<&Gpu>, activate: &IMFActivate, size: (u32, u32), fps: u32) -> Result<Self> {
+    fn configure(gpu: Option<&Gpu>, activate: &IMFActivate, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
         let err = fail("Starting the H.264 encoder");
         let startup = MediaFoundation::start(MFSTARTUP_FULL).map_err(&err)?;
         let mut name = windows::core::PWSTR::null();
@@ -200,7 +201,7 @@ impl Encoder {
         let _ = set(&codec, &CODECAPI_AVEncH264CABACEnable, true);
         // Only the scheduler makes key frames.
         let _ = set(&codec, &CODECAPI_AVEncMPVGOPSize, u32::MAX);
-        if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET) {
+        if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET && !cheaper) {
             let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
         }
         unsafe {

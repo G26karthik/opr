@@ -11,7 +11,11 @@ use crate::{
     frame::{FrameView, Nv12, PixelFormat, Rect},
     video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink},
 };
-use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE};
+use std::time::{Duration, Instant};
+use windows::{
+    Graphics::Capture::GraphicsCaptureItem,
+    Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE},
+};
 
 pub(super) struct WgcCpu {
     capture: Capture,
@@ -19,9 +23,9 @@ pub(super) struct WgcCpu {
 }
 
 impl WgcCpu {
-    pub fn open(item: Item, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
+    pub fn open(source: Item, item: GraphicsCaptureItem, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
         let gpu = Gpu::warp()?;
-        let capture = Capture::open(&gpu, item, crop, cursor, fps, true)?;
+        let capture = Capture::open(&gpu, source, item, crop, cursor, fps, true)?;
         Ok(Self { capture, gpu })
     }
 }
@@ -49,26 +53,118 @@ impl CpuCapture for WgcCpu {
     }
 }
 
-pub(super) struct SoftMft(Encoder);
+/// Encodes with the Microsoft software encoder. The extra effort that makes its files smaller costs
+/// up to twice the time per frame on fast motion; when that does not fit the frame interval, a
+/// replacement without it takes over (the effort cannot be changed while an encoder runs).
+pub(super) struct SoftMft {
+    encoder: Encoder,
+    size: (u32, u32),
+    fps: u32,
+    /// Time spent encoding the `frames` since the last check.
+    spent: Duration,
+    frames: u32,
+    cheaper: bool,
+}
+
+/// The encoder alone uses more than three quarters of the time between frames, which leaves too little
+/// for reading and converting the screen.
+fn is_slow(spent: Duration, frames: u32, fps: u32) -> bool {
+    spent * 4 * fps > Duration::from_secs(3) * frames
+}
+
+fn start(size: (u32, u32), fps: u32, cheaper: bool) -> Result<Encoder> {
+    let mut encoder = Encoder::open(None, size, fps, cheaper)?;
+    encoder.test()?;
+    Ok(encoder)
+}
 
 impl SoftMft {
     pub fn open(size: (u32, u32), fps: u32) -> Result<Self> {
-        let mut encoder = Encoder::open(None, size, fps)?;
-        encoder.test()?;
-        Ok(Self(encoder))
+        let encoder = start(size, fps, false)?;
+        Ok(Self { encoder, size, fps, spent: Duration::ZERO, frames: 0, cheaper: false })
+    }
+
+    /// Replaces the encoder with a cheaper one; the new stream starts with a key frame. Once only: if
+    /// the cheaper one fails to open, the running encoder stays.
+    fn replace(&mut self, sink: PacketSink) -> Result<()> {
+        self.cheaper = true;
+        if let Ok(next) = start(self.size, self.fps, true) {
+            self.encoder.finish(sink)?;
+            self.encoder = next;
+        }
+        Ok(())
     }
 }
 
 impl Nv12Encoder for SoftMft {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
-        self.0.submit_memory(frame, pts, hint, sink)
+        let begin = Instant::now();
+        self.encoder.submit_memory(frame, pts, hint, &mut *sink)?;
+        self.spent += begin.elapsed();
+        self.frames += 1;
+        if self.frames == self.fps {
+            let slow = !self.cheaper && is_slow(self.spent, self.frames, self.fps);
+            (self.spent, self.frames) = (Duration::ZERO, 0);
+            if slow {
+                self.replace(sink)?;
+            }
+        }
+        Ok(())
     }
 
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
-        self.0.finish(sink)
+        self.encoder.finish(sink)
     }
 
     fn name(&self) -> String {
-        self.0.name.clone()
+        self.encoder.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{testing::tool, video::VideoPacket};
+    use std::process::Command;
+
+    #[test]
+    fn an_encoder_is_slow_when_it_takes_three_quarters_of_the_frame_interval() {
+        let ms = Duration::from_millis;
+        assert!(!is_slow(ms(25 * 30), 30, 30) && is_slow(ms(26 * 30), 30, 30));
+        assert!(!is_slow(ms(12 * 60), 60, 60) && is_slow(ms(13 * 60), 60, 60));
+    }
+
+    #[test]
+    fn the_stream_goes_on_in_one_piece_when_the_encoder_is_replaced() {
+        let Some(ffmpeg) = tool("ffmpeg") else { return };
+        let (w, h) = (320, 240);
+        let mut encoder = SoftMft::open((w, h), 30).unwrap();
+        let (mut stream, mut keys) = (Vec::new(), Vec::new());
+        let mut sink = |p: VideoPacket| {
+            stream.extend_from_slice(&p.data);
+            keys.push(p.key);
+            Ok(())
+        };
+        let mut frame = Nv12::new(w, h);
+        for i in 0..40 {
+            frame.data[..(w * h) as usize].fill(20 + 5 * i as u8);
+            if i == 20 {
+                encoder.replace(&mut sink).unwrap();
+            }
+            encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 30 }, &mut sink).unwrap();
+        }
+        encoder.finish(&mut sink).unwrap();
+        assert!(encoder.cheaper && keys.len() == 40 && keys[20], "{keys:?}");
+        let file = std::env::temp_dir().join(format!("opr-replace-{}.h264", std::process::id()));
+        std::fs::write(&file, &stream).unwrap();
+        let decoded = Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+        assert_eq!(decoded.stdout.len(), 40 * (w * h) as usize);
     }
 }
