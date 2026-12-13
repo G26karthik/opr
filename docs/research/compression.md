@@ -8,7 +8,7 @@ Workstream: encoders. Machine: Ryzen 9 8945HS, Radeon 780M (AMF), RTX 4060 Lapto
 2. **Variable frame rate (skip unchanged frames, true timestamps): ship it.** Static/typing content: 0.2-0.5x the bytes of 30 fps CFR at the same QP with HW encoders, same text quality (section 3a). Moving content: no gain, no loss. Never combine with CBR/VBR.
 3. **GOP: max keyframe interval 10 s (Auto), 20 s (Compact), 5 s (High).** On screen content almost all bytes are the keyframes: 2 s GOP costs 1.5-2.0x the bytes of 5 s; 20 s saves 24-42 % vs 5 s; text quality moves by <0.002 SSIM-edge (section 3c). Keep scene-cut keyframes.
 4. **Encoder preference at equal text quality (edge-SSIM); bytes relative to x264 veryfast `-threads 1` (<1 = smaller)**, on codetyping+browserscroll (S2) and the four text scenes (S4): SVT-AV1 0.71x (S2, but 2-4x the CPU of x264 veryfast); NVENC p7 0.92x (S2); openh264 screen usage 0.97x (S2) but 1.34x (S4); NVENC p5 1.36x (S2), 1.18x (S4); AMF quality preset 1.39x (S2), AMF balanced 1.58x (S4); MF software 1.80x (S4); openh264 camera usage 1.86x (S4). **openh264 must use SCREEN_CONTENT_REAL_TIME.** NVENC wants the slowest preset: p7 halves the bytes of p5 on scrolling at the same QP (492 vs 913 kbps at QP 32). x264 is GPL: reference only, not shippable.
-5. **Static refinement (high QP in motion, re-encode sharp after 200 ms): do not ship in v1.** Helps hard-cut content (slides: 15-24 % fewer bytes at equal text quality, x264 and openh264), ~0 on local edits, negative or zero on scrolling (openh264 -23 %, x264 -3 %). Not testable on HW encoders through ffmpeg (no per-frame QP).
+5. **Static refinement (high QP in motion, re-encode sharp after 200 ms): do not ship in v1.** (Measured again on the real hardware encoder in section 8: a refinement below the base quantiser after a hard cut gives 0.001-0.002 at rest for 4-12 % on slides and scrolling; not adopted. Automatic's quantiser is 24 now, section 8.3.) Helps hard-cut content (slides: 15-24 % fewer bytes at equal text quality, x264 and openh264), ~0 on local edits, negative or zero on scrolling (openh264 -23 %, x264 -3 %). Not testable on HW encoders through ffmpeg (no per-frame QP).
 6. **Limited range (16-235) stays the default.** Full range costs +3-13 % bytes at the same QP and does not improve text metrics. 4:2:0 is the dominant text-quality loss (section 3d); nothing in H.264 High 4:2:0 fixes it.
 7. **Pitfall found: x264 frame threading (default on many cores) doubles the bitrate on scrolling content at the same CRF** (1175 vs 551 kbps, equal quality, browserscroll). openh264 through the crate encodes single-threaded in practice (section 5).
 
@@ -346,3 +346,125 @@ python scripts\analyze.py rd|tiers|vfr|refine|refine_oh|gop|range|chroma|cpu
 Environment overrides: `FFMPEG`, `OPR_BENCH_BIN`, `OPR_BENCH_WORK` (work dir for 1.8 GB NV12 reference files). Finished job ids are skipped, so interrupted runs resume. `opr-bench plan|dirty|metric|chroma|oh264|affinity|speed` are documented by `opr-bench` without arguments.
 
 Sources used: openh264 crate 0.9.10 and openh264-sys2 source (SetOption behaviour, RC modes), ffmpeg encoder help for the AMF/NVENC/MF/SVT-AV1 option names, x264 zones syntax (libx264 via ffmpeg `-x264-params zones=`). All numbers above come from the CSVs in `crates/bench/results`; anything marked unverified was not measured.
+
+## 8. Quantiser of Automatic, measured without a screen
+
+Measured 2026-12-13 on the machine of the header (Radeon 780M drives the display and encodes; RTX 4060 Laptop second; Microsoft software encoder). Question: Automatic (QP 28) saved bytes where they are cheap and lost sharpness that costs almost nothing, so can it be sharper, and where do the bytes have to be saved?
+
+### 8.1 Method
+
+`crates/bench/scripts/offline.py` renders a scene (`opr-bench gen`, 1920x1080, 30 fps, 20 s, with the frame marker the live player draws), feeds the pictures to the engine's real `Scheduler` on a virtual clock (changed = the picture differs from the previous one) and to its real Windows encoder (the ignored test `offline` in `crates/engine/src/platform/windows/video/offline.rs`: the compositor's shader conversion and the Media Foundation encoder of the AMD or NVIDIA adapter, or `SoftwarePath` with the Microsoft encoder), decodes the stream with ffmpeg and compares what a viewer sees with the exact picture (`opr-bench metric --pts`: a frame stays on screen until the next one, 600 comparisons per clip). "Rest" is the pictures that have not changed for at least 0.5 s; "worst 5 %" is the mean of the lowest 5 % of the 600 pictures. The comparison encoder is ffmpeg's `h264_amf` at CQP 24 for every one of the 600 pictures ("OBS-like"). Its sharpness is within 0.0003 of the live OBS numbers on the five text scenes and 0.001 on fast motion; its files are 10-27 % smaller than the live OBS files on the text scenes and 3 % larger on fast motion, so it is a close but not identical stand-in. All kbit/s below are video only, over 20 s, without container.
+
+Check against the live benchmark (live: 15 s file, SSIM averaged over the recorded pictures; offline: the video stream, SSIM averaged over the recorded pictures, column `ssim_coded`), kbit/s / SSIM-edge:
+
+| scene | live Automatic | offline Automatic | live High | offline High |
+|---|---|---|---|---|
+| staticdoc | 41 / 0.9946 | 21 / 0.9946 | 47 / 0.9974 | 26 / 0.9974 |
+| codetyping | 50 / 0.9859 | 31 / 0.9858 | 60 / 0.9936 | 40 / 0.9935 |
+| slides | 197 / 0.9858 | 139 / 0.9869 | 291 / 0.9912 | 213 / 0.9919 |
+| browserscroll | 1268 / 0.9924 | 1237 / 0.9928 | 1796 / 0.9959 | 1745 / 0.9962 |
+| desktop | 125 / 0.9937 | 129 / 0.9936 | 212 / 0.9971 | 205 / 0.9970 |
+| rapidmotion | 2106 / 0.9695 | 2100 / 0.9698 | 3837 / 0.9753 | 3872 / 0.9754 |
+
+The sharpness agrees within 0.0011 on all twelve pairs (0.0004 or better on ten). Scrolling, desktop and fast motion agree within 3 % in size. The document and typing are 19-21 kbit/s smaller offline, slides 27-29 %: the live file also holds the audio packets (2.6 kbit/s of silence), the container (about 10 kbit/s), and the first picture of the scene, which weighs more in 15 s than in 20 s. A live run of the final build (below) reproduces the High numbers of the old run: 46 / 0.9974, 60 / 0.9936, 282 / 0.9912, 1843 / 0.9959, 213 / 0.9971, 3862 / 0.9753 (old: 47, 60, 291, 1796, 212, 3837, same sharpness).
+
+**The live benchmark averages over the recorded pictures, which penalises frame skipping.** A recorder that writes every picture counts a fade of 27 pictures 27 times; OPR writes each once, and the sharp picture that stays for seconds also once. Slides for Automatic (before): 0.9869 offline by that average, 0.9918 by the time each picture is on screen, 0.9923 at rest. `live.py` now also writes `ssim_edge_t` and `psnr_edge_t`, weighted by the time each picture is shown, and `video_kbps` and `audio_kbps`, which separate the two tracks of the file.
+
+### 8.2 Automatic before and now, against OBS-like CQP 24
+
+kbit/s / SSIM-edge over the whole timeline (AMD):
+
+| scene | OBS-like CQP 24 | Automatic before (QP 28) | Automatic now | High | Compact |
+|---|---|---|---|---|---|
+| staticdoc | 99 / 0.9974 | 21 / 0.9946 | 26 / 0.9974 | 26 / 0.9974 | 19 / 0.9876 |
+| codetyping | 114 / 0.9936 | 31 / 0.9858 | 40 / 0.9935 | 40 / 0.9935 | 25 / 0.9736 |
+| slides | 256 / 0.9951 | 139 / 0.9918 | 187 / 0.9947 | 213 / 0.9949 | 97 / 0.9837 |
+| browserscroll | 1855 / 0.9967 | 1237 / 0.9937 | 1330 / 0.9954 | 1745 / 0.9967 | 938 / 0.9868 |
+| desktop | 234 / 0.9969 | 129 / 0.9936 | 163 / 0.9970 | 205 / 0.9970 | 98 / 0.9860 |
+| rapidmotion | 3863 / 0.9755 | 2100 / 0.9698 | 2133 / 0.9699 | 3872 / 0.9754 | 1682 / 0.9592 |
+| webcamoverlay | 3980 / 0.9875 | 2593 / 0.9718 | 2609 / 0.9750 | 4010 / 0.9874 | 1190 / 0.9376 |
+| avsync | 33 / 0.9999 | 32 / 0.9998 | 32 / 0.9998 | 32 / 0.9998 | 36 / 0.9971 |
+
+SSIM-edge of the pictures at rest:
+
+| scene | OBS-like CQP 24 | Automatic before | Automatic now | High |
+|---|---|---|---|---|
+| staticdoc | 0.99736 | 0.99463 | 0.99737 | 0.99737 |
+| codetyping | 0.9936 | 0.98581 | 0.99349 | 0.99349 |
+| slides | 0.99538 | 0.99226 | 0.99522 | 0.99519 |
+| browserscroll | 0.99687 | 0.9941 | 0.9961 | 0.99693 |
+| desktop | 0.99691 | 0.99364 | 0.99703 | 0.99699 |
+
+Before, Automatic was 0.003 to 0.008 softer than CQP 24 on every text scene at rest and saved 18-37 % of the bytes of High (21 against 26 kbit/s on the document, 129 against 205 on the desktop): little in absolute terms, a lot in sharpness. Now it is within 0.0003 of CQP 24 at rest on the document, typing, slides and desktop, and smaller than the OBS-like file on every scene (by 27-74 % on the text scenes, 3 % on the flash scene).
+
+### 8.3 H1: High's quantiser when little changes, 28 only while much changes
+
+Automatic starts at QP 24. A second debt with the mechanism of the cap, but at 1/8 of its rate (0.78 Mbit/s at 1080p30; the same burst of half a second, one step per further third of a second), adds up to 4 steps while the picture is settling. When it has settled, the existing refinement returns to QP 24. Compact and High are unchanged (same sizes and sharpness on all eight scenes). Grid, kbit/s / SSIM-edge over the timeline:
+
+| setting | slides | scrolling | fast motion | webcam over code |
+|---|---|---|---|---|
+| base (today, QP 28) | 139 / 0.9918 | 1237 / 0.9937 | 2100 / 0.9698 | 2593 / 0.9718 |
+| QP 24, no ease | 213 / 0.9949 | 1734 / 0.9967 | 3866 / 0.9754 | 3963 / 0.9874 |
+| ease rate 1/2 cap | 213 / 0.9949 | 1635 / 0.9960 | 3260 / 0.9748 | 3343 / 0.9827 |
+| 1/4 | 207 / 0.9948 | 1475 / 0.9957 | 2182 / 0.9702 | 2649 / 0.9753 |
+| 1/8 (chosen) | 187 / 0.9947 | 1330 / 0.9954 | 2133 / 0.9699 | 2609 / 0.9750 |
+| 1/16 | 178 / 0.9946 | 1316 / 0.9954 | 2116 / 0.9698 | 2598 / 0.9749 |
+| 1/8, 5 steps | 184 / 0.9947 | 1253 / 0.9950 | 2013 / 0.9676 | 2227 / 0.9695 |
+| 1/8, 6 steps | 182 / 0.9946 | 1200 / 0.9947 | 1978 / 0.9653 | 1894 / 0.9631 |
+
+- QP 24 alone restores the sharpness but almost doubles fast motion (3866 against 2100 kbit/s): the cap of 6 Mbit/s is far above what these scenes need, so it never acts. A rate of 1/2 or 1/4 of the cap comes too late for scrolling (QP 24: 17 Mbit/s over half a second, 4.4 Mbit/s over 2 s).
+- At 1/8 and 4 steps fast motion keeps today's size (+1.6 %, same SSIM) and so does the webcam scene (+0.6 %, 0.003 sharper). Scrolling is 7.5 % larger and 0.0017 sharper over the timeline (0.0020 at rest), where the line between today's Automatic and High would give 0.0006 for that size. Slides are 12 % smaller than with QP 24 alone (the fade between slides takes the steps), 0.0002 less sharp. 1/16 gives nearly the same.
+- 5 or 6 steps shrink the heavy scenes further, but sharpness falls faster than size (fast motion -0.0022 for -4 %), because noisy content has a steep curve. 4 steps is QP 28, the value Automatic used there before.
+
+The same code on NVENC (effort 100) and on the Microsoft software encoder, kbit/s / SSIM-edge (NVENC and software "now" were measured with the same parameters in a build with temporary knobs; on AMD that build and the final code gave identical results):
+
+| scene | NVENC before | NVENC now | NVENC High | software before | software now | software High |
+|---|---|---|---|---|---|---|
+| staticdoc | 22 / 0.9950 | 26 / 0.9975 | 26 / 0.9975 | 24 / 0.9947 | 29 / 0.9974 | 29 / 0.9974 |
+| codetyping | 30 / 0.9868 | 40 / 0.9940 | 40 / 0.9940 | 38 / 0.9867 | 46 / 0.9939 | 46 / 0.9939 |
+| slides | 126 / 0.9926 | 169 / 0.9953 | 189 / 0.9955 | 157 / 0.9912 | 204 / 0.9948 | 236 / 0.9949 |
+| browserscroll | 430 / 0.9937 | 532 / 0.9966 | 580 / 0.9967 | 430 / 0.9919 | 515 / 0.9953 | 578 / 0.9958 |
+| desktop | 128 / 0.9939 | 158 / 0.9970 | 200 / 0.9970 | 167 / 0.9934 | 192 / 0.9968 | 233 / 0.9969 |
+| rapidmotion | 1804 / 0.9710 | 1836 / 0.9712 | 2780 / 0.9765 | 2661 / 0.9651 | 2687 / 0.9653 | 4891 / 0.9735 |
+| webcamoverlay | 2858 / 0.9754 | 2881 / 0.9783 | 4421 / 0.9898 | 2772 / 0.9738 | 2791 / 0.9767 | 4296 / 0.9892 |
+| avsync | 32 / 0.9999 | 32 / 0.9999 | 33 / 0.9999 | 80 / 0.9984 | 82 / 0.9994 | 83 / 0.9995 |
+
+Text at rest comes out at 0.9939-0.9975 on both, heavy scenes within 2 % of the size before. Scrolling is 24 % (NVENC) and 20 % (software) larger than before: at QP 24 those encoders need only 580 kbit/s there, far below the ease rate, which is absolute and cannot act, so the scene gets High's sharpness at a small absolute cost. Software avsync is 80 kbit/s against 32 on the hardware encoders: the Microsoft encoder writes about 260 bytes where AMD writes 105 for every picture of the growing bar.
+
+### 8.4 H2: a deeper refinement after a hard cut
+
+Tried: when the picture comes to rest after a frame larger than a threshold (key frames and the refinement excluded), encode it once more N steps below the base quantiser. A throwaway implementation (largest frame since the picture last rested, in bits per pixel; not in the repository). kbit/s / SSIM-edge at rest:
+
+| refinement | document | typing | slides | scrolling | desktop |
+|---|---|---|---|---|---|
+| no refinement (chosen) | 26 / 0.9974 | 40 / 0.9935 | 187 / 0.9952 | 1330 / 0.9961 | 163 / 0.9970 |
+| 3 steps, frames above 0.02 bit/pixel | 26 / 0.9974 | 40 / 0.9935 | 199 / 0.9966 | 1377 / 0.9972 | 174 / 0.9973 |
+| 4 steps, 0.04 | 26 / 0.9974 | 40 / 0.9935 | 203 / 0.9969 | 1393 / 0.9974 | 163 / 0.9970 |
+| 6 steps, 0.04 | 26 / 0.9974 | 40 / 0.9935 | 210 / 0.9976 | 1431 / 0.9979 | 163 / 0.9970 |
+| 4 steps, 0.04, only after one frame at the base quantiser | - | 40 / 0.9935 | 204 / 0.9970 | 1407 / 0.9975 | 163 / 0.9970 |
+
+It costs 6-12 % on slides and 3.5-7.6 % on scrolling for 0.0011-0.0024 at rest, about three times the sharpness per byte of lowering the base quantiser (QP 28 to 24 on slides: +53 % for +0.0029), and leaves typing and the document alone. On High (QP 24, no ease) the same refinement, 4 steps above 0.04 bit per pixel, takes slides from 213 to 229 kbit/s and from 0.9952 to 0.9969 at rest (OBS-like 0.9954), scrolling by +2.8 % (0.9969 to 0.9976), and changes nothing on typing, the document and the desktop. It was **not adopted**: with H1 the picture at rest is within 0.0002 of CQP 24 (slides 0.9952 against 0.9954), the extra is in the third decimal, and what made slides look softer than OBS in the live table is the average over recorded pictures (above), which a deeper refinement hardly changes (0.9899 to 0.9913 by that average). Two things the first version got wrong: the encoder returns the bytes of a frame during later calls, so a frame size seen by `Scheduler::spent` belongs to a frame up to two calls old (the first key frame was counted for the second picture and refined the document); and gating on the previous quantiser (only after one frame at the base quantiser) is not cheaper.
+
+### 8.5 H3: the flash scene
+
+Video of the scene (avsync: the whole screen is white for two pictures once a second, a bar grows in between) costs OPR 32 kbit/s offline and 30.4 kbit/s in the live run (Automatic; High 32.4 and 30.8), against 33 for the OBS-like encoder and 51 for the live OBS file. The flash is two pictures per second of 530 and 610 bytes; OBS-like writes 532, 75 and 630 (the 75 bytes is the repeated white picture, which OPR does not write because it is identical); the 28 other pictures of the second are 100-110 bytes each. The live 172 kbit/s is the audio: `ffprobe` on the live file gives 128.2 kbit/s of AAC for Automatic (160.3 for High) and 30.4 of video, and the OBS file has no audio. That is the full bit rate of the track (`audio.rs`), so the packets are not replaced by the 6-byte silent packet that costs 2.6 kbit/s in every other scene, although a beep of 50 ms per second should leave most of them silent; why was not found (not measured: the samples of the loopback). The old live difference between High and Automatic, 32.6 kbit/s, equals the AAC bit rates (160 and 128), the video differs by 0.4. No change to the video side helps here, and nothing in the flash is shared with real content except that a picture of which only a bar changed costs 100 bytes (software encoder 260).
+
+### 8.6 Not measured, and what the numbers do not show
+
+- NVENC through the engine's encoder opens only in a process that exports `NvOptimusEnablement` (section 1 of docs/research/windows.md); the test executable does, the product does not. Where the display of such a laptop is driven by the NVIDIA GPU this matters; not measured.
+- QP 24 is Automatic's quantiser for every encoder now, also OpenH264 on Linux and VideoToolbox on macOS, which were not measured here.
+- A first live run of the final build (one repetition of 15 s) agrees with the offline numbers. Automatic: document 46 / 0.9974, typing 60 / 0.9936, slides 261 / 0.9891 (0.9934 by time shown), scrolling 1355 / 0.9936, desktop 156 / 0.9971, fast motion 2138 / 0.9698; software encoder: slides 277 / 0.9885, typing 65 / 0.9940, scrolling 842 / 0.9931, fast motion 2718 / 0.9661 with 50 pictures missing. Four runs of the software encoder on the desktop scene (SSIM 0.45-0.59, `marker_unknown` 64-77) are void: another benchmark on the same computer was showing its own scene on the display, and the recorded pictures were that scene.
+- No other resolution, 60 fps, 4K, real recordings or content other than the seven synthetic scenes.
+
+### 8.7 Rerun
+
+```
+set CARGO_TARGET_DIR=C:\build\opr
+cargo test -p opr-engine --no-run
+cd crates\bench && cargo build --release && cd scripts
+python offline.py run --scenes all --encoder amd --quality automatic --setting now
+python offline.py run --scenes all --encoder ffmpeg-amf --quality 24 --setting obs-like
+python offline.py table
+```
+
+`--encoder nvidia` needs a test executable that exports the symbol: `set RUSTFLAGS=-C link-arg=/EXPORT:NvOptimusEnablement,DATA`, `cargo test -p opr-engine --no-run --target x86_64-pc-windows-msvc`, then `set OFFLINE_EXE=...\opr_engine-<hash>.exe`. `--encoder soft` uses the Microsoft encoder. Eight scenes take about 80 s on a hardware encoder. A run is deterministic: Compact and High gave the same sizes and sharpness before and after the change.

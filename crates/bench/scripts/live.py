@@ -314,6 +314,18 @@ def analyse(path, scene, fps, log, t_cmd, quality_threads):
         if vals:
             row[name] = round(statistics.fmean(vals), 4)
             row[name + "_w5"] = round(statistics.fmean(sorted(vals)[: max(1, len(vals) // 20)]), 4)
+    # The same, as a viewer sees it: a picture counts for as long as it stays on screen. Recorders that skip
+    # unchanged pictures show every transitional picture once and the one that stays for seconds also once.
+    dur = [b - a for a, b in zip(pts, pts[1:])] + [statistics.median(b - a for a, b in zip(pts, pts[1:]))]
+    for key in ("ssim_edge", "psnr_edge"):
+        timed = [(d, f[key]) for d, f in zip(dur, frames) if f["marker"] >= 0 and not math.isnan(f[key])]
+        if timed:
+            row[key + "_t"] = round(sum(d * v for d, v in timed) / sum(d for d, _ in timed), 4)
+    # Bytes of each track, because a file with sound is mostly sound when the picture is quiet.
+    for kind, name in (("v", "video"), ("a", "audio")):
+        sizes = run_out([FFPROBE, "-v", "error", "-select_streams", f"{kind}:0", "-show_entries", "packet=size", "-of", "csv=p=0", path]).stdout.split()
+        if sizes:
+            row[name + "_kbps"] = round(sum(int(s.split(",")[0]) for s in sizes) * 8 / max(float(fmt.get("duration", 1)), 1e-9) / 1000, 1)
     if scene == "avsync" and "audio" in streams:
         row.update(av_stats(path, streams["audio"], pts, marks, fps, log))
     return row
@@ -348,13 +360,21 @@ FIELDS = ["id", "time", "recorder", "scene", "rep", "seconds", "fps", "status", 
           "frames_present", "frames_missing", "frames_duplicated", "marker_invalid", "marker_unknown", "ival_sd_ms", "ival_p99_ms", "ival_max_ms",
           "pts_jitter_p95_ms", "pts_drift_ms_per_min", "psnr_edge", "psnr_edge_w5", "ssim_edge", "ssim_edge_w5", "gms_edge", "gms_edge_w5",
           "cpu_core_pct", "cpu_s", "private_mb_peak", "private_mb_per_min", "handles_max", "handles_growth", "gpu_pct", "finalise_s", "start_delay_s",
-          "av_beeps", "av_pairs", "av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min", "player_late", "audible_spread_ms", "error"]
+          "av_beeps", "av_pairs", "av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min", "player_late", "audible_spread_ms", "error",
+          "ssim_edge_t", "psnr_edge_t", "video_kbps", "audio_kbps"]
 
 
 def append_row(row):
     RESULTS.mkdir(parents=True, exist_ok=True)
     path = RESULTS / "live_raw.csv"
     new = not path.exists()
+    if not new:
+        old = list(csv.DictReader(open(path, newline="", encoding="utf-8")))
+        if list(old[0]) != FIELDS:  # columns were added since the file was started
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(old)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
         if new:

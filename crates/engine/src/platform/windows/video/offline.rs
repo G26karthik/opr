@@ -13,7 +13,11 @@ use crate::{
     soft::SoftwarePath,
     video::{CpuCapture, VideoPacket},
 };
-use std::{cell::{Cell, RefCell}, io::Read, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    io::Read,
+    rc::Rc,
+};
 use windows::Win32::Graphics::{
     Direct3D11::*,
     Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
