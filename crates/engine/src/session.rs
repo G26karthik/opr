@@ -449,13 +449,15 @@ impl VideoLoop<'_> {
                         shared.warn(&e);
                     }
                 }
-                if let Some((version, frame)) = camera.latest()
-                    && (moved || version != camera_version)
-                {
-                    camera_version = version;
+                let picture = camera.latest();
+                // Without a picture the camera is gone, and its last one must not stay.
+                if picture.as_ref().is_none_or(|(version, _)| moved || *version != camera_version) {
                     let had_layer = !layers.is_empty();
                     layers.clear();
-                    layers.extend(renderer.render(&frame.view()));
+                    if let Some((version, frame)) = picture {
+                        camera_version = version;
+                        layers.extend(renderer.render(&frame.view()));
+                    }
                     changed |= had_layer || !layers.is_empty();
                 }
             }

@@ -5,10 +5,10 @@ use opr_engine::{
     Error, Result,
     audio::{AacEncoder, AudioInput, CHANNELS, RATE},
     camera::CameraLayout,
-    frame::Layer,
+    frame::{Layer, PixelFormat},
     platform::{self, Quality},
     session::{Config, OpenVideo, Recorder},
-    video::{FrameHint, PacketSink, VideoPacket, VideoPath},
+    video::{Camera, CameraFrame, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
     path::{Path, PathBuf},
@@ -37,6 +37,8 @@ struct Replay {
     fail_after: u32,
     encode_time: Duration,
     closes: bool,
+    /// The number of layers in the last picture.
+    layers: Arc<AtomicU32>,
 }
 
 impl VideoPath for Replay {
@@ -44,7 +46,8 @@ impl VideoPath for Replay {
         if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(true) }
     }
 
-    fn encode(&mut self, _: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+    fn encode(&mut self, layers: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+        self.layers.store(layers.len() as u32, Relaxed);
         if self.encoded == self.fail_after {
             return Err(Error::platform("The graphics driver", "reset"));
         }
@@ -67,7 +70,14 @@ impl VideoPath for Replay {
 }
 
 fn replay() -> Replay {
-    Replay { frame: key_frame(), encoded: 0, fail_after: u32::MAX, encode_time: Duration::ZERO, closes: false }
+    Replay {
+        frame: key_frame(),
+        encoded: 0,
+        fail_after: u32::MAX,
+        encode_time: Duration::ZERO,
+        closes: false,
+        layers: Arc::default(),
+    }
 }
 
 /// A microphone that starts delivering when opened and fails once after `blocks` blocks.
@@ -230,6 +240,35 @@ fn a_closed_window_ends_the_recording_with_a_complete_file() {
     assert!(recorder.status().finished);
     assert_eq!(recorder.stop().unwrap().files, std::slice::from_ref(&path));
     assert!(!opr_engine::mp4::recover(&path).unwrap(), "the file is already complete");
+}
+
+struct Webcam(Latest);
+
+impl Camera for Webcam {
+    fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+        self.0.get()
+    }
+}
+
+#[test]
+fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
+    let path = output("camera");
+    let picture =
+        || Arc::new(CameraFrame { format: PixelFormat::Bgra, w: 16, h: 16, stride: 64, data: vec![200; 16 * 64] });
+    let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
+    camera.0.publish(picture());
+    let (counter, webcam) = (layers.clone(), camera.clone());
+    let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
+    let recorder = Recorder::start(Config { camera: Some(webcam), ..config(&path, Box::new(video)) }).unwrap();
+    sleep(Duration::from_millis(300));
+    assert_eq!(layers.load(Relaxed), 1);
+    camera.0.clear();
+    sleep(Duration::from_millis(300));
+    assert_eq!(layers.load(Relaxed), 0, "no frozen picture stays behind");
+    camera.0.publish(picture());
+    sleep(Duration::from_millis(300));
+    assert_eq!(layers.load(Relaxed), 1);
+    recorder.stop().unwrap();
 }
 
 #[test]
