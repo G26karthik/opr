@@ -29,6 +29,9 @@ atom_manager! {
         _NET_CLIENT_LIST,
         _NET_WM_NAME,
         _NET_WM_PID,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
+        _NET_WM_WINDOW_TYPE_DOCK,
         UTF8_STRING,
     }
 }
@@ -111,7 +114,13 @@ pub fn windows() -> Result<Vec<Window>> {
         let title = text(&conn, id, atoms._NET_WM_NAME, atoms.UTF8_STRING)?
             .or(text(&conn, id, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())?)
             .unwrap_or_default();
-        if attributes.map_state != MapState::VIEWABLE || own || title.is_empty() {
+        // The desktop with its icons and the panels are windows too, but nobody wants to record them.
+        let kind = conn.get_property(false, id, atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 8).map_err(fail)?.reply();
+        let part_of_desktop = kind.is_ok_and(|r| {
+            let shell = [atoms._NET_WM_WINDOW_TYPE_DESKTOP, atoms._NET_WM_WINDOW_TYPE_DOCK];
+            r.value32().into_iter().flatten().any(|t| shell.contains(&t))
+        });
+        if attributes.map_state != MapState::VIEWABLE || own || part_of_desktop || title.is_empty() {
             continue;
         }
         // WM_CLASS holds the instance and the class name; the class is the one people know.

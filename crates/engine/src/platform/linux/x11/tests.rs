@@ -28,7 +28,7 @@ pub struct Client {
 impl Client {
     pub fn connect() -> Option<Self> {
         std::env::var_os("DISPLAY")?;
-        let (conn, root) = connect().ok()?;
+        let (conn, root) = connect().expect("DISPLAY is set, so an X server answers");
         let gc = conn.generate_id().unwrap();
         conn.create_gc(gc, root, &CreateGCAux::new()).unwrap();
         Some(Self { conn, root, gc })
@@ -175,10 +175,16 @@ fn displays_and_windows_are_listed() {
     assert!(list[0].primary && list[0].rect.w > 0 && list[0].scale > 0.0, "{list:?}");
     let shown = x.window("OPR test shown", rect(10, 10, 50, 50), RED);
     let hidden = x.window("", rect(10, 10, 50, 50), RED);
+    let desktop = x.window("Desktop Icons 1", rect(10, 10, 50, 50), RED);
+    let atoms = Atoms::new(&x.conn).unwrap().reply().unwrap();
+    let (kind, value) = (atoms._NET_WM_WINDOW_TYPE, [atoms._NET_WM_WINDOW_TYPE_DESKTOP]);
+    x.conn.change_property32(PropMode::REPLACE, desktop, kind, AtomEnum::ATOM, &value).unwrap().check().unwrap();
     let found = windows().unwrap();
     let ours = found.iter().find(|w| w.id == u64::from(shown)).expect("the titled window is listed");
     assert_eq!((ours.title.as_str(), ours.app.as_str()), ("OPR test shown", "OprTest"));
     assert!(found.iter().all(|w| w.id != u64::from(hidden)), "untitled windows are not listed");
+    assert!(found.iter().all(|w| w.id != u64::from(desktop)), "the desktop is not a window to record");
+    x.destroy(desktop);
     x.destroy(shown);
     x.destroy(hidden);
 }
