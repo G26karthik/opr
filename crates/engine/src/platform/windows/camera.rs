@@ -5,13 +5,13 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame},
+    video::{Camera, CameraFrame, Latest},
 };
 use std::{
     ptr, slice,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows::{
     Win32::{Foundation::E_ACCESSDENIED, Media::MediaFoundation::*, System::Com::CoTaskMemFree},
@@ -20,8 +20,6 @@ use windows::{
 
 /// How often a lost camera is tried again.
 const RETRY: Duration = Duration::from_secs(1);
-/// A picture older than this is not shown: the device stalled without reporting an error.
-const STALE: Duration = Duration::from_secs(2);
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 pub fn cameras() -> Result<Vec<Device>> {
@@ -35,7 +33,7 @@ pub fn cameras() -> Result<Vec<Device>> {
 /// problems are reported here. An empty `id` is the first camera. Afterwards the camera is
 /// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Latest::default());
     let (stop, stopped) = mpsc::channel();
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
@@ -54,19 +52,8 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     Ok(Arc::new(webcam))
 }
 
-#[derive(Default)]
-struct Shared {
-    latest: Mutex<Option<Published>>,
-}
-
-struct Published {
-    number: u64,
-    frame: Arc<CameraFrame>,
-    at: Instant,
-}
-
 struct Webcam {
-    shared: Arc<Shared>,
+    shared: Arc<Latest>,
     /// Dropping the sender ends the thread.
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -74,8 +61,7 @@ struct Webcam {
 
 impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
-        let latest = self.shared.latest.lock().unwrap();
-        latest.as_ref().filter(|p| p.at.elapsed() < STALE).map(|p| (p.number, p.frame.clone()))
+        self.shared.get()
     }
 }
 
@@ -93,13 +79,13 @@ impl Drop for Webcam {
 /// the first picture is not reported; the camera is opened again every `retry` until it works.
 fn run<R: Reader>(
     mut open: impl FnMut() -> Result<R>,
-    shared: &Shared,
+    shared: &Latest,
     stopped: &mpsc::Receiver<()>,
     first: mpsc::SyncSender<Result<()>>,
     retry: Duration,
 ) {
     let mut first = Some(first);
-    let (mut stream, mut pool, mut number) = (None, Vec::new(), 0);
+    let (mut stream, mut pool) = (None, Vec::new());
     loop {
         let picture = match &mut stream {
             Some(stream) => Ok(stream),
@@ -108,8 +94,7 @@ fn run<R: Reader>(
         .and_then(|stream: &mut R| stream.next(&mut pool));
         match picture {
             Ok(Some(frame)) => {
-                number += 1;
-                *shared.latest.lock().unwrap() = Some(Published { number, frame, at: Instant::now() });
+                shared.publish(frame);
                 if let Some(first) = first.take() {
                     let _ = first.send(Ok(()));
                 }
@@ -122,7 +107,7 @@ fn run<R: Reader>(
                 }
                 // Releases the device now, and hides the overlay instead of freezing it.
                 stream = None;
-                *shared.latest.lock().unwrap() = None;
+                shared.clear();
                 // Sleeping on the channel ends the wait the moment the camera is dropped.
                 if matches!(stopped.recv_timeout(retry), Err(mpsc::RecvTimeoutError::Disconnected)) {
                     return;
@@ -420,6 +405,7 @@ fn to_error(e: windows::core::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn m(codec: Codec, w: u32, h: u32, fps: f32) -> Mode {
         Mode { codec, w, h, fps }
@@ -499,7 +485,7 @@ mod tests {
                 Ok(Some(Arc::new(frame)))
             }
         }
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Latest::default());
         let (stop, stopped) = mpsc::channel();
         let (first, opened) = mpsc::sync_channel(1);
         let mut attempts = 0;

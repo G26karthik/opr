@@ -10,8 +10,8 @@
 #   - libc, libm, libgcc_s, libstdc++: the glibc ABI must match the host kernel and distribution.
 #   - libpipewire-0.3: the Wayland screen capture talks to the host's PipeWire through its portal, and a
 #     copy from the build machine would not match the PipeWire of the host. Install the distribution's
-#     package (libpipewire-0.3-0 on Debian and Ubuntu).
-#   - libfontconfig, libz, libX11, libxcb, libwayland-client, libxkbcommon, libGL, libEGL, libdrm, libgbm:
+#     package (libpipewire-0.3-0 on Debian and Ubuntu). The binary links it, so without it nothing starts.
+#   - libasound, libfontconfig, libz, libX11, libxcb, libwayland-client, libxkbcommon, libGL, libEGL, libdrm, libgbm:
 #     present on every desktop, and the AppImage excludelist of pkg2appimage names them as system libraries.
 # OpenH264 is compiled into the binary (no library), and nothing else is loaded at run time.
 set -eu

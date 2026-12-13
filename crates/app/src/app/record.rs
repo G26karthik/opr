@@ -9,6 +9,7 @@ use crate::{
 use opr_engine::{
     Result as EngineResult,
     camera::CameraLayout,
+    frame::Rect,
     platform::{self, VideoRequest},
     session::{Config, Recorder, Recording},
 };
@@ -23,6 +24,9 @@ fn present(id: &str) -> &str {
 
 /// How often the recorder is asked for its status.
 const POLL: Duration = Duration::from_millis(220);
+/// The toolbar's size in logical pixels, with room for its warning, and its distance from the screen edge.
+const TOOLBAR: (f32, f32) = (340.0, 80.0);
+const EDGE: f32 = 24.0;
 
 #[derive(Default)]
 pub struct Live {
@@ -148,6 +152,8 @@ impl App {
                 self.recording.borrow().countdown.stop();
                 self.toolbar.set_mode(1);
                 self.toolbar.set_status("Starting\u{2026}".into());
+                let fits = self.place_toolbar(1);
+                self.toolbar.window().set_minimized(!fits);
             }
             Effect::Start(countdown) => self.begin(countdown),
             Effect::Abort => {
@@ -190,24 +196,42 @@ impl App {
         self.sync_meter();
     }
 
-    /// Shows the toolbar at the top of the main display, as a tool window the recording never contains.
+    /// Shows the toolbar as a tool window the recording never contains.
     fn show_toolbar(&self, mode: i32, status: &str) {
         let t = &self.toolbar;
         t.set_mode(mode);
         t.set_status(status.into());
         t.set_warning("".into());
-        if let Some(main) = self.devices.borrow().displays.first() {
-            let at = (
-                main.rect.x + ((main.rect.w as f32 - 340.0 * main.scale) / 2.0) as i32,
-                main.rect.y + (24.0 * main.scale) as i32,
-            );
-            t.window().set_position(PhysicalPosition::new(at.0, at.1));
-        }
+        let fits = self.place_toolbar(mode);
         let _ = t.show();
+        t.window().set_minimized(!fits);
         self.recording
             .borrow()
             .float
             .start(TimerMode::SingleShot, Duration::from_millis(60), || with_app(|app| app.float_toolbar()));
+    }
+
+    /// Puts the toolbar at the top of a display. Where windows cannot be hidden from the recording
+    /// (X11, Wayland), it goes to the top or bottom of a display outside the recorded area once the
+    /// recording is due. `false` when there is no such place: the toolbar then has to be minimised and
+    /// the shortcut stops the recording.
+    fn place_toolbar(&self, mode: i32) -> bool {
+        let t = &self.toolbar;
+        let avoid = !platform::can_hide_windows() && mode != 0;
+        let recorded = self.source().and_then(|s| platform::source_rect(&s));
+        let free = |spot: Rect| !avoid || recorded.is_some_and(|r| r.intersect(spot).is_none());
+        let devices = self.devices.borrow();
+        let spots = devices.displays.iter().filter(|d| !d.chosen_by_system()).flat_map(|d| {
+            let (w, h) = ((TOOLBAR.0 * d.scale) as u32, (TOOLBAR.1 * d.scale) as u32);
+            let (x, edge) = (d.rect.x + (d.rect.w.saturating_sub(w) / 2) as i32, (EDGE * d.scale) as i32);
+            [d.rect.y + edge, d.rect.y + d.rect.h as i32 - h as i32 - edge].map(|y| Rect { x, y, w, h })
+        });
+        let spot = spots.into_iter().find(|s| free(*s));
+        drop(devices);
+        if let Some(spot) = spot {
+            t.window().set_position(PhysicalPosition::new(spot.x, spot.y));
+        }
+        !avoid || spot.is_some()
     }
 
     fn float_toolbar(&self) {

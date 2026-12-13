@@ -7,7 +7,7 @@
 //! windows() -> Result<Vec<Window>>                         visible, titled, not our own
 //! cameras() -> Result<Vec<Device>>
 //! microphones() -> Result<Vec<Device>>                     default first
-//! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised or gone
+//! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised, gone or not known
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
 //! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
@@ -22,6 +22,8 @@
 //! copy_file(&Path) -> Result<()>                           the file itself on the clipboard
 //! float_window(native handle) -> Result<()>                tool window: not recorded, not in the taskbar, never active
 //! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
+//! can_hide_windows() -> bool                               false: nothing keeps our windows out of the recording, so the application
+//!                                                          keeps them away from the recorded area (X11, Wayland)
 //! check_media() -> Result<()>                              the system libraries the media path loads on demand exist
 //! single_instance(window title) -> bool                    false if the application runs already, after bringing its window to the front
 //! ```
@@ -65,6 +67,14 @@ pub struct Display {
     pub primary: bool,
 }
 
+impl Display {
+    /// Wayland: the system's dialog chooses what is recorded, so there is no geometry (size zero)
+    /// and neither windows nor areas can be offered.
+    pub fn chosen_by_system(&self) -> bool {
+        self.rect.w == 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: u64,
@@ -102,4 +112,56 @@ pub struct VideoRequest {
     pub cursor: bool,
     /// Skips the GPU, for diagnosis and for drivers that misbehave.
     pub software: bool,
+}
+
+/// The nearest directory of `path` that exists: the output file is not there yet.
+fn existing_dir(path: &std::path::Path) -> &std::path::Path {
+    path.ancestors().find(|p| p.exists()).unwrap_or(std::path::Path::new("."))
+}
+
+/// `source` on the desktop, given how the system finds displays and windows.
+fn locate(
+    source: &Source,
+    display: impl Fn(&str) -> Option<Rect>,
+    window: impl Fn(u64) -> Option<Rect>,
+) -> Option<Rect> {
+    match source {
+        Source::Display(id) => display(id),
+        Source::Region(id, r) => display(id).map(|d| Rect { x: d.x + r.x, y: d.y + r.y, ..*r }),
+        Source::Window(id) => window(*id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_advances_in_nanoseconds() {
+        let (a, b) = (now(), {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            now()
+        });
+        assert!((50_000_000..500_000_000).contains(&(b - a)), "{}", b - a);
+    }
+
+    #[test]
+    fn free_space_of_a_missing_file_is_that_of_its_directory() {
+        let path = std::env::temp_dir().join("opr-missing-dir").join("a.mp4");
+        assert_eq!(existing_dir(&path), std::env::temp_dir());
+        assert!(free_space(&path).is_some_and(|n| n > 0));
+    }
+
+    #[test]
+    fn regions_are_placed_on_their_display_and_windows_are_asked_for() {
+        let display = |id: &str| (id == "a").then_some(Rect { x: 100, y: 50, w: 800, h: 600 });
+        let window = |id: u64| (id == 7).then_some(Rect { x: 1, y: 2, w: 3, h: 4 });
+        let region = Rect { x: 10, y: 20, w: 30, h: 40 };
+        assert_eq!(
+            locate(&Source::Region("a".into(), region), display, window),
+            Some(Rect { x: 110, y: 70, ..region })
+        );
+        assert_eq!(locate(&Source::Window(7), display, window), window(7));
+        assert_eq!(locate(&Source::Display("b".into()), display, window), None);
+    }
 }

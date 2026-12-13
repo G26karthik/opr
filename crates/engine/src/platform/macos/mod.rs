@@ -14,10 +14,11 @@ mod screen;
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
-pub use screen::{displays, open_video, screenshot, windows};
+pub use screen::{displays, open_video, screenshot, source_rect, windows};
 
+use crate::{Error, Result};
 use objc2_core_media::{CMClock, CMTime};
-use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt, path::Path};
+use std::{path::Path, process::Command};
 
 /// Wraps an Apple object that has to cross threads. Apple's framework objects are safe to hand
 /// over as long as one thread uses them at a time, which every user of this type guarantees.
@@ -47,32 +48,10 @@ pub fn prioritize_thread() {
     unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
 }
 
-pub fn free_space(path: &Path) -> Option<u64> {
-    // The output file may not exist yet, so ask about the nearest directory that does.
-    let dir = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
-    let dir = CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut stats = MaybeUninit::uninit();
-    // SAFETY: statvfs fills the struct when it returns 0, and `dir` is a valid C string.
-    let stats = unsafe { (libc::statvfs(dir.as_ptr(), stats.as_mut_ptr()) == 0).then(|| stats.assume_init())? };
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_advances_in_nanoseconds() {
-        let (a, b) = (now(), {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            now()
-        });
-        assert!((50_000_000..500_000_000).contains(&(b - a)), "{}", b - a);
-    }
-
-    #[test]
-    fn free_space_of_a_missing_file_is_that_of_its_directory() {
-        let path = std::env::temp_dir().join("opr-missing-dir").join("a.mp4");
-        assert!(free_space(&path).is_some_and(|n| n > 0));
-    }
+/// Puts the file itself on the pasteboard, as Finder's copy does.
+pub fn copy_file(path: &Path) -> Result<()> {
+    // The path travels as an argument, so no quoting can go wrong.
+    let script = ["on run argv", "set the clipboard to POSIX file (item 1 of argv)", "end run"];
+    let status = Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).arg(path).status()?;
+    if status.success() { Ok(()) } else { Err(Error::platform("Copying the file", status)) }
 }

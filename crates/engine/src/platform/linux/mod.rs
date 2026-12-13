@@ -10,15 +10,15 @@ mod x11;
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
+pub use x11::copy_file;
 
-use super::{Display, VideoRequest, Window, openh264::OpenH264};
+use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};
 use crate::{
     Error, Result,
     frame::{FrameView, Image, Rect},
     soft::SoftwarePath,
     video::{CpuCapture, VideoPath, output_size},
 };
-use std::path::Path;
 
 /// CLOCK_MONOTONIC in nanoseconds, the clock behind `std::time::Instant` and PulseAudio stream times.
 pub fn now() -> i64 {
@@ -30,13 +30,6 @@ pub fn now() -> i64 {
 /// limit is often 0) and the recording works without it.
 pub fn prioritize_thread() {
     let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -10);
-}
-
-pub fn free_space(path: &Path) -> Option<u64> {
-    // The output file may not exist yet, so ask about the nearest directory that does.
-    let dir = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
-    let s = rustix::fs::statvfs(dir).ok()?;
-    Some(s.f_bavail * s.f_frsize)
 }
 
 /// A Wayland session has no screen access outside the portal, even for X11 clients. The session
@@ -66,6 +59,11 @@ pub fn displays() -> Result<Vec<Display>> {
 
 pub fn windows() -> Result<Vec<Window>> {
     if wayland() { Ok(Vec::new()) } else { x11::windows() }
+}
+
+/// `None` on Wayland, where the application cannot know where anything is.
+pub fn source_rect(source: &Source) -> Option<Rect> {
+    if wayland() { None } else { x11::source_rect(source) }
 }
 
 pub fn screenshot(display: &str) -> Result<Image> {

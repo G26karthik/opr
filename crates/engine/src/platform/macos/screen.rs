@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     frame::{FrameView, Image, PixelFormat, Rect},
     platform::{
-        Display, Source, VideoRequest, Window,
+        Display, Source, VideoRequest, Window, locate,
         macos_logic::{capture_size, dirty_rect, merge_dirty, pixels, region_points},
     },
     soft::SoftwarePath,
@@ -26,7 +26,7 @@ use objc2_core_video::{
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStreamConfiguration, SCStreamFrameInfoDirtyRects,
-    SCStreamFrameInfoStatus, SCStreamOutputType,
+    SCStreamFrameInfoStatus, SCStreamOutputType, SCWindow,
 };
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -142,26 +142,42 @@ impl Target {
                 Ok(Self { filter: display_filter(&display, content), source_rect: Some(rect), pixels: (r.w, r.h) })
             }
             Source::Window(id) => {
-                let window = unsafe { content.windows() }
-                    .iter()
-                    .find(|w| unsafe { w.windowID() } as u64 == *id)
-                    .ok_or(Error::SourceClosed)?;
-                let frame = unsafe { window.frame() };
-                // The scale of the display that holds the window's centre decides its pixel size.
-                let (cx, cy) = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
-                let displays = unsafe { content.displays() };
-                let holder = displays.iter().find(|d| {
-                    let f = unsafe { d.frame() };
-                    (f.origin.x..f.origin.x + f.size.width).contains(&cx)
-                        && (f.origin.y..f.origin.y + f.size.height).contains(&cy)
-                });
-                let scale = holder.or_else(|| displays.firstObject()).map_or(1.0, |d| scale_of(&d));
+                let (window, frame, scale) = find_window(content, *id).ok_or(Error::SourceClosed)?;
                 let filter =
                     unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window) };
                 Ok(Self { filter, source_rect: None, pixels: pixels((frame.size.width, frame.size.height), scale) })
             }
         }
     }
+}
+
+/// A window, its frame in points, and the scale of the display that holds the frame's centre,
+/// which decides its pixel size.
+fn find_window(content: &SCShareableContent, id: u64) -> Option<(Retained<SCWindow>, CGRect, f64)> {
+    let window = unsafe { content.windows() }.iter().find(|w| unsafe { w.windowID() } as u64 == id)?;
+    let frame = unsafe { window.frame() };
+    let (cx, cy) = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+    let displays = unsafe { content.displays() };
+    let holder = displays.iter().find(|d| {
+        let f = unsafe { d.frame() };
+        (f.origin.x..f.origin.x + f.size.width).contains(&cx) && (f.origin.y..f.origin.y + f.size.height).contains(&cy)
+    });
+    let scale = holder.or_else(|| displays.firstObject()).map_or(1.0, |d| scale_of(&d));
+    Some((window, frame, scale))
+}
+
+/// Where the source is on the desktop in pixels, as `Display::rect` counts them; `None` when a
+/// window is not on screen.
+pub fn source_rect(source: &Source) -> Option<Rect> {
+    let display = |id: &str| displays().ok()?.into_iter().find(|d| d.id == id).map(|d| d.rect);
+    let window = |id| {
+        let content = sck::content().ok()?;
+        let (window, frame, scale) = find_window(&content, id)?;
+        let (w, h) = pixels((frame.size.width, frame.size.height), scale);
+        let origin = |v: f64| (v * scale).round() as i32;
+        unsafe { window.isOnScreen() }.then(|| Rect { x: origin(frame.origin.x), y: origin(frame.origin.y), w, h })
+    };
+    locate(source, display, window)
 }
 
 /// The display without our own windows: the recorder's toolbar and overlays stay out of the picture.

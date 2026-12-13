@@ -17,7 +17,7 @@ use crate::{
     settings::{self, Settings, SourceKind},
     shapes,
 };
-use opr_engine::platform::{Quality, Source};
+use opr_engine::platform::{Display, Quality, Source};
 use slint::{
     ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
     winit_030::{
@@ -99,6 +99,12 @@ impl App {
 
     fn start(self: &Rc<Self>) {
         self.refresh_displays();
+        // Wayland: the system's dialog chooses, so the Window and Area tabs have nothing to offer.
+        let portal = self.devices.borrow().displays.first().is_some_and(Display::chosen_by_system);
+        self.state().set_portal(portal);
+        if portal {
+            self.update(|s| s.source = SourceKind::Screen);
+        }
         self.push_all();
         self.wire();
         // Looking at the application again is the moment to take a fresh picture of the screen.

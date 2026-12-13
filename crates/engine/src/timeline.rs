@@ -12,7 +12,9 @@ pub struct Timeline {
     seen: i64,
 }
 
-const MAX_JUMP: i64 = 5_000_000_000;
+/// Host and media times are nanoseconds.
+pub const SECOND: i64 = 1_000_000_000;
+const MAX_JUMP: i64 = 5 * SECOND;
 
 impl Timeline {
     pub fn start(host: i64) -> Self {

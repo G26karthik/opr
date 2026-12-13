@@ -11,7 +11,7 @@ use crate::{
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
     schedule::Scheduler,
-    timeline::Timeline,
+    timeline::{SECOND, Timeline},
     video::{Camera, VideoPacket, VideoPath},
 };
 use std::{
@@ -26,7 +26,6 @@ use std::{
     time::Duration,
 };
 
-const SECOND: i64 = 1_000_000_000;
 /// How long late audio blocks may take to arrive before they are mixed.
 const AUDIO_LATENCY: i64 = SECOND / 5;
 /// How often per frame interval the screen is checked for a new picture.

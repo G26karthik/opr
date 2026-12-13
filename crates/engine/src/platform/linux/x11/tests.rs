@@ -9,8 +9,11 @@ use crate::{
 use std::{thread::sleep, time::Duration};
 use x11rb::{
     COPY_DEPTH_FROM_PARENT,
-    protocol::xproto::{
-        AtomEnum, ChangeGCAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux, PropMode, Rectangle, WindowClass,
+    protocol::{
+        Event,
+        xproto::{
+            AtomEnum, ChangeGCAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux, PropMode, Rectangle, WindowClass,
+        },
     },
     wrapper::ConnectionExt as _,
 };
@@ -82,6 +85,26 @@ impl Client {
     pub fn destroy(&self, window: u32) {
         self.conn.destroy_window(window).unwrap();
         self.conn.sync().unwrap();
+    }
+
+    /// What the clipboard offers for `target`, as a program that pastes would ask for it.
+    pub fn paste(&self, target: &str) -> Option<String> {
+        let conn = &self.conn;
+        let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+        let (window, property) = (conn.generate_id().unwrap(), atom("OPR_PASTE"));
+        let aux = CreateWindowAux::new();
+        conn.create_window(0, window, self.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &aux).unwrap();
+        conn.convert_selection(window, atom("CLIPBOARD"), atom(target), property, x11rb::CURRENT_TIME).unwrap();
+        conn.flush().unwrap();
+        for _ in 0..200 {
+            if let Some(Event::SelectionNotify(n)) = conn.poll_for_event().unwrap() {
+                let reply =
+                    conn.get_property(true, window, n.property, AtomEnum::ANY, 0, 1 << 10).ok()?.reply().ok()?;
+                return (n.property != x11rb::NONE).then(|| String::from_utf8_lossy(&reply.value).into_owned());
+            }
+            sleep(Duration::from_millis(10));
+        }
+        panic!("no answer to the paste request");
     }
 
     pub fn pointer(&self, x: i16, y: i16) {
@@ -263,4 +286,35 @@ fn a_missing_window_or_display_is_a_closed_source() {
     let Some(_) = Client::connect() else { return eprintln!("skipped: no X server") };
     assert!(matches!(Capture::open(&request(Source::Window(0x7fff_fff0), false)), Err(Error::SourceClosed)));
     assert!(matches!(Capture::open(&request(Source::Display("nope".into()), false)), Err(Error::SourceClosed)));
+}
+
+#[test]
+fn source_rect_follows_windows_and_places_regions() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let shown = x.window("OPR where", rect(1000, 600, 200, 100), RED);
+    let window = Source::Window(shown.into());
+    assert_eq!(source_rect(&window), Some(rect(1000, 600, 200, 100)));
+    x.configure(shown, rect(1060, 600, 220, 100));
+    assert_eq!(source_rect(&window), Some(rect(1060, 600, 220, 100)));
+    let d = primary();
+    assert_eq!(source_rect(&Source::Display(d.id.clone())), Some(d.rect));
+    let part = Source::Region(d.id.clone(), rect(5, 6, 7, 8));
+    assert_eq!(source_rect(&part), Some(rect(d.rect.x + 5, d.rect.y + 6, 7, 8)));
+    x.destroy(shown);
+    assert_eq!(source_rect(&window), None);
+}
+
+#[test]
+fn a_copied_file_can_be_pasted_as_a_uri_by_other_programs() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let file = std::env::temp_dir().join(format!("opr copy {}.mp4", std::process::id()));
+    std::fs::write(&file, b"x").unwrap();
+    copy_file(&file).unwrap();
+    let uri = format!("file://{}", file.display().to_string().replace(' ', "%20"));
+    assert_eq!(x.paste("text/uri-list"), Some(format!("{uri}\r\n")));
+    assert_eq!(x.paste("x-special/gnome-copied-files"), Some(format!("copy\n{uri}")));
+    assert_eq!(x.paste("image/png"), None);
+    // The clipboard keeps the answer for the next program, too.
+    assert!(x.paste("text/uri-list").is_some());
+    std::fs::remove_file(file).unwrap();
 }

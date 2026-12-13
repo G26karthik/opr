@@ -9,6 +9,8 @@ export enum List { displays, windows, cameras, microphones }
 export global State {
     in-out property <Page> page: Page.home;
     in property <string> notice;
+    /// The system's dialog chooses what to record (Wayland): there are no window and area choices.
+    in property <bool> portal;
 
     // Source and stage
     in-out property <int> source;

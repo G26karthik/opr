@@ -178,7 +178,7 @@ impl Capture {
             })
             .collect();
         if rects.len() > MAX_RECTS {
-            rects = vec![bounds(&rects)];
+            rects = vec![Rect::bounds(&rects)];
         }
         Ok(Some(rects))
     }
@@ -304,7 +304,7 @@ fn display(conn: &RustConnection, root: u32, id: &str) -> Result<Rect> {
 
 /// The part of a window on the screen, in root coordinates. A window that is gone, unmapped or
 /// asked about on a dead connection ends the recording.
-fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id: u32) -> Result<Option<Rect>> {
+pub(super) fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id: u32) -> Result<Option<Rect>> {
     fn closed<E>(_: E) -> Error {
         Error::SourceClosed
     }
@@ -325,31 +325,16 @@ fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id: u32) -> R
 /// `r` limited to the screen and to `within`, if any.
 fn clip(r: Rect, screen: (u32, u32), within: Option<Rect>) -> Rect {
     let bound = within.unwrap_or(Rect { x: 0, y: 0, w: screen.0, h: screen.1 });
-    intersect(r, bound).unwrap_or(Rect { w: 0, h: 0, ..r })
-}
-
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let x1 = (a.x + a.w as i32).min(b.x + b.w as i32);
-    let y1 = (a.y + a.h as i32).min(b.y + b.h as i32);
-    (x1 > x0 && y1 > y0).then(|| Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+    r.intersect(bound).unwrap_or(Rect { w: 0, h: 0, ..r })
 }
 
 fn overlaps(a: Rect, b: Rect) -> bool {
-    intersect(a, b).is_some()
+    a.intersect(b).is_some()
 }
 
 /// `r` in the coordinates of the picture that shows `picture`, if it touches it.
 fn to_picture(picture: Rect, r: Rect) -> Option<Rect> {
-    intersect(Rect { x: r.x - picture.x, y: r.y - picture.y, ..r }, Rect { x: 0, y: 0, ..picture })
-}
-
-fn bounds(rects: &[Rect]) -> Rect {
-    let x0 = rects.iter().map(|r| r.x).min().unwrap_or(0);
-    let y0 = rects.iter().map(|r| r.y).min().unwrap_or(0);
-    let x1 = rects.iter().map(|r| r.x + r.w as i32).max().unwrap_or(0);
-    let y1 = rects.iter().map(|r| r.y + r.h as i32).max().unwrap_or(0);
-    Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
+    Rect { x: r.x - picture.x, y: r.y - picture.y, ..r }.intersect(Rect { x: 0, y: 0, ..picture })
 }
 
 /// Draws premultiplied BGRA `src` over opaque `dst`.
