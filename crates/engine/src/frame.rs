@@ -101,6 +101,7 @@ mod tests {
     fn rectangles_intersect_and_have_bounds() {
         assert_eq!(rect(0, 0, 10, 10).intersect(rect(5, 6, 10, 10)), Some(rect(5, 6, 5, 4)));
         assert_eq!(rect(0, 0, 10, 10).intersect(rect(10, 0, 5, 5)), None); // touching is not overlapping
+        assert_eq!(rect(-50, 1000, 300, 200).intersect(rect(0, 0, 1920, 1080)), Some(rect(0, 1000, 250, 80)));
         assert_eq!(Rect::bounds(&[rect(5, 5, 2, 2), rect(0, 8, 3, 4)]), rect(0, 5, 7, 7));
         assert_eq!(Rect::bounds(&[]), rect(0, 0, 0, 0));
     }

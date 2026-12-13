@@ -259,7 +259,7 @@ impl CpuCapture for Capture {
         // A moved or changed cursor, or damage under it, means drawing it anew after the grab.
         let moved = self.show_cursor && self.cursor_moved()?;
         let covered =
-            |c: &Cursor| c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| overlaps(*a, *d)));
+            |c: &Cursor| c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| a.intersect(*d).is_some()));
         let redraw = self.show_cursor && (self.all || moved || self.cursor.as_ref().is_some_and(covered));
         if redraw {
             self.erase_cursor();
@@ -326,10 +326,6 @@ pub(super) fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id
 fn clip(r: Rect, screen: (u32, u32), within: Option<Rect>) -> Rect {
     let bound = within.unwrap_or(Rect { x: 0, y: 0, w: screen.0, h: screen.1 });
     r.intersect(bound).unwrap_or(Rect { w: 0, h: 0, ..r })
-}
-
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.intersect(b).is_some()
 }
 
 /// `r` in the coordinates of the picture that shows `picture`, if it touches it.
