@@ -7,6 +7,8 @@ mod cpu;
 mod device;
 mod encode;
 #[cfg(test)]
+mod offline;
+#[cfg(test)]
 mod tests;
 
 use super::init_com;

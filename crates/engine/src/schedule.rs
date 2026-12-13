@@ -4,9 +4,11 @@
 //! A repeat is still written regularly, so that a crash loses little.
 //!
 //! Sustained heavy change (video, transitions) raises the quantiser until the bitrate respects the
-//! cap. When the picture comes to rest after that, it is encoded once more at the normal quality,
-//! so that text is sharp when there is time to read it. After light change this would only cost
-//! bytes (measured: docs/research/compression.md), so it does not happen.
+//! cap. Automatic starts earlier and goes less far: text that stands still costs tens of kbit/s at
+//! High's quantiser, so only while a lot keeps changing does it give up four steps. When the picture
+//! comes to rest after that, it is encoded once more at the normal quality, so that text is sharp when
+//! there is time to read it. After light change this would only cost bytes (measured:
+//! docs/research/compression.md), so it does not happen.
 //!
 //! The quantiser is chosen here rather than by the encoder: hardware encoders differ widely in
 //! how they treat bitrate targets, but all of them honour a QP per frame.
@@ -25,6 +27,8 @@ const MAX_GOP: i64 = 30_000 * MS;
 const BURST: f64 = 0.5;
 /// How far the quantiser may rise to respect the bitrate cap; 6 steps halve the bitrate.
 const MAX_PENALTY: f64 = 18.0;
+/// The rate, as a share of the cap, above which Automatic starts to give up its steps.
+const EASY: f64 = 0.125;
 
 pub struct Scheduler {
     /// Shortest average distance between two frames.
@@ -38,6 +42,10 @@ pub struct Scheduler {
     cap: f64,
     /// Bits spent above the cap so far, drained at the rate of the cap.
     debt: f64,
+    /// The same for the lower rate at which `easy_steps` are given up.
+    easy_debt: f64,
+    /// Steps that sustained heavy change may cost before the cap itself matters.
+    easy_steps: f64,
     now: i64,
     last_change: i64,
     last_frame: Option<i64>,
@@ -50,11 +58,12 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(quality: Quality, (w, h): (u32, u32), fps: u32) -> Self {
-        // Text as sharp as x264 veryfast at CRF 30, 26 and 22; caps of 3, 6 and 12 Mbit/s at 1080p30.
-        let (base_qp, bits_per_pixel, gop_seconds) = match quality {
-            Quality::Compact => (32, 0.05, 20),
-            Quality::Automatic => (28, 0.1, 10),
-            Quality::High => (24, 0.2, 5),
+        // Text as sharp as x264 veryfast at CRF 30, 26 and 22 (Automatic only at rest: in heavy change it is
+        // as sharp as CRF 26); caps of 3, 6 and 12 Mbit/s at 1080p30.
+        let (base_qp, bits_per_pixel, gop_seconds, easy_steps) = match quality {
+            Quality::Compact => (32, 0.05, 20, 0.0),
+            Quality::Automatic => (24, 0.1, 10, 4.0),
+            Quality::High => (24, 0.2, 5, 0.0),
         };
         let cap = bits_per_pixel * (w * h * fps) as f64;
         Self {
@@ -64,6 +73,8 @@ impl Scheduler {
             last_qp: base_qp,
             cap,
             debt: 0.0,
+            easy_debt: 0.0,
+            easy_steps,
             now: 0,
             last_change: 0,
             last_frame: None,
@@ -82,7 +93,9 @@ impl Scheduler {
 
     /// `now` is media time. Returns `None` when the tick needs no frame.
     pub fn tick(&mut self, now: i64, changed: bool) -> Option<FrameHint> {
-        self.debt = (self.debt - self.cap * (now - self.now) as f64 / 1e9).max(0.0);
+        let seconds = (now - self.now) as f64 / 1e9;
+        self.debt = (self.debt - self.cap * seconds).max(0.0);
+        self.easy_debt = (self.easy_debt - self.cap * EASY * seconds).max(0.0);
         self.now = now;
         if changed {
             self.last_change = now;
@@ -101,15 +114,21 @@ impl Scheduler {
             self.last_key = now;
             self.gop = 1;
         }
-        // Every further third of a second at the cap costs one step.
-        let penalty = if settled { 0.0 } else { (self.debt / self.cap - BURST).max(0.0) * 3.0 };
-        self.last_qp = self.base_qp + penalty.min(MAX_PENALTY) as u8;
+        // Every further third of a second at a limit costs one step.
+        let steps = |debt: f64, limit: f64| (debt / limit - BURST).max(0.0) * 3.0;
+        let penalty = if settled {
+            0.0
+        } else {
+            steps(self.debt, self.cap).min(MAX_PENALTY) + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
+        };
+        self.last_qp = self.base_qp + penalty as u8;
         Some(FrameHint { key, qp: self.last_qp })
     }
 
     /// Reports the size of every encoded packet.
     pub fn spent(&mut self, bytes: usize) {
         self.debt += bytes as f64 * 8.0;
+        self.easy_debt += bytes as f64 * 8.0;
     }
 }
 
@@ -119,11 +138,12 @@ mod tests {
 
     /// Runs 30 ticks per second for `seconds`; `size` gives each frame's bits from its time and hint.
     fn run(
+        quality: Quality,
         seconds: i64,
         changed: impl Fn(i64) -> bool,
         size: impl Fn(&Scheduler, FrameHint) -> f64,
     ) -> Vec<(i64, FrameHint, f64)> {
-        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+        let mut s = Scheduler::new(quality, (1920, 1080), 30);
         let mut frames = Vec::new();
         for i in 0..seconds * 30 {
             let now = i * 33_333_333;
@@ -159,17 +179,17 @@ mod tests {
 
     #[test]
     fn a_static_screen_costs_one_small_repeat_per_second() {
-        let frames = run(60, |now| now == 0, |_, _| 1000.0);
+        let frames = run(Quality::Automatic, 60, |now| now == 0, |_, _| 1000.0);
         assert!((58..=60).contains(&frames.len()), "{}", frames.len());
-        assert!(frames.iter().all(|f| f.1.qp == 28));
+        assert!(frames.iter().all(|f| f.1.qp == 24));
         let keys: Vec<_> = frames.iter().filter(|f| f.1.key).map(|f| f.0 / 1000).collect();
         assert!(keys.len() == 2 && keys[0] == 0 && (30..32).contains(&keys[1]), "{keys:?}");
     }
 
     #[test]
     fn light_change_is_encoded_at_every_tick_and_never_refined() {
-        let frames = run(21, |now| now < 20_000 * MS, |_, _| 20_000.0);
-        assert!(frames.iter().all(|f| f.1.qp == 28));
+        let frames = run(Quality::Automatic, 21, |now| now < 20_000 * MS, |_, _| 20_000.0);
+        assert!(frames.iter().all(|f| f.1.qp == 24));
         assert_eq!(frames.iter().filter(|f| f.1.key).count(), 3); // at 0, 10 and 20 s
         assert_eq!(frames.len(), 601); // one repeat after the last change
     }
@@ -177,13 +197,36 @@ mod tests {
     #[test]
     fn heavy_change_respects_the_cap_and_ends_with_one_sharp_frame() {
         // An encoder that needs four times the cap at the base QP.
-        let heavy = |s: &Scheduler, hint: FrameHint| 4.0 * s.cap / 30.0 * 2f64.powf((28.0 - hint.qp as f64) / 6.0);
-        let frames = run(62, |now| now < 60_000 * MS, heavy);
+        let heavy = |s: &Scheduler, hint: FrameHint| 4.0 * s.cap / 30.0 * 2f64.powf((24.0 - hint.qp as f64) / 6.0);
+        let frames = run(Quality::Automatic, 62, |now| now < 60_000 * MS, heavy);
         let spent = |from: i64, to: i64| frames.iter().filter(|f| (from..to).contains(&f.0)).map(|f| f.2).sum::<f64>();
         assert!((0.9..1.1).contains(&(spent(30_000, 60_000) / 30.0)), "{}", spent(30_000, 60_000) / 30.0);
         assert!(spent(0, 60_000) / 60.0 < 1.2);
         let rest: Vec<_> = frames.iter().filter(|f| f.0 >= 60_000).collect();
-        assert!(rest[0].0 < 60_240 && rest[0].1.qp == 28, "{:?}", rest[0]);
+        assert!(rest[0].0 < 60_240 && rest[0].1.qp == 24, "{:?}", rest[0]);
         assert_eq!(rest.len(), 2); // then one repeat
+    }
+
+    #[test]
+    fn sustained_heavy_change_costs_four_steps_and_a_hard_cut_costs_none() {
+        // A page of text arrives as one large frame every 5 s: 50 KB at the base quantiser.
+        let cut = |now: i64| now % (5_000 * MS) < 33 * MS;
+        let page = |s: &Scheduler, _| if cut(s.now) { 400_000.0 } else { 1000.0 };
+        let slides = run(Quality::Automatic, 20, cut, page);
+        assert!(slides.iter().all(|f| f.1.qp == 24), "{:?}", slides.iter().map(|f| f.1.qp).max());
+        // Video of 4 Mbit/s at the base quantiser, well below the cap, changes every tick for 20 s.
+        let video = |_: &Scheduler, hint: FrameHint| 4e6 / 30.0 * 2f64.powf((24.0 - hint.qp as f64) / 6.0);
+        let frames = run(Quality::Automatic, 21, |now| now < 20_000 * MS, video);
+        assert!(frames.iter().all(|f| (24..=28).contains(&f.1.qp)), "{:?}", frames.iter().map(|f| f.1.qp).max());
+        assert!(
+            frames.iter().filter(|f| (2_000..20_000).contains(&f.0)).all(|f| f.1.qp == 28),
+            "28 within two seconds"
+        );
+        assert_eq!(frames.last().unwrap().1.qp, 24, "sharp again at rest");
+        // Compact and High have the quantiser they name, until the cap is near.
+        for (quality, qp) in [(Quality::Compact, 32), (Quality::High, 24)] {
+            let frames = run(quality, 20, |_| true, |_, _| 1e6 / 30.0);
+            assert!(frames.iter().all(|f| f.1.qp == qp), "{quality:?}");
+        }
     }
 }

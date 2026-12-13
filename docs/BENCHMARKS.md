@@ -73,7 +73,7 @@ is the reason.
 
 ## Where OPR loses
 
-- The flash scene: OPR Automatic wrote 172 kbit/s, OBS quality 51, at about the same sharpness.
+- The flash scene: OPR Automatic wrote 172 kbit/s, OBS quality 51, at about the same sharpness. Of the 172, 30 are video and 128 are the sound track, which OBS does not have in that file ([compression.md](research/compression.md), section 8.5); the sound track should have been mostly silence, and why it is not was not found.
 - Starting: the first picture arrives 0.3 to 0.6 s after the command, in OBS after 0.1 s (OBS already captures before).
 - The software path loses pictures under fast motion (38 of 443) and uses more than one whole thread there.
 
