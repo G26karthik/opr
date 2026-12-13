@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame},
+    video::{Camera, CameraFrame, Latest},
 };
 use objc2::rc::Retained;
 use objc2_av_foundation::AVCaptureDevice;
@@ -18,7 +18,7 @@ use objc2_core_video::{
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_foundation::NSString;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 /// The devices of one media type, the default first.
 pub(super) fn devices(media: Media) -> Vec<Retained<AVCaptureDevice>> {
@@ -63,47 +63,40 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let device = find(Media::Camera, id, "camera")?;
-    let frames = Arc::new(Frames::default());
-    let sink = frames.clone();
-    let capture = Capture::start(device, Media::Camera, "camera", move |sample, _| sink.store(sample))?;
-    Ok(Arc::new(Webcam { frames, _capture: Unchecked(capture) }))
+    let latest = Arc::new(Latest::default());
+    let sink = latest.clone();
+    let capture = Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, sample))?;
+    Ok(Arc::new(Webcam { latest, _capture: Unchecked(capture) }))
 }
 
-#[derive(Default)]
-struct Frames(Mutex<(u64, Option<Arc<CameraFrame>>)>);
-
-impl Frames {
-    /// Runs on the capture queue.
-    fn store(&self, sample: &CMSampleBuffer) {
-        // SAFETY: the pixel buffer belongs to the sample and stays valid for this call; its memory
-        // is read only between the lock and the unlock.
-        let frame = unsafe {
-            let Some(image) = sample.image_buffer() else { return };
-            if CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly) != 0 {
-                return;
-            }
-            let (w, h, stride) =
-                (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image), CVPixelBufferGetBytesPerRow(&image));
-            let base = CVPixelBufferGetBaseAddress(&image);
-            let data = (!base.is_null()).then(|| std::slice::from_raw_parts(base.cast::<u8>(), stride * h).to_vec());
-            CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
-            let Some(data) = data else { return };
-            CameraFrame { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride, data }
-        };
-        let mut latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *latest = (latest.0 + 1, Some(Arc::new(frame)));
-    }
+/// Runs on the capture queue.
+fn store(latest: &Latest, sample: &CMSampleBuffer) {
+    // SAFETY: the pixel buffer belongs to the sample and stays valid for this call; its memory
+    // is read only between the lock and the unlock.
+    let frame = unsafe {
+        let Some(image) = sample.image_buffer() else { return };
+        if CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly) != 0 {
+            return;
+        }
+        let (w, h, stride) =
+            (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image), CVPixelBufferGetBytesPerRow(&image));
+        let base = CVPixelBufferGetBaseAddress(&image);
+        let data = (!base.is_null()).then(|| std::slice::from_raw_parts(base.cast::<u8>(), stride * h).to_vec());
+        CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
+        let Some(data) = data else { return };
+        CameraFrame { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride, data }
+    };
+    latest.publish(Arc::new(frame));
 }
 
 struct Webcam {
-    frames: Arc<Frames>,
+    latest: Arc<Latest>,
     /// Stops the session when the camera is dropped.
     _capture: Unchecked<Capture>,
 }
 
 impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
-        let latest = self.frames.0.lock().unwrap_or_else(PoisonError::into_inner);
-        latest.1.clone().map(|frame| (latest.0, frame))
+        self.latest.get()
     }
 }

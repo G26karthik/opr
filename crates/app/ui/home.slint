@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
-import { Button, Icon, IconButton, Menu, Pressable, Shutter, Tabs } from "widgets.slint";
+import { Button, Icon, IconButton, Level, Menu, Pressable, Shutter, Tabs } from "widgets.slint";
 import { Field, List, Page, State } from "state.slint";
 import { Stage } from "stage.slint";
 
@@ -34,13 +34,7 @@ component DockCell inherits Rectangle {
             on: root.on;
             enabled: root.enabled;
             clicked => { if (root.toggles) { root.toggled(); } else { popup.open(); } }
-            Rectangle {
-                y: parent.height * (1 - root.level);
-                height: parent.height * root.level;
-                background: Theme.on-ink.with-alpha(0.16);
-                // The level rises as a band inside the filled button, which stays "on" at silence.
-                Rectangle { height: root.level > 0.02 ? 2px : 0px; background: Theme.on-ink.with-alpha(0.5); }
-            }
+            Level { value: root.level; }
         }
     }
     Pressable {
@@ -99,7 +93,7 @@ export component Home inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        Tabs {
+        if !State.portal: Tabs {
             width: 264px;
             label: "What to record";
             model: ["Screen", "Window", "Area"];

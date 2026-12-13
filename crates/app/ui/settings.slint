@@ -26,7 +26,7 @@ component Row inherits VerticalLayout {
             Text { color: Theme.ink; text: root.label; overflow: elide; accessible-role: none; }
             if root.help != "": Text { text: root.help; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
         }
-        HorizontalLayout { alignment: end; @children }
+        HorizontalLayout { alignment: end; spacing: 12px; @children }
     }
 }
 
@@ -34,6 +34,7 @@ component ShortcutKey inherits Rectangle {
     in property <int> index;
     in property <string> label;
     property <bool> capturing;
+    changed capturing => { State.capturing(root.capturing); }
     width: 150px;
     height: 36px;
     border-radius: 12px;

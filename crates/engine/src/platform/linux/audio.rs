@@ -6,6 +6,7 @@ use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE},
     platform::Device,
+    timeline::SECOND,
 };
 use cpal::{
     BufferSize, HostId, StreamConfig,
@@ -20,7 +21,6 @@ use std::{
     time::Duration,
 };
 
-const SECOND: i64 = 1_000_000_000;
 /// A device block is 10 ms, the period the session polls at.
 const BLOCK: u32 = RATE / 100;
 /// How often a capture of the default device checks that it is still the default.

@@ -56,16 +56,21 @@ pub fn chord(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Optio
     text.parse::<HotKey>().is_ok().then_some(text)
 }
 
-/// The other action that uses the same shortcut as `action`, if any.
+/// The earlier action that uses the same shortcut as `action`: the first keeps it, the others are flagged.
 pub fn conflict(shortcuts: &Shortcuts, action: Action) -> Option<Action> {
     let id = |a| shortcuts.get(a).parse::<HotKey>().ok().map(|k| k.id());
-    ACTIONS.into_iter().find(|&other| other != action && id(other).is_some() && id(other) == id(action))
+    ACTIONS
+        .into_iter()
+        .take_while(|&other| other != action)
+        .find(|&other| id(other).is_some() && id(other) == id(action))
 }
 
 /// Owns the registrations. Must live on the thread that runs the window event loop.
 pub struct Hotkeys {
     manager: GlobalHotKeyManager,
     registered: Vec<HotKey>,
+    /// While the user types a new shortcut, the old ones must not fire.
+    suspended: bool,
     actions: Arc<Mutex<HashMap<u32, Action>>>,
 }
 
@@ -81,17 +86,32 @@ impl Hotkeys {
             }
         }));
         let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
-        Ok(Self { manager, registered: Vec::new(), actions })
+        Ok(Self { manager, registered: Vec::new(), suspended: false, actions })
+    }
+
+    /// Drops every registration while `yes`; `apply` registers again afterwards.
+    pub fn suspend(&mut self, yes: bool) {
+        self.suspended = yes;
+        if yes {
+            self.release();
+        }
+    }
+
+    fn release(&mut self) {
+        for key in self.registered.drain(..) {
+            let _ = self.manager.unregister(key);
+        }
+        self.actions.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Replaces all registrations and says, per action, why one could not be made.
     pub fn apply(&mut self, shortcuts: &Shortcuts) -> Vec<(Action, String)> {
-        for key in self.registered.drain(..) {
-            let _ = self.manager.unregister(key);
+        self.release();
+        let mut problems = Vec::new();
+        if self.suspended {
+            return problems;
         }
         let mut map = self.actions.lock().unwrap_or_else(|e| e.into_inner());
-        map.clear();
-        let mut problems = Vec::new();
         for action in ACTIONS {
             if conflict(shortcuts, action).is_some() {
                 problems.push((action, "Used above. Pick another.".into()));
@@ -138,7 +158,8 @@ mod tests {
         let mut s = Shortcuts::default();
         assert_eq!(conflict(&s, Action::Record), None);
         s.pause = "control+alt+r".into();
-        assert_eq!(conflict(&s, Action::Record), Some(Action::Pause));
+        assert_eq!(conflict(&s, Action::Record), None, "the first action keeps the shortcut");
+        assert_eq!(conflict(&s, Action::Pause), Some(Action::Record));
         assert_eq!(conflict(&s, Action::Camera), None);
         s.camera = "nonsense".into();
         s.pause = "nonsense".into();

@@ -21,6 +21,9 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.0'
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   licences:
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +40,7 @@ jobs:
           path: THIRD-PARTY-LICENSES.md
 
   build:
-    needs: licences
+    needs: [ci, licences]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -63,12 +66,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             arch: x86_64
             kind: linux
-            appimagetool_sha256: e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03
+            appimagetool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             arch: aarch64
             kind: linux
-            appimagetool_sha256: d6a061996de690434996c2a523eafedd0a23780aaf02d69ce364537e71607e94
+            appimagetool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,13 +84,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev
+            nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev
       - name: Build
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          # The zip has to run on a Windows install without the Visual C++ runtime.
-          RUSTFLAGS: ${{ matrix.kind == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked -p opr --target "$TARGET"
       - name: Package
         shell: bash
@@ -107,7 +108,7 @@ jobs:
               sh packaging/macos/bundle.sh "$bin" "$version" "$ARCH" dist
               ;;
             linux)
-              curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
+              curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$ARCH.AppImage"
               echo "$APPIMAGETOOL_SHA256  appimagetool" | sha256sum -c -
               chmod +x appimagetool
               APPIMAGETOOL="$PWD/appimagetool" sh packaging/linux/build-appimage.sh "$bin" "$version" "$ARCH" dist

@@ -76,16 +76,11 @@ fn display_of(displays: &[Display], rect: Rect) -> Option<&Display> {
     displays.iter().max_by_key(|d| overlap(d))
 }
 
-/// `rect` on `display`, kept inside it.
-fn on_display(rect: Rect, display: &Display) -> Rect {
-    let (x0, y0) = (
-        (rect.x - display.rect.x).clamp(0, display.rect.w as i32 - 1),
-        (rect.y - display.rect.y).clamp(0, display.rect.h as i32 - 1),
-    );
-    let (x1, y1) = (
-        (rect.x + rect.w as i32 - display.rect.x).clamp(x0 + 1, display.rect.w as i32),
-        (rect.y + rect.h as i32 - display.rect.y).clamp(y0 + 1, display.rect.h as i32),
-    );
+/// `rect` kept inside a picture of `w` by `h` pixels, at least one pixel large. A saved area may be larger
+/// than what the display shows now.
+fn inside(rect: Rect, w: u32, h: u32) -> Rect {
+    let (x0, y0) = (rect.x.clamp(0, w as i32 - 1), rect.y.clamp(0, h as i32 - 1));
+    let (x1, y1) = ((rect.x + rect.w as i32).clamp(x0 + 1, w as i32), (rect.y + rect.h as i32).clamp(y0 + 1, h as i32));
     Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
 }
 
@@ -98,7 +93,8 @@ impl App {
             (s.source, s.area.clone(), s.display.clone())
         };
         let d = self.devices.borrow();
-        let size = |r: Option<Rect>| r.map(|r| format!("{} \u{d7} {}", r.w, r.h)).unwrap_or_default();
+        let size =
+            |r: Option<Rect>| r.filter(|r| r.w > 0).map(|r| format!("{} \u{d7} {}", r.w, r.h)).unwrap_or_default();
         match kind {
             crate::settings::SourceKind::Screen => {
                 let at = d.displays.iter().position(|x| x.id == display).unwrap_or(0);
@@ -156,12 +152,14 @@ impl App {
             let target = match &source {
                 Source::Display(id) => displays.iter().find(|d| d.id == *id).map(|d| (d.clone(), None)),
                 Source::Region(id, r) => displays.iter().find(|d| d.id == *id).map(|d| (d.clone(), Some(*r))),
-                Source::Window(_) => platform::source_rect(&source)
-                    .and_then(|r| display_of(&displays, r).map(|d| (d.clone(), Some(on_display(r, d))))),
+                Source::Window(_) => platform::source_rect(&source).and_then(|r| {
+                    display_of(&displays, r)
+                        .map(|d| (d.clone(), Some(Rect { x: r.x - d.rect.x, y: r.y - d.rect.y, ..r })))
+                }),
             };
             let picture = target.and_then(|(display, crop)| {
                 let shot = platform::screenshot(&display.id).ok()?;
-                let crop = crop.unwrap_or(Rect { x: 0, y: 0, w: shot.w, h: shot.h });
+                let crop = inside(crop.unwrap_or(Rect { x: 0, y: 0, w: shot.w, h: shot.h }), shot.w, shot.h);
                 Some((shrink(&shot, crop, max), (crop.w, crop.h)))
             });
             on_ui(move |app| {
@@ -169,6 +167,9 @@ impl App {
                 if app.stage.borrow().generation == generation {
                     match picture {
                         Some((pixels, size)) => app.stage_ready(slint::Image::from_rgba8(pixels), size),
+                        None if app.state().get_portal() => {
+                            app.stage_failed("Your desktop asks what to record when you press Record.");
+                        }
                         None => app.stage_failed("A preview is not available."),
                     }
                 }
@@ -318,8 +319,18 @@ mod tests {
         };
         let displays = [display("a", 0), display("b", 1000)];
         let window = Rect { x: 900, y: 100, w: 600, h: 300 };
-        let chosen = display_of(&displays, window).unwrap();
-        assert_eq!(chosen.id, "b");
-        assert_eq!(on_display(window, chosen), Rect { x: 0, y: 100, w: 500, h: 300 });
+        assert_eq!(display_of(&displays, window).unwrap().id, "b");
+    }
+
+    #[test]
+    fn a_crop_is_kept_inside_the_picture_whatever_the_display_looks_like_now() {
+        let at = |x, y, w, h| Rect { x, y, w, h };
+        assert_eq!(inside(at(-100, 100, 600, 300), 1000, 800), at(0, 100, 500, 300));
+        // A saved area from a bigger display, and one that lies wholly outside.
+        assert_eq!(inside(at(1500, 900, 800, 600), 1000, 800), at(999, 799, 1, 1));
+        assert_eq!(inside(at(100, 100, 5000, 5000), 1000, 800), at(100, 100, 900, 700));
+        let picture = image(10, 10, |_, _| [9, 9, 9]);
+        let crop = inside(at(5, 5, 100, 100), 10, 10);
+        assert_eq!(shrink(&picture, crop, (10, 10)).width(), 5);
     }
 }

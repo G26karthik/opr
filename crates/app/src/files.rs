@@ -66,11 +66,27 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     if target == path {
         return Ok(target);
     }
-    if target.exists() {
+    // On a case-insensitive disk the target of a change of case is the file itself.
+    if target.exists() && fs::canonicalize(path).ok() != fs::canonicalize(&target).ok() {
         return Err("A file with this name already exists. Choose another name.".into());
     }
     fs::rename(path, &target).map_err(|e| format!("The file could not be renamed: {e}"))?;
     Ok(target)
+}
+
+/// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist.
+pub fn parts(path: &Path) -> Vec<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let more = (2..).map(|n| path.with_file_name(format!("{stem} ({n}).mp4"))).take_while(|p| p.exists());
+    std::iter::once(path.to_owned()).filter(|p| p.exists()).chain(more).collect()
+}
+
+/// Deletes the files; one that is gone already counts as deleted, so that a retry can finish the job.
+pub fn delete(files: &[PathBuf]) -> io::Result<()> {
+    files.iter().try_for_each(|f| match fs::remove_file(f) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    })
 }
 
 /// Copies an imported shape or frame into `dir` under an unused name, so that it stays available
@@ -175,6 +191,30 @@ mod tests {
         assert_eq!(rename(&a, "Lecture 3.mp4 ").unwrap(), dir.join("Lecture 3.mp4"));
         assert!(!a.exists() && dir.join("Lecture 3.mp4").exists() && b.exists());
         assert_eq!(rename(&b, "b").unwrap(), b);
+    }
+
+    #[test]
+    fn a_name_that_differs_only_in_case_is_the_same_file_not_a_clash() {
+        let dir = temp("case");
+        let path = dir.join("lecture.mp4");
+        fs::write(&path, b"a").unwrap();
+        assert_eq!(rename(&path, "Lecture").unwrap(), dir.join("Lecture.mp4"));
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["Lecture.mp4"]);
+    }
+
+    #[test]
+    fn a_recording_and_its_continuations_are_found_and_deleted_even_after_a_partial_delete() {
+        let dir = temp("parts");
+        let name = |n: &str| dir.join(n);
+        for n in ["a.mp4", "a (2).mp4", "a (3).mp4", "a (5).mp4", "b.mp4"] {
+            fs::write(name(n), b"x").unwrap();
+        }
+        let all = parts(&name("a.mp4"));
+        assert_eq!(all, [name("a.mp4"), name("a (2).mp4"), name("a (3).mp4")]);
+        fs::remove_file(name("a (2).mp4")).unwrap();
+        delete(&all).unwrap();
+        assert!(!name("a.mp4").exists() && !name("a (3).mp4").exists() && name("b.mp4").exists());
     }
 
     #[test]

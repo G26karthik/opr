@@ -2,7 +2,8 @@
 
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE},
+    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE, bitrate},
+    platform::Quality,
 };
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty, AudioConverterNew,
@@ -18,7 +19,6 @@ use std::{
     ptr::{self, NonNull},
 };
 
-const BITRATE: u32 = 160_000;
 /// The AudioSpecificConfig of AAC-LC at 48 kHz in stereo, the one thing the converter is asked for.
 const CONFIG: [u8; 2] = [0x11, 0x90];
 /// Larger than any packet at this bitrate.
@@ -27,7 +27,7 @@ const PACKET_BYTES: usize = 4096;
 /// tell the converter that the stream ends, and it would flush its tail early.
 const OUT_OF_DATA: i32 = 0x6e6f_6d72;
 
-pub fn aac_encoder() -> Result<Box<dyn AacEncoder>> {
+pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
     let fail = |what: &str, status: i32| Error::platform("Starting the AAC encoder", format!("{what}: error {status}"));
     let bytes = CHANNELS as u32 * 4;
     let pcm = AudioStreamBasicDescription {
@@ -65,7 +65,7 @@ pub fn aac_encoder() -> Result<Box<dyn AacEncoder>> {
     let mut encoder = Encoder { converter, priming: 0, packet: vec![0; PACKET_BYTES] };
     // SAFETY: as above.
     unsafe {
-        let rate = BITRATE;
+        let rate = bitrate(quality);
         let status = AudioConverterSetProperty(
             converter,
             kAudioConverterEncodeBitRate,
@@ -204,72 +204,9 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, process::Command};
 
-    const CHIRP: usize = 4096;
-    const BLOCKS: usize = 48;
-    /// The first and the last stretch of the stream are where encoders lose samples.
-    const AT: [usize; 2] = [0, BLOCKS * AAC_FRAME - CHIRP];
-
-    fn chirp() -> Vec<f32> {
-        (0..CHIRP)
-            .map(|i| {
-                let t = i as f32 / RATE as f32;
-                0.5 * (std::f32::consts::TAU * (500.0 * t + 0.5 * 40_000.0 * t * t)).sin()
-            })
-            .collect()
-    }
-
-    /// Wraps raw AAC-LC 48 kHz stereo packets in ADTS so that ffmpeg can decode them.
-    fn adts(packets: &[Vec<u8>]) -> Vec<u8> {
-        let mut file = Vec::new();
-        for p in packets {
-            let n = p.len() + 7;
-            file.extend([0xFF, 0xF1, 0x4C, 0x80 | (n >> 11) as u8, (n >> 3) as u8, (n << 5) as u8 | 0x1F, 0xFC]);
-            file.extend(p);
-        }
-        file
-    }
-
-    /// Encodes a chirp at the start and one at the end, decodes with ffmpeg, and checks that both
-    /// come back intact, exactly `priming` samples late.
     #[test]
-    fn priming_is_the_delay_ffmpeg_decodes() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
-            return eprintln!("skipped: no ffmpeg to decode with");
-        }
-        let mut encoder = aac_encoder().expect("macOS ships the AAC encoder");
-        let (config, priming) = encoder.config();
-        assert_eq!(config, [0x11, 0x90], "AAC-LC, 48 kHz, stereo");
-
-        let reference = chirp();
-        let mut signal = vec![0.0; BLOCKS * AAC_FRAME * CHANNELS];
-        for at in AT {
-            for (i, &x) in reference.iter().enumerate() {
-                signal[(at + i) * CHANNELS] = x;
-            }
-        }
-        let mut packets = Vec::new();
-        for block in signal.chunks(AAC_FRAME * CHANNELS) {
-            encoder.encode(block, &mut packets).unwrap();
-        }
-        encoder.finish(&mut packets).unwrap();
-        assert!(packets.len() > BLOCKS && packets.iter().all(|p| p.len() > 1 && p.len() < 1500), "{}", packets.len());
-
-        let path = std::env::temp_dir().join("opr-aac-priming.aac");
-        std::fs::File::create(&path).unwrap().write_all(&adts(&packets)).unwrap();
-        let decoded =
-            Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let left: Vec<f32> =
-            decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
-
-        let energy: f32 = reference.iter().map(|x| x * x).sum();
-        for at in AT {
-            let score = |lag: usize| -> f32 { reference.iter().zip(&left[lag..]).map(|(a, b)| a * b).sum() };
-            let lag = (at.saturating_sub(100)..at + 3000).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
-            assert_eq!(lag - at, priming as usize, "chirp at {at}");
-            assert!(score(lag) > 0.99 * energy, "chirp at {at} is damaged: {} of {energy}", score(lag));
-        }
+    fn sound_survives_the_encoder() {
+        crate::audio::tests::check_encoder(aac_encoder(Quality::Automatic).expect("macOS ships the AAC encoder"));
     }
 }

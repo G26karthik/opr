@@ -136,7 +136,8 @@ impl Controller {
     fn begin(&mut self) -> Vec<Effect> {
         if self.countdown {
             self.phase = Phase::Counting(COUNTDOWN);
-            vec![Effect::Start(true), Effect::Countdown(COUNTDOWN)]
+            // The toolbar is up before the start, so that a start that fails at once can take it down again.
+            vec![Effect::Countdown(COUNTDOWN), Effect::Start(true)]
         } else {
             self.phase = Phase::Starting;
             vec![Effect::Start(false)]
@@ -184,8 +185,8 @@ mod tests {
         assert_eq!(
             effects,
             [
-                Start(true),
                 Countdown(3),
+                Start(true),
                 Countdown(2),
                 Countdown(1),
                 Waiting,

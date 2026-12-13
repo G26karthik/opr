@@ -11,7 +11,7 @@ use opr_engine::{
     frame::{Image, Rect},
     platform::{self, Display},
 };
-use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
 use std::{rc::Rc, thread, time::Duration};
 
 /// How close to an edge, in physical pixels, a press still grabs it.
@@ -76,14 +76,20 @@ impl App {
             return self.finish_pick(false);
         }
         let mut windows = Vec::new();
-        for (i, (display, shot)) in shots.into_iter().enumerate() {
+        for (display, shot) in shots {
             let Ok(window) = Selector::new() else { continue };
+            let i = windows.len(); // not the position among the shots: a window that failed to open leaves no gap
             window.set_shot(picture(&shot));
             window.on_pressed(move |x, y| with_app(|app| app.pressed(i, (x, y))));
             window.on_moved(move |x, y| with_app(|app| app.dragged(i, (x, y))));
             window.on_released(|| with_app(|app| app.released()));
             window.on_confirm(|| with_app(|app| app.confirmed()));
             window.on_cancel(|| with_app(|app| app.finish_pick(false)));
+            // Alt+F4 and the like are a cancel too; otherwise the application stays hidden.
+            window.window().on_close_requested(|| {
+                with_app(|app| app.finish_pick(false));
+                CloseRequestResponse::KeepWindowShown
+            });
             window.window().set_position(PhysicalPosition::new(display.rect.x, display.rect.y));
             window.window().set_size(PhysicalSize::new(display.rect.w, display.rect.h));
             let _ = window.show();
@@ -151,8 +157,12 @@ impl App {
         self.finish_pick(true);
     }
 
+    pub(super) fn picking(&self) -> bool {
+        !self.area.borrow().windows.is_empty()
+    }
+
     /// Closes the selector windows and goes on with what the user was doing.
-    fn finish_pick(self: &Rc<Self>, confirmed: bool) {
+    pub(super) fn finish_pick(self: &Rc<Self>, confirmed: bool) {
         let (windows, for_record) = {
             let mut pick = self.area.borrow_mut();
             (std::mem::take(&mut pick.windows), std::mem::take(&mut pick.for_record))

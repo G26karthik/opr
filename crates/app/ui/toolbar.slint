@@ -1,4 +1,4 @@
-import { Icon, IconButton, Shutter } from "widgets.slint";
+import { Icon, IconButton, Level, Shutter } from "widgets.slint";
 import { Glyph } from "glyphs.slint";
 import { Theme } from "theme.slint";
 
@@ -24,6 +24,7 @@ export component Toolbar inherits Window {
     in property <string> time-label: "0:00";
     in property <bool> paused;
     in property <bool> muted;
+    in property <float> level;
     in property <bool> has-microphone;
     in property <bool> has-camera;
     in property <bool> camera-shown;
@@ -89,7 +90,15 @@ export component Toolbar inherits Window {
                     accessible-role: text;
                 }
                 if root.mode == 2: IconButton { glyph: root.paused ? Glyph.play : Glyph.pause; solid: root.paused; label: root.paused ? "Resume" : "Pause"; size: 44px; cross-axis-self-alignment: center; clicked => { root.pause(); } }
-                if root.mode == 2 && root.has-microphone: IconButton { glyph: root.muted ? Glyph.mic-off : Glyph.mic; label: root.muted ? "Unmute the microphone" : "Mute the microphone"; size: 44px; cross-axis-self-alignment: center; clicked => { root.mute(); } }
+                if root.mode == 2 && root.has-microphone: IconButton {
+                    glyph: root.muted ? Glyph.mic-off : Glyph.mic;
+                    label: root.muted ? "Unmute the microphone" : "Mute the microphone";
+                    on: !root.muted;
+                    size: 44px;
+                    cross-axis-self-alignment: center;
+                    clicked => { root.mute(); }
+                    Level { value: root.muted ? 0 : root.level; }
+                }
                 if root.mode == 2 && root.has-camera: IconButton { glyph: root.camera-shown ? Glyph.camera : Glyph.camera-off; label: root.camera-shown ? "Hide the camera" : "Show the camera"; size: 44px; cross-axis-self-alignment: center; clicked => { root.camera(); } }
                 Shutter {
                     size: 52px;

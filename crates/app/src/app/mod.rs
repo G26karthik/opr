@@ -17,8 +17,14 @@ use crate::{
     settings::{self, Settings, SourceKind},
     shapes,
 };
-use opr_engine::platform::{Quality, Source};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, winit_030::WinitWindowAccessor};
+use opr_engine::platform::{Display, Quality, Source};
+use slint::{
+    ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    },
+};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 pub struct App {
@@ -81,7 +87,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.start();
     let outcome = slint::run_event_loop_until_quit();
-    app.flush();
+    app.wrap_up();
     APP.with(|a| a.borrow_mut().take());
     outcome
 }
@@ -93,12 +99,22 @@ impl App {
 
     fn start(self: &Rc<Self>) {
         self.refresh_displays();
+        // Wayland: the system's dialog chooses, so the Window and Area tabs have nothing to offer.
+        let portal = self.devices.borrow().displays.first().is_some_and(Display::chosen_by_system);
+        self.state().set_portal(portal);
+        if portal {
+            self.update(|s| s.source = SourceKind::Screen);
+        }
         self.push_all();
         self.wire();
         // Looking at the application again is the moment to take a fresh picture of the screen.
         self.ui.window().on_winit_window_event(|_, event| {
             if matches!(event, slint::winit_030::winit::event::WindowEvent::Focused(true)) {
-                with_app(|app| app.push_source());
+                // Displays may have been unplugged or changed their resolution while we were away.
+                with_app(|app| {
+                    app.refresh_displays();
+                    app.push_source();
+                });
             }
             slint::winit_030::EventResult::Propagate
         });
@@ -353,7 +369,7 @@ impl App {
 }
 
 /// The swatches offered for the camera border; their order is what the settings page shows.
-const BORDER_COLORS: [[u8; 3]; 8] = [
+pub(crate) const BORDER_COLORS: [[u8; 3]; 8] = [
     [255, 255, 255],
     [17, 17, 17],
     [255, 77, 79],
@@ -366,7 +382,6 @@ const BORDER_COLORS: [[u8; 3]; 8] = [
 
 /// The native handle of a window, or 0 where there is none.
 fn native_id(window: &slint::Window) -> u64 {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(&window.window_handle()).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64,
         _ => 0,

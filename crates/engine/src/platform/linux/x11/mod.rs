@@ -2,15 +2,17 @@
 //! through XShm, XDamage and XFixes.
 
 mod capture;
+mod clipboard;
 #[cfg(test)]
 pub(super) mod tests;
 
 pub use capture::Capture;
+pub use clipboard::copy_file;
 
 use crate::{
     Error, Result,
     frame::{Image, Rect},
-    platform::{Display, Window},
+    platform::{Display, Source, Window, locate},
 };
 use x11rb::{
     atom_manager,
@@ -69,6 +71,15 @@ fn monitors(conn: &RustConnection, root: u32) -> Result<Vec<Display>> {
     list.sort_by_key(|d| !d.primary);
     list[0].primary = true;
     Ok(list)
+}
+
+/// Where the source is on the screen; `None` when a window is closed or off screen, or without a server.
+pub fn source_rect(source: &Source) -> Option<Rect> {
+    let (conn, root) = connect().ok()?;
+    let display = |id: &str| monitors(&conn, root).ok()?.into_iter().find(|d| d.id == id).map(|d| d.rect);
+    let screen = &conn.setup().roots[0];
+    let size = (screen.width_in_pixels.into(), screen.height_in_pixels.into());
+    locate(source, display, |id| capture::window_rect(&conn, root, size, id as u32).ok().flatten())
 }
 
 /// The desktop's text scaling: Xft.dpi from the resource database, relative to 96 dpi.

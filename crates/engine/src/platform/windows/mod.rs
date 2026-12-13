@@ -12,7 +12,9 @@ pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use preview::Preview;
-pub use shell::{check_media, copy_file, float_window, open, reveal, set_capturable};
+pub use shell::{
+    can_hide_windows, check_media, copy_file, float_window, open, reveal, set_capturable, single_instance,
+};
 pub use sources::{displays, screenshot, source_rect, windows};
 pub use video::open_video;
 
@@ -56,29 +58,7 @@ pub fn prioritize_thread() {
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {
-    // The output file may not exist yet, so ask about the nearest directory that does.
-    let dir = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
     let mut free = 0;
-    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut free), None, None) }.ok()?;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(super::existing_dir(path)), Some(&mut free), None, None) }.ok()?;
     Some(free)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_advances_in_nanoseconds() {
-        let (a, b) = (now(), {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            now()
-        });
-        assert!((50_000_000..500_000_000).contains(&(b - a)), "{}", b - a);
-    }
-
-    #[test]
-    fn free_space_of_a_missing_file_is_that_of_its_directory() {
-        let path = std::env::temp_dir().join("opr-missing-dir").join("a.mp4");
-        assert!(free_space(&path).is_some_and(|n| n > 0));
-    }
 }

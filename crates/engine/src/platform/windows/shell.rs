@@ -1,5 +1,6 @@
 //! Windows shell integration: opening files, the clipboard, and the application's own windows.
 
+use super::sources::{app_name, windows};
 use crate::{Error, Result};
 use std::{
     os::windows::{ffi::OsStrExt, process::CommandExt},
@@ -8,12 +9,13 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
             LibraryLoader::LoadLibraryW,
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_HDROP,
+            Threading::{CreateMutexW, GetCurrentProcessId},
         },
         UI::{
             Shell::{DROPFILES, ShellExecuteW},
@@ -95,11 +97,37 @@ pub fn float_window(window: u64) -> Result<()> {
     set_capturable(window, false)
 }
 
+/// The application's windows can be kept out of the recording (Windows 10 version 2004 and later).
+pub fn can_hide_windows() -> bool {
+    true
+}
+
 /// Whether screen capture, and so a recording or a screenshot, contains the window.
 pub fn set_capturable(window: u64, capturable: bool) -> Result<()> {
     let affinity = if capturable { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
     unsafe { SetWindowDisplayAffinity(HWND(window as _), affinity) }
         .map_err(|e| Error::Unsupported(format!("hiding a window from capture needs Windows 10 version 2004 ({e})")))
+}
+
+/// Whether this is the only running instance of the application. If another one runs, its window titled `title`
+/// comes to the front and the result is false. The system releases the claim when the process ends.
+pub fn single_instance(title: &str) -> bool {
+    let claimed = unsafe { CreateMutexW(None, false, w!("Local\\OPR")) };
+    if claimed.is_err() || unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+        return true;
+    }
+    let own = app_name(unsafe { GetCurrentProcessId() });
+    // Not any window of that name: a folder called OPR has one in the file manager.
+    if let Some(other) = windows().ok().and_then(|all| all.into_iter().find(|w| w.title == title && w.app == own)) {
+        let hwnd = HWND(other.id as _);
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    false
 }
 
 /// Fails with the missing file if this edition of Windows lacks the Media Foundation libraries,

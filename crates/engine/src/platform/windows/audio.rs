@@ -5,6 +5,7 @@ use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE},
     platform::Device,
+    timeline::SECOND,
 };
 use std::ptr;
 use windows::{
@@ -16,7 +17,6 @@ use windows::{
     core::{HRESULT, HSTRING},
 };
 
-const SECOND: i64 = 1_000_000_000;
 /// Device buffer, in 100 ns units: a late reader loses nothing for a whole second.
 const BUFFER: i64 = 10_000_000;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;

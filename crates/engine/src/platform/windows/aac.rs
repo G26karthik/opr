@@ -3,7 +3,8 @@
 use super::init_com;
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE},
+    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE, bitrate},
+    platform::Quality,
 };
 use std::mem::ManuallyDrop;
 use windows::Win32::{
@@ -11,14 +12,13 @@ use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
 };
 
-const BITRATE: u32 = 160_000;
 /// Bytes of the HEAACWAVEINFO header that precede the AudioSpecificConfig in MF_MT_USER_DATA.
 const USER_DATA_HEADER: usize = 12;
 /// Decoder output samples that precede the first input sample: the leading silent frame, which the
 /// test confirms against an ffmpeg decode.
 const PRIMING: u32 = AAC_FRAME as u32;
 
-pub fn aac_encoder() -> Result<Box<dyn AacEncoder>> {
+pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
     init_com();
     // On Windows N editions the codec is missing until the Media Feature Pack is installed.
     let missing = |e: windows::core::Error| {
@@ -31,7 +31,7 @@ pub fn aac_encoder() -> Result<Box<dyn AacEncoder>> {
 
     let output = unsafe { MFCreateMediaType() }.map_err(fail)?;
     unsafe {
-        set_audio(&output, MFAudioFormat_AAC, BITRATE / 8, 1)?;
+        set_audio(&output, MFAudioFormat_AAC, bitrate(quality) / 8, 1)?;
         output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).map_err(fail)?; // raw, no ADTS header
         output.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29).map_err(fail)?;
         mft.SetOutputType(0, &output, 0).map_err(fail)?;
@@ -172,76 +172,9 @@ impl AacEncoder for Aac {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, process::Command};
 
-    const CHIRP: usize = 4096;
-    const BLOCKS: usize = 48;
-    /// The first and the last stretch of the stream are where encoders lose samples.
-    const AT: [usize; 2] = [0, BLOCKS * AAC_FRAME - CHIRP];
-
-    fn chirp() -> Vec<f32> {
-        (0..CHIRP)
-            .map(|i| {
-                let t = i as f32 / RATE as f32;
-                0.5 * (std::f32::consts::TAU * (500.0 * t + 0.5 * 40_000.0 * t * t)).sin()
-            })
-            .collect()
-    }
-
-    /// Wraps raw AAC-LC 48 kHz stereo packets in ADTS so that ffmpeg can decode them.
-    fn adts(packets: &[Vec<u8>]) -> Vec<u8> {
-        let mut file = Vec::new();
-        for p in packets {
-            let n = p.len() + 7;
-            file.extend([0xFF, 0xF1, 0x4C, 0x80 | (n >> 11) as u8, (n >> 3) as u8, (n << 5) as u8 | 0x1F, 0xFC]);
-            file.extend(p);
-        }
-        file
-    }
-
-    /// Encodes a chirp at the start and one at the end, decodes with ffmpeg, and checks that both
-    /// come back intact, exactly `priming` samples late.
     #[test]
-    fn priming_is_the_delay_ffmpeg_decodes() {
-        let Some(ffmpeg) = ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"]
-            .into_iter()
-            .find(|f| Command::new(f).arg("-version").output().is_ok())
-        else {
-            eprintln!("skipped: no ffmpeg to decode with");
-            return;
-        };
-        let mut encoder = aac_encoder().expect("Windows 11 ships the AAC encoder");
-        let (config, priming) = encoder.config();
-        assert_eq!(config, [0x11, 0x90], "AAC-LC, 48 kHz, stereo");
-
-        let reference = chirp();
-        let mut signal = vec![0.0; BLOCKS * AAC_FRAME * CHANNELS];
-        for at in AT {
-            for (i, &x) in reference.iter().enumerate() {
-                signal[(at + i) * CHANNELS] = x;
-            }
-        }
-        let mut packets = Vec::new();
-        for block in signal.chunks(AAC_FRAME * CHANNELS) {
-            encoder.encode(block, &mut packets).unwrap();
-        }
-        encoder.finish(&mut packets).unwrap();
-        assert!(packets.len() > BLOCKS && packets.iter().all(|p| p.len() > 1 && p.len() < 1500), "{}", packets.len());
-
-        let path = std::env::temp_dir().join("opr-aac-priming.aac");
-        std::fs::File::create(&path).unwrap().write_all(&adts(&packets)).unwrap();
-        let decoded =
-            Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let left: Vec<f32> =
-            decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
-
-        let energy: f32 = reference.iter().map(|x| x * x).sum();
-        for at in AT {
-            let score = |lag: usize| -> f32 { reference.iter().zip(&left[lag..]).map(|(a, b)| a * b).sum() };
-            let lag = (at.saturating_sub(100)..at + 3000).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
-            assert_eq!(lag - at, priming as usize, "chirp at {at}");
-            assert!(score(lag) > 0.99 * energy, "chirp at {at} is damaged: {} of {energy}", score(lag));
-        }
+    fn sound_survives_the_encoder() {
+        crate::audio::tests::check_encoder(aac_encoder(Quality::Automatic).expect("Windows 11 ships the AAC encoder"));
     }
 }

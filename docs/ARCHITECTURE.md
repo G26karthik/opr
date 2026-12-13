@@ -6,7 +6,7 @@ A modular monolith in Rust: one engine library, one desktop application, one ben
 crates/engine   capture, composition, encoding, MP4; no UI
   session.rs    threads, clock, output file; the only place that knows all parts
   timeline.rs   host time -> media time, pauses and system sleep cut out
-  schedule.rs   which ticks need a frame (static screens cost nearly nothing)
+  schedule.rs   when a frame is needed and at which quality (static screens cost nearly nothing)
   camera/       shape masks, cropping, borders -> one premultiplied sprite
   soft/         CPU-only path: NV12 canvas, dirty rectangles, sprite blending
   audio.rs      mixer on the media timeline: gaps, drift, limiter
@@ -19,7 +19,7 @@ crates/bench    deterministic workloads, quality metrics, competitor harness
 ## Data flow
 
 ```text
-screen --+                    (video thread, one tick per frame interval)
+screen --+                    (video thread)
 camera --+-> VideoPath: adopt newest picture -> blend layers -> encode --+
                                                                          +-> bounded queue -> writer thread -> file
 mic -----+                    (audio thread, every 10 ms)                |
@@ -35,8 +35,12 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 - **Layers.** Every overlay is a premultiplied BGRA sprite at an output position. Compositors only blend
   sprites in order, so new overlay kinds (annotations, privacy masks) need no compositor change. The
   floating camera preview shows the same sprite that is recorded.
-- **Backpressure.** The video thread is a synchronous loop: adopt newest, compose, encode. A slow machine
-  skips ticks and records fewer frames at an even pace; no raw frame is ever queued. The only queue
+- **Own windows.** Windows and macOS keep the application's windows out of the recording (`platform::can_hide_windows`).
+  X11 and Wayland cannot: there the camera bubble does not exist, and the toolbar sits outside the recorded area or
+  starts minimised. Wayland offers no window or area choice, the portal's dialog picks the source.
+- **Backpressure.** The video thread is a synchronous loop: adopt newest, compose, encode. Frames are taken when
+  they appear, on average not faster than the chosen rate; a slow machine records fewer of them and no raw
+  frame is ever queued. The only queue
   holds encoded packets and is bounded.
 - **Packets.** H.264 Annex B without B-frames (pts == dts); raw AAC packets of 1024 samples.
 - **Output size** is fixed when the recording starts. A resized window is scaled to fit.
@@ -45,6 +49,8 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
   graphics driver is given 60 s to return and continues in a second file. A full disk, a closed window or
   a driver that stays away end the recording; the file is completed in every case, at the latest 5 s after
   the stop even if a driver hangs.
+- **Silence.** Packets that hold only digital silence are replaced with a 6-byte one (`audio::Silence`), which saves
+  58 MB per hour while system audio is recorded and nothing plays.
 - **Audio position.** Audio packets are numbered from media time 0 and the file exists before the first of them,
   so no sound can be lost or shifted by a slow video encoder.
 
@@ -53,12 +59,12 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 | Decision | Evidence | Rejected |
 |---|---|---|
 | Hybrid: shared engine, thin native adapters | Zero-readback path costs 18% of one core at 1080p (research/windows.md); OS codecs need no bundled libraries | GStreamer/FFmpeg/libobs: tens of MB, LGPL/GPL obligations, no gain for this feature set |
-| Windows: one Direct3D 11 pipeline, WARP when there is no GPU | Capture and shaders run on WARP; NV12 readback 1-2 ms, BGRA readback 10 ms | Separate CPU compositor on Windows |
+| Windows without a hardware encoder: capture to system memory, shared CPU path (soft.rs) | Typing 42% of one core against 76%, moving camera 59% against 146% at 1080p30 | Direct3D composition on the software device (WARP) |
 | OS encoders on Windows and macOS, openh264 (BSD) on Linux | Present on every system, licensed by the OS vendor | x264: GPL |
 | The scheduler sets the QP of every frame and caps the bitrate itself | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality (research/compression.md); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
 | No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
 | Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |
 | Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux; 1,160 lines including tests, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
-| One sprite for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
+| One sprite renderer for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
 | Slint with software renderer | 176 ms start, 6 MB private memory, works without OpenGL (research/ui.md) | egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB |
 | MIT OR Apache-2.0 for our code | All engine dependencies are permissive. Slint is used under its royalty-free licence, which requires the AboutSlint notice in every binary | GPL |

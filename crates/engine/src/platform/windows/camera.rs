@@ -5,13 +5,13 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame},
+    video::{Camera, CameraFrame, Latest},
 };
 use std::{
     ptr, slice,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows::{
     Win32::{Foundation::E_ACCESSDENIED, Media::MediaFoundation::*, System::Com::CoTaskMemFree},
@@ -20,8 +20,6 @@ use windows::{
 
 /// How often a lost camera is tried again.
 const RETRY: Duration = Duration::from_secs(1);
-/// A picture older than this is not shown: the device stalled without reporting an error.
-const STALE: Duration = Duration::from_secs(2);
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 pub fn cameras() -> Result<Vec<Device>> {
@@ -35,7 +33,7 @@ pub fn cameras() -> Result<Vec<Device>> {
 /// problems are reported here. An empty `id` is the first camera. Afterwards the camera is
 /// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Latest::default());
     let (stop, stopped) = mpsc::channel();
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
@@ -54,19 +52,8 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     Ok(Arc::new(webcam))
 }
 
-#[derive(Default)]
-struct Shared {
-    latest: Mutex<Option<Published>>,
-}
-
-struct Published {
-    number: u64,
-    frame: Arc<CameraFrame>,
-    at: Instant,
-}
-
 struct Webcam {
-    shared: Arc<Shared>,
+    shared: Arc<Latest>,
     /// Dropping the sender ends the thread.
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -74,8 +61,7 @@ struct Webcam {
 
 impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
-        let latest = self.shared.latest.lock().unwrap();
-        latest.as_ref().filter(|p| p.at.elapsed() < STALE).map(|p| (p.number, p.frame.clone()))
+        self.shared.get()
     }
 }
 
@@ -93,13 +79,13 @@ impl Drop for Webcam {
 /// the first picture is not reported; the camera is opened again every `retry` until it works.
 fn run<R: Reader>(
     mut open: impl FnMut() -> Result<R>,
-    shared: &Shared,
+    shared: &Latest,
     stopped: &mpsc::Receiver<()>,
     first: mpsc::SyncSender<Result<()>>,
     retry: Duration,
 ) {
     let mut first = Some(first);
-    let (mut stream, mut pool, mut number) = (None, Vec::new(), 0);
+    let (mut stream, mut pool) = (None, Vec::new());
     loop {
         let picture = match &mut stream {
             Some(stream) => Ok(stream),
@@ -108,8 +94,7 @@ fn run<R: Reader>(
         .and_then(|stream: &mut R| stream.next(&mut pool));
         match picture {
             Ok(Some(frame)) => {
-                number += 1;
-                *shared.latest.lock().unwrap() = Some(Published { number, frame, at: Instant::now() });
+                shared.publish(frame);
                 if let Some(first) = first.take() {
                     let _ = first.send(Ok(()));
                 }
@@ -122,7 +107,7 @@ fn run<R: Reader>(
                 }
                 // Releases the device now, and hides the overlay instead of freezing it.
                 stream = None;
-                *shared.latest.lock().unwrap() = None;
+                shared.clear();
                 // Sleeping on the channel ends the wait the moment the camera is dropped.
                 if matches!(stopped.recv_timeout(retry), Err(mpsc::RecvTimeoutError::Disconnected)) {
                     return;
@@ -210,15 +195,9 @@ impl Reader for Stream {
         let (w, h) = (w as usize, h as usize);
         let stride = if format == PixelFormat::Yuy2 { w * 2 } else { w };
         let rows = if format == PixelFormat::Nv12 { h + h / 2 } else { h };
-        // A decoder may pad the luma plane (1080 lines as 1088); the chroma plane starts after the padding.
-        let luma_rows = if format == PixelFormat::Nv12 {
-            (picture.len / picture.pitch.unsigned_abs().max(1) * 2 / 3).max(h)
-        } else {
-            h
-        };
-        if picture.len < picture.pitch.unsigned_abs() * luma_rows.min(h) {
+        let Some(luma_rows) = luma_rows(format, h, picture.len / picture.pitch.unsigned_abs().max(1)) else {
             return Ok(None); // a truncated buffer
-        }
+        };
         let i = free_frame(pool, &self.out, stride * rows);
         let frame = Arc::get_mut(&mut pool[i]).expect("free_frame returns a frame nobody else holds");
         for (row, out) in frame.data.chunks_exact_mut(stride).enumerate() {
@@ -235,6 +214,14 @@ impl Drop for Stream {
         let _ = unsafe { self.source.Shutdown() };
         let _ = unsafe { self.activate.ShutdownObject() };
     }
+}
+
+/// The row where the chroma plane starts, if a buffer of `buffer_rows` rows holds the whole picture. A decoder
+/// may pad the luma plane (1080 lines as 1088), and the chroma plane starts after the padding.
+fn luma_rows(format: PixelFormat, h: usize, buffer_rows: usize) -> Option<usize> {
+    let nv12 = format == PixelFormat::Nv12;
+    let luma = if nv12 { (buffer_rows * 2 / 3).max(h) } else { h };
+    (buffer_rows >= luma + if nv12 { h / 2 } else { 0 }).then_some(luma)
 }
 
 /// A frame of this size that no consumer holds any more, or a new one. Consumers keep at most a
@@ -418,6 +405,7 @@ fn to_error(e: windows::core::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn m(codec: Codec, w: u32, h: u32, fps: f32) -> Mode {
         Mode { codec, w, h, fps }
@@ -437,6 +425,17 @@ mod tests {
         assert_eq!(pick(&[m(Other, 640, 480, 30.0), m(Nv12, 640, 480, 30.0)]), 1);
         assert_eq!(pick(&[m(Other, 3840, 2160, 30.0), m(Other, 1920, 1080, 60.0)]), 1);
         assert_eq!(super::pick(&[]), None);
+    }
+
+    #[test]
+    fn a_buffer_must_hold_the_chroma_rows_too() {
+        use PixelFormat::*;
+        assert_eq!(luma_rows(Nv12, 1080, 1620), Some(1080));
+        assert_eq!(luma_rows(Nv12, 1080, 1632), Some(1088), "padded luma");
+        assert_eq!(luma_rows(Nv12, 1080, 1080), None, "luma only");
+        assert_eq!(luma_rows(Nv12, 720, 1079), None);
+        assert_eq!(luma_rows(Yuy2, 720, 720), Some(720));
+        assert_eq!(luma_rows(Yuy2, 720, 719), None);
     }
 
     /// The only device here is the laptop camera; without one (CI) the test has nothing to check.
@@ -486,7 +485,7 @@ mod tests {
                 Ok(Some(Arc::new(frame)))
             }
         }
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Latest::default());
         let (stop, stopped) = mpsc::channel();
         let (first, opened) = mpsc::sync_channel(1);
         let mut attempts = 0;

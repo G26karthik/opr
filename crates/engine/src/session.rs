@@ -1,17 +1,17 @@
 //! A recording: owns the threads, the shared clock and the output file.
 //!
-//! Nothing queues without a bound. The video thread works on ticks and simply skips the ones it
-//! has no time for, so a slow computer records fewer frames at an even pace. Encoded packets go
+//! Nothing queues without a bound. The video thread takes the newest picture whenever the previous
+//! one is encoded and its time has come, so a slow computer records fewer frames at an even pace. Encoded packets go
 //! to the writer thread through a bounded channel, which absorbs disk hiccups.
 
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, AudioInput, CHANNELS, Mixer, RATE},
+    audio::{AAC_FRAME, AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
     camera::{CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
     schedule::Scheduler,
-    timeline::Timeline,
+    timeline::{SECOND, Timeline},
     video::{Camera, VideoPacket, VideoPath},
 };
 use std::{
@@ -26,9 +26,10 @@ use std::{
     time::Duration,
 };
 
-const SECOND: i64 = 1_000_000_000;
 /// How long late audio blocks may take to arrive before they are mixed.
 const AUDIO_LATENCY: i64 = SECOND / 5;
+/// How often per frame interval the screen is checked for a new picture.
+const POLLS: i64 = 8;
 const OPEN_TIMEOUT: i64 = 10 * SECOND;
 /// A driver update or a switched display can take this long.
 const REOPEN_TIMEOUT: i64 = 60 * SECOND;
@@ -39,7 +40,7 @@ const WRITER_QUEUE: usize = 256;
 
 pub type OpenVideo = Box<dyn Fn() -> Result<Box<dyn VideoPath>> + Send>;
 pub type OpenAudio = Box<dyn Fn() -> Result<Box<dyn AudioInput>> + Send>;
-pub type OpenAac = Box<dyn FnOnce() -> Result<Box<dyn AacEncoder>> + Send>;
+pub type OpenAac = Box<dyn FnOnce(Quality) -> Result<Box<dyn AacEncoder>> + Send>;
 
 /// Everything a recording needs. Devices come as factories, because each is opened on the thread
 /// that uses it and is reopened there after a failure.
@@ -61,9 +62,8 @@ pub struct Config {
 pub struct Status {
     /// Recorded media time.
     pub duration: Duration,
-    pub bytes: u64,
     pub frames: u64,
-    /// Ticks that needed a frame but came while the previous one was still being encoded.
+    /// Frames skipped because the previous one was still being encoded.
     pub dropped: u64,
     pub paused: bool,
     /// Peak microphone level since the last query, 0.0..=1.0.
@@ -81,7 +81,6 @@ struct Shared {
     finished: AtomicBool,
     frames: AtomicU64,
     dropped: AtomicU64,
-    bytes: AtomicU64,
     level: AtomicU32,
     muted: AtomicBool,
     /// `None` until the first screen picture arrived.
@@ -142,7 +141,7 @@ impl Recorder {
         if has_audio {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
-            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, &packets, ready));
+            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, quality, &packets, ready));
             // Opening a Bluetooth headset can take seconds; do it before the clock starts.
             opened.recv().unwrap_or(Err(Error::DeviceLost("audio device")))?;
         }
@@ -187,7 +186,6 @@ impl Recorder {
         let (duration, paused) = s.clock(|t, now| (t.duration(now), t.is_paused())).unwrap_or_default();
         Status {
             duration: Duration::from_nanos(duration as u64),
-            bytes: s.bytes.load(Relaxed),
             frames: s.frames.load(Relaxed),
             dropped: s.dropped.load(Relaxed),
             paused,
@@ -237,6 +235,7 @@ fn record_audio(
     microphone: Option<OpenAudio>,
     system_audio: Option<OpenAudio>,
     aac: OpenAac,
+    quality: Quality,
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
@@ -251,7 +250,7 @@ fn record_audio(
                 let input = open().inspect_err(|e| shared.warn(e)).ok();
                 sources.push(Source { input, open, microphone: false, retry_at: 0 });
             }
-            aac()
+            aac(quality)
         })();
         match opened {
             Ok(encoder) => encoder,
@@ -269,6 +268,7 @@ fn record_audio(
     let mut mixer = Mixer::new(sources.len());
     let mut block = [0.0; AAC_FRAME * CHANNELS];
     let mut encoded = Vec::new();
+    let mut silence = Silence::new(priming);
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
@@ -282,6 +282,7 @@ fn record_audio(
         let margin = if stopping { AAC_FRAME as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
         let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
         while mixer.pull(until, &mut block) {
+            silence.block(&block);
             if let Err(e) = encoder.encode(&block, &mut encoded) {
                 shared.warn(&e);
                 let _ = packets.send(Packet::AudioEnd);
@@ -292,7 +293,7 @@ fn record_audio(
             shared.warn(&e);
         }
         for packet in encoded.drain(..) {
-            if packets.send(Packet::Audio(packet)).is_err() {
+            if packets.send(Packet::Audio(silence.packet(packet))).is_err() {
                 return;
             }
         }
@@ -432,15 +433,10 @@ impl VideoLoop<'_> {
         let mut layers = Vec::new();
         let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
         let mut changed = true;
-        let mut next = platform::now();
+        let mut wait = 0;
         while !shared.stop.load(Relaxed) {
-            let now = platform::now();
-            if now < next {
-                thread::sleep(Duration::from_nanos((next - now) as u64));
-            }
-            let missed = (now - next).max(0) / step;
-            next += (missed + 1) * step;
-
+            thread::sleep(Duration::from_nanos(wait as u64));
+            wait = step / POLLS;
             changed |= path.update()?;
             if let Some(camera) = &self.camera {
                 let (version, layout) = &*lock(&shared.layout);
@@ -462,20 +458,19 @@ impl VideoLoop<'_> {
                 }
             }
 
-            // Quantised, so that players see an even frame rate.
-            let Some(media) = shared.clock(|t, now| t.media_time(now)).flatten() else {
+            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
                 changed = true; // show the present state right after a pause
                 continue;
             };
-            let pts = (media + step / 2) / step * step;
             if pts <= self.last_pts {
                 continue;
             }
-            if changed && missed > 0 {
-                shared.dropped.fetch_add(missed as u64, Relaxed);
-            }
             if let Some(hint) = scheduler.tick(pts, changed) {
+                let begin = platform::now();
                 path.encode(&layers, pts, hint, &mut sink)?;
+                let busy = platform::now() - begin;
+                shared.dropped.fetch_add((busy / step) as u64, Relaxed);
+                wait = wait.max(scheduler.rest(pts) - busy);
                 scheduler.spent(spent.take());
                 shared.frames.fetch_add(1, Relaxed);
                 self.last_pts = pts;
@@ -592,12 +587,10 @@ impl<'a> Writer<'a> {
             }
             Packet::Video(mut packet) => {
                 let part = self.part.as_mut().expect("VideoStart comes first");
-                self.shared.bytes.fetch_add(packet.data.len() as u64, Relaxed);
                 packet.pts -= part.start;
                 part.mp4.video(packet)?;
             }
             Packet::Audio(data) => {
-                self.shared.bytes.fetch_add(data.len() as u64, Relaxed);
                 let track = self.audio.as_ref().expect("AudioStart comes first");
                 let time = (self.audio_packets * AAC_FRAME as i64 - track.priming as i64) * SECOND / track.rate as i64;
                 self.audio_packets += 1;

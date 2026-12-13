@@ -84,6 +84,19 @@ export component IconButton inherits Pressable {
     Icon { glyph: root.glyph; solid: root.solid; color: !root.enabled ? Theme.ink-soft : root.on ? Theme.on-ink : Theme.ink; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
 }
 
+// The microphone level as a band that rises inside a filled button, which stays "on" at silence.
+export component Level inherits Rectangle {
+    in property <float> value;
+    width: 100%;
+    height: 100%;
+    Rectangle {
+        y: root.height * (1 - root.value);
+        height: root.height * root.value;
+        background: Theme.on-ink.with-alpha(0.16);
+        Rectangle { height: root.value > 0.02 ? 2px : 0px; background: Theme.on-ink.with-alpha(0.5); }
+    }
+}
+
 // kind: 0 resting, 1 inverted (the main action), 2 destructive
 export component Button inherits Pressable {
     in property <string> text;

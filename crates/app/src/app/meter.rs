@@ -15,6 +15,11 @@ const INTERVAL: Duration = Duration::from_millis(50);
 /// How much of the level is kept per interval; a quick rise and a slow fall read well.
 const FALL: f32 = 0.8;
 
+/// The level after one more reading: a quick rise and a slow fall. The square root lifts quiet speech into view.
+pub fn smooth(level: f32, peak: f32) -> f32 {
+    peak.sqrt().min(1.0).max(level * FALL)
+}
+
 /// Dropping it ends the thread that listens.
 pub struct Meter(Arc<AtomicBool>);
 
@@ -23,7 +28,10 @@ impl Meter {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         thread::spawn(move || {
-            let Ok(mut input) = platform::open_microphone(&device) else { return };
+            // A microphone that is gone is replaced by the default one, as the recording does.
+            let Ok(mut input) = platform::open_microphone(&device).or_else(|_| platform::open_microphone("")) else {
+                return;
+            };
             let mut level = 0.0f32;
             while !flag.load(Relaxed) {
                 thread::sleep(INTERVAL);
@@ -31,8 +39,7 @@ impl Meter {
                 if input.read(&mut |_, samples| peak = samples.iter().fold(peak, |p, s| p.max(s.abs()))).is_err() {
                     return;
                 }
-                // The square root lifts quiet speech into view.
-                level = peak.sqrt().min(1.0).max(level * FALL);
+                level = smooth(level, peak);
                 let shown = level;
                 let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_level(shown)));
             }

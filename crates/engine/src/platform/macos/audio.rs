@@ -11,6 +11,7 @@ use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE},
     platform::{Device, macos_logic::interleave_stereo},
+    timeline::SECOND,
 };
 use objc2::AllocAnyThread;
 use objc2_av_foundation::AVCaptureDevice;
@@ -25,7 +26,6 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-const SECOND: i64 = 1_000_000_000;
 /// Audio that the reader has not collected yet is dropped beyond this many sample frames.
 const MAX_BUFFERED: usize = 10 * RATE as usize;
 

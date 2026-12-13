@@ -39,8 +39,9 @@ Then allow **Screen Recording** when macOS asks. macOS asks for the camera and m
 
 The AppImage needs FUSE 2 to start. On Ubuntu 22.04 install `libfuse2`; on Ubuntu 24.04 install
 `libfuse2t64`. Without FUSE, run it with `./OPR-...AppImage --appimage-extract-and-run`.
-On Wayland the desktop asks you to choose what to share each time OPR starts. Screen capture on Wayland
-needs the PipeWire library (`libpipewire-0.3`) installed.
+OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
+does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts, and
+the Window and Area tabs are not offered.
 
 ## What is recorded, and where it goes
 
@@ -57,8 +58,8 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 |---|---|---|
 | Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
 | Windows on ARM | Not yet built or run | The code has no x64-only parts |
-| Linux, X11 | Tested in a virtual display | Screen, window and area capture, system sound and microphone, MP4 output, under Xvfb and PipeWire in WSL2 (not on a real desktop) |
-| Linux, Wayland (portal) | Compiled, not yet verified on real hardware | Builds and passes its unit tests; the portal dialog and PipeWire capture have not run on a real Wayland desktop |
+| Linux, X11 | Tested in a virtual display | The application under Xvfb and openbox in WSL2 (not on a real desktop): screen capture started and stopped with the shortcut, the file decoded; window and area capture, system sound, microphone and file copy to the clipboard in tests |
+| Linux, Wayland (portal) | Compiled, not yet verified on real hardware | Builds and passes its unit tests; the interface was checked in the Wayland mode. The portal dialog and PipeWire capture have not run on a real Wayland desktop |
 | macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
 
 Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
@@ -68,6 +69,9 @@ Linux cameras (V4L2) are compiled but not tested.
 ## Known limitations
 
 - Builds are unsigned. Windows and macOS show the first-launch warnings described above.
+- X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
+  there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
+  recorded area, or starts minimised when the whole screen is recorded: stop with the shortcut.
 - Linux records with the software encoder OpenH264. On the test setup (WSL2, loaded machine) a 1080p page
   that scrolls constantly was recorded at about 14 of 30 frames per second; a static screen costs little.
 - Wayland asks for the screen again on every start; the permission is not stored.
@@ -85,7 +89,7 @@ You need Rust 1.95 or later (`rustup`, edition 2024).
 
 - Windows: the Visual Studio C++ build tools (MSVC).
 - macOS: the Xcode command line tools.
-- Linux (Ubuntu 22.04 or 24.04): `sudo apt-get install nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev`
+- Linux (Ubuntu 22.04 or 24.04): `sudo apt-get install nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`
 
 ```text
 cargo build --release -p opr

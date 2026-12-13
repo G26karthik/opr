@@ -10,6 +10,25 @@ pub struct Rect {
     pub h: u32,
 }
 
+impl Rect {
+    /// The part both rectangles cover, if any.
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let (x0, y0) = (self.x.max(other.x), self.y.max(other.y));
+        let x1 = (self.x + self.w as i32).min(other.x + other.w as i32);
+        let y1 = (self.y + self.h as i32).min(other.y + other.h as i32);
+        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+    }
+
+    /// The smallest rectangle that holds all of `rects`; empty for none.
+    pub fn bounds(rects: &[Self]) -> Self {
+        let x0 = rects.iter().map(|r| r.x).min().unwrap_or(0);
+        let y0 = rects.iter().map(|r| r.y).min().unwrap_or(0);
+        let x1 = rects.iter().map(|r| r.x + r.w as i32).max().unwrap_or(0);
+        let y1 = rects.iter().map(|r| r.y + r.h as i32).max().unwrap_or(0);
+        Self { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
     /// 8-bit B, G, R, A. Alpha is ignored for screen and camera frames.
@@ -67,5 +86,22 @@ impl Nv12 {
 
     pub fn planes_mut(&mut self) -> (&mut [u8], &mut [u8]) {
         self.data.split_at_mut((self.w * self.h) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn rectangles_intersect_and_have_bounds() {
+        assert_eq!(rect(0, 0, 10, 10).intersect(rect(5, 6, 10, 10)), Some(rect(5, 6, 5, 4)));
+        assert_eq!(rect(0, 0, 10, 10).intersect(rect(10, 0, 5, 5)), None); // touching is not overlapping
+        assert_eq!(Rect::bounds(&[rect(5, 5, 2, 2), rect(0, 8, 3, 4)]), rect(0, 5, 7, 7));
+        assert_eq!(Rect::bounds(&[]), rect(0, 0, 0, 0));
     }
 }
