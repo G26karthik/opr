@@ -1,6 +1,5 @@
 //! macOS 13 and later: ScreenCaptureKit, VideoToolbox, AVFoundation and AudioToolbox through the
-//! objc2 bindings. Nothing here has run on a Mac yet; see docs/research/macos-linux.md for what
-//! has to be verified there.
+//! objc2 bindings. What real Macs showed, and what is still open, is in docs/research/macos-linux.md (1.7).
 
 mod aac;
 mod access;
@@ -8,13 +7,17 @@ mod audio;
 mod camera;
 mod capture;
 mod encoder;
+mod preview;
 mod sck;
 mod screen;
+mod shell;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
+pub use preview::Preview;
 pub use screen::{displays, open_video, screenshot, source_rect, windows};
+pub use shell::{Awake, float_window, keep_awake, on_quit};
 
 use crate::{Error, Result};
 use objc2_core_media::{CMClock, CMTime};

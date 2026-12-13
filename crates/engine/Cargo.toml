@@ -32,7 +32,7 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
 # Pure-Rust AAC-LC encoder (MIT); the only candidate that was fast and as good as ffmpeg's.
 chelys-aac = "0.0.3"
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "inhibit", "screencast"] }
 futures-core = "0.3"
 pipewire = "0.10"
 # Blocks on the portal's async calls; MIT or Apache-2.0.
@@ -50,6 +50,7 @@ block2 = "0.6"
 dispatch2 = "0.3"
 libc = "0.2"
 objc2 = "0.6"
+objc2-app-kit = "0.3"
 objc2-audio-toolbox = "0.3"
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
 objc2-avf-audio = "0.3"
@@ -59,6 +60,7 @@ objc2-core-graphics = "0.3"
 objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
 
@@ -85,6 +87,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT_Direct3D11",

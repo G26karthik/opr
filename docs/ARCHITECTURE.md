@@ -37,7 +37,10 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
   floating camera preview shows the same sprite that is recorded.
 - **Own windows.** Windows and macOS keep the application's windows out of the recording (`platform::can_hide_windows`).
   X11 and Wayland cannot: there the camera bubble does not exist, and the toolbar sits outside the recorded area or
-  starts minimised. Wayland offers no window or area choice, the portal's dialog picks the source.
+  starts minimised. Wayland offers no window or area choice, the portal's dialog picks the source. On macOS the
+  bubble is a non-activating panel on the main thread. ScreenCaptureKit's application filter leaves it out only
+  if the process had a window when the recording began (measured on a hosted Mac), so the panel is also marked as
+  not to be shared.
 - **Backpressure.** The video thread is a synchronous loop: adopt newest, compose, encode. Frames are taken when
   they appear, on average not faster than the chosen rate; a slow machine records fewer of them and no raw
   frame is ever queued. The only queue

@@ -39,8 +39,8 @@ export component Toolbar inherits Window {
     title: "OPR recording controls";
     no-frame: true;
     always-on-top: true;
-    // Windows have no transparency on Linux: the corners would be black.
-    background: Platform.os == OperatingSystemType.linux ? Theme.ground : transparent;
+    // Only on Windows can the window be transparent; elsewhere the corners would be black.
+    background: Platform.os == OperatingSystemType.windows ? transparent : Theme.ground;
     default-font-family: "Instrument Sans";
     default-font-size: 14px;
     default-font-weight: 500;

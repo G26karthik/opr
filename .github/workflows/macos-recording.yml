@@ -40,9 +40,12 @@ jobs:
           system_profiler SPDisplaysDataType SPAudioDataType SPCameraDataType
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access" || true
       - name: Build
-        run: cargo build --release --locked -p opr -p opr-engine --bin opr --example session
+        run: cargo build --release --locked -p opr -p opr-engine --bin opr --example session --example bubble
       - name: Tools
-        run: brew install -q ffmpeg
+        run: |
+          brew install -q ffmpeg cliclick
+          python3 -m venv /tmp/v
+          /tmp/v/bin/pip install -q pillow numpy scipy
       - name: Clippy and tests
         if: inputs.tests && !cancelled()
         run: |
@@ -51,19 +54,52 @@ jobs:
       - name: Record
         if: "!cancelled()"
         run: bash packaging/macos/check.sh out
-      - name: Bundle and first start without permissions
+      - name: The floating camera bubble, driven with the mouse
+        if: "!cancelled()"
+        run: /tmp/v/bin/python packaging/macos/bubble.py out/bubble
+      - name: The bundled application, first without and then with the permission
         if: "!cancelled()"
         run: |
           touch THIRD-PARTY-LICENSES.md
           sh packaging/macos/bundle.sh target/release/opr 0.1.0 check out/dmg
-          hdiutil attach -nobrowse -mountpoint /tmp/opr-dmg out/dmg/*.dmg
-          cp -R /tmp/opr-dmg/OPR.app /tmp/OPR.app
-          codesign --verify --strict --verbose=2 /tmp/OPR.app
-          open /tmp/OPR.app
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/opr-dmg out/dmg/*.dmg
+          cp -R /tmp/opr-dmg/OPR.app /Applications/
+          codesign --verify --strict --verbose=2 /Applications/OPR.app
+          # Quits from the menu in the middle of a recording: the file must be complete.
+          open /Applications/OPR.app
           sleep 8
-          screencapture -x out/bundle.png
-          pgrep -x opr
-          pkill -x opr || true
+          screencapture -x out/bundle-no-permission.png
+          cliclick c:695,298 # Deny
+          sleep 1
+          cliclick c:512,492 # Record
+          sleep 8
+          screencapture -x out/bundle-denied.png
+          pkill -x opr
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+            "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags) values ('kTCCServiceScreenCapture', 'dev.opr.recorder', 0, 2, 4, 1, 0)"
+          sleep 2
+          mkdir -p out/config2 out/bundle-videos
+          echo "{\"countdown\": false, \"folder\": \"$PWD/out/bundle-videos\"}" > out/config2/settings.json
+          ffplay -v error -f lavfi "testsrc2=size=640x360:rate=30[out0];sine=frequency=440[out1]" 2> /dev/null &
+          open --env OPR_CONFIG_DIR="$PWD/out/config2" /Applications/OPR.app
+          sleep 8
+          cliclick c:512,368 # macOS 15 asks once more: Allow
+          sleep 1
+          osascript -e 'tell application "OPR" to activate'
+          screencapture -x out/bundle-ready.png
+          osascript -e 'tell application "System Events" to key code 15 using {control down, option down}'
+          sleep 6
+          screencapture -x out/bundle-recording.png
+          osascript -e 'tell application "OPR" to quit'
+          sleep 3
+          screencapture -x out/bundle-after.png
+          ! pgrep -x opr
+          cat out/config2/settings.json | grep active
+          ls -l out/bundle-videos
+          ffprobe -v error -show_entries stream=codec_name,nb_frames,duration -of compact out/bundle-videos/*.mp4
+          ffmpeg -hide_banner -i out/bundle-videos/*.mp4 -af volumedetect -vn -f null - 2>&1 | grep mean_volume
+          ffmpeg -v error -ss 3 -i out/bundle-videos/*.mp4 -frames:v 1 out/bundle-frame.png
+          grep -q '"active": null' out/config2/settings.json
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

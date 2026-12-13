@@ -20,9 +20,10 @@ use objc2_core_video::{
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionCopyProperty, VTSessionSetProperty,
-    kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_ColorPrimaries,
-    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_Quality, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
+    kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_ExpectedFrameRate,
+    kVTCompressionPropertyKey_MaxFrameDelayCount, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_Quality, kVTCompressionPropertyKey_RealTime,
     kVTCompressionPropertyKey_SupportsBaseFrameQP, kVTCompressionPropertyKey_TransferFunction,
     kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, kVTCompressionPropertyKey_YCbCrMatrix,
     kVTEncodeFrameOptionKey_BaseFrameQP, kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
@@ -39,6 +40,8 @@ use std::{
 /// session learns that the encoder is slow.
 const IN_FLIGHT: usize = 3;
 const STALL: Duration = Duration::from_secs(3);
+/// An encoder that has not returned a frame after this long holds it back until it has more.
+const HELD: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct State {
@@ -129,8 +132,10 @@ impl VideoToolbox {
         // SAFETY: Create returns a retained session.
         let session = unsafe { CFRetained::from_raw(session) };
 
-        let frame_rate = CFNumber::new_i32(fps);
-        let settings: [(&CFString, &CFType, &str); 7] = [
+        let (frame_rate, key_distance) = (CFNumber::new_i32(fps), CFNumber::new_i32(i32::MAX));
+        let settings: [(&CFString, &CFType, &str); 8] = [
+            // Only the scheduler makes key frames; left alone, the encoder made one every 30 frames or so.
+            (unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval }, key_distance.as_ref(), "MaxKeyFrameInterval"),
             (unsafe { kVTCompressionPropertyKey_RealTime }, CFBoolean::new(true).as_ref(), "RealTime"),
             // No B-frames: presentation and decode order agree, which the muxer relies on.
             (
@@ -167,6 +172,8 @@ impl VideoToolbox {
                 return Err(property_failed(name, status));
             }
         }
+        // Frames are wanted at once; an encoder that does not know this is asked for them when it holds them back.
+        set(&session, unsafe { kVTCompressionPropertyKey_MaxFrameDelayCount }, CFNumber::new_i32(0).as_ref());
         // SAFETY: plain calls on the session created above.
         let status = unsafe { session.prepare_to_encode_frames() };
         if status != 0 {
@@ -209,6 +216,13 @@ impl VideoToolbox {
         }
     }
 
+    /// Waits until the encoder has returned enough frames to take another one, or has failed.
+    fn has_room(&self, limit: Duration) -> bool {
+        let full = |s: &mut State| s.in_flight >= IN_FLIGHT && s.error.is_none();
+        let waited = self.output.returned.wait_timeout_while(self.output.lock(), limit, full);
+        !waited.unwrap_or_else(PoisonError::into_inner).1.timed_out()
+    }
+
     /// Hands the finished packets to `sink` and reports a failure of the encoder.
     fn drain(&self, sink: PacketSink) -> Result<()> {
         let (packets, error) = {
@@ -233,12 +247,10 @@ unsafe fn flag(session: &VTCompressionSession, key: &CFString) -> bool {
 impl Nv12Encoder for VideoToolbox {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         debug_assert_eq!((frame.w, frame.h), self.size);
-        {
-            let waited = self
-                .output
-                .returned
-                .wait_timeout_while(self.output.lock(), STALL, |s| s.in_flight >= IN_FLIGHT && s.error.is_none());
-            if waited.unwrap_or_else(PoisonError::into_inner).1.timed_out() {
+        if !self.has_room(HELD) {
+            // SAFETY: an invalid time completes every frame.
+            unsafe { self.session.complete_frames(kCMTimeInvalid) };
+            if !self.has_room(STALL) {
                 return Err(Error::platform("Encoding video", "the encoder stopped answering"));
             }
         }
@@ -257,7 +269,12 @@ impl Nv12Encoder for VideoToolbox {
             let quality = qp_to_quality(hint.qp);
             if self.quality != Some(quality) {
                 self.quality = Some(quality);
-                set(&self.session, unsafe { kVTCompressionPropertyKey_Quality }, CFNumber::new_f32(quality).as_ref());
+                let value = CFNumber::new_f32(quality);
+                if set(&self.session, unsafe { kVTCompressionPropertyKey_Quality }, value.as_ref()) != 0 {
+                    // Apple's software encoder knows bit rates only.
+                    let rate = CFNumber::new_i32((self.size.0 * self.size.1) as i32 / 10 * self.fps.min(60));
+                    set(&self.session, unsafe { kVTCompressionPropertyKey_AverageBitRate }, rate.as_ref());
+                }
             }
         }
         let properties = CFDictionary::from_slices(&keys, &values);

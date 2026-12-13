@@ -19,6 +19,11 @@ use crate::{
     soft::SoftwarePath,
     video::{CpuCapture, VideoPath, output_size},
 };
+use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
+use std::{
+    sync::mpsc::{Sender, channel},
+    thread,
+};
 
 /// CLOCK_MONOTONIC in nanoseconds, the clock behind `std::time::Instant` and PulseAudio stream times.
 pub fn now() -> i64 {
@@ -31,6 +36,27 @@ pub fn now() -> i64 {
 pub fn prioritize_thread() {
     let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -10);
 }
+
+/// Asks the desktop not to sleep and not to darken the screen, until dropped. Desktops without a portal do not answer.
+pub struct Awake(#[allow(dead_code)] Sender<()>);
+
+pub fn keep_awake() -> Awake {
+    let (held, dropped) = channel::<()>();
+    // Its own thread: the desktop may take its time, or never answer.
+    thread::spawn(move || {
+        pollster::block_on(async {
+            let options = InhibitOptions::default().set_reason("Recording the screen");
+            let flags = InhibitFlags::IDLE | InhibitFlags::SUSPEND;
+            let request = InhibitProxy::new().await?.inhibit(None, flags, options).await?;
+            let _ = dropped.recv();
+            request.close().await
+        })
+    });
+    Awake(held)
+}
+
+/// The window's close button ends the event loop. A forced end leaves a file that the next start repairs.
+pub fn on_quit(_: impl Fn() + 'static) {}
 
 /// A Wayland session has no screen access outside the portal, even for X11 clients. The session
 /// type decides; `WAYLAND_DISPLAY` alone is not reliable, for it can be left over in an X11 session.

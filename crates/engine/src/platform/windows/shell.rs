@@ -15,6 +15,7 @@ use windows::{
             LibraryLoader::LoadLibraryW,
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_HDROP,
+            Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState},
             Threading::{CreateMutexW, GetCurrentProcessId},
         },
         UI::{
@@ -109,6 +110,23 @@ pub fn set_capturable(window: u64, capturable: bool) -> Result<()> {
         .map_err(|e| Error::Unsupported(format!("hiding a window from capture needs Windows 10 version 2004 ({e})")))
 }
 
+/// Keeps the computer and its display awake until dropped, on the thread that asked for it.
+pub struct Awake;
+
+pub fn keep_awake() -> Awake {
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+    Awake
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
+}
+
+/// Windows closes the windows first, which ends the event loop. A forced end leaves a file that the next start repairs.
+pub fn on_quit(_: impl Fn() + 'static) {}
+
 /// Whether this is the only running instance of the application. If another one runs, its window titled `title`
 /// comes to the front and the result is false. The system releases the claim when the process ends.
 pub fn single_instance(title: &str) -> bool {
@@ -138,4 +156,20 @@ pub fn check_media() -> Result<()> {
             .map_err(|_| Error::Unsupported("this edition of Windows lacks the Media Feature Pack".into()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_computer_stays_awake_until_the_guard_is_dropped() {
+        // The call answers with the state before it.
+        let state = || unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        let awake = keep_awake();
+        assert_eq!(state(), ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        drop(awake);
+        assert_eq!(state(), ES_CONTINUOUS);
+    }
 }

@@ -56,6 +56,22 @@ pub fn chord(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Optio
     text.parse::<HotKey>().is_ok().then_some(text)
 }
 
+/// The shortcut as the system's own menus write it.
+pub fn label(text: &str) -> String {
+    if cfg!(target_os = "macos") { symbols(text) } else { text.into() }
+}
+
+fn symbols(text: &str) -> String {
+    let symbol = |part| match part {
+        "Ctrl" => "\u{2303}",
+        "Alt" => "\u{2325}",
+        "Shift" => "\u{21e7}",
+        "Super" => "\u{2318}",
+        key => key,
+    };
+    text.split('+').map(symbol).collect()
+}
+
 /// The earlier action that uses the same shortcut as `action`: the first keeps it, the others are flagged.
 pub fn conflict(shortcuts: &Shortcuts, action: Action) -> Option<Action> {
     let id = |a| shortcuts.get(a).parse::<HotKey>().ok().map(|k| k.id());
@@ -144,6 +160,12 @@ mod tests {
         assert_eq!(chord(false, true, true, false, "7").as_deref(), Some("Alt+Shift+7"));
         assert_eq!(chord(false, false, false, false, "\u{f704}").as_deref(), Some("F1"));
         assert_eq!(chord(true, false, false, false, " ").as_deref(), Some("Ctrl+Space"));
+    }
+
+    #[test]
+    fn a_mac_shows_shortcuts_with_its_symbols() {
+        assert_eq!(symbols("Ctrl+Alt+R"), "\u{2303}\u{2325}R");
+        assert_eq!(symbols("Shift+Super+F5"), "\u{21e7}\u{2318}F5");
     }
 
     #[test]

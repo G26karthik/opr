@@ -31,6 +31,12 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // Only macOS asks for this one.
+            Self::PermissionDenied("screen") => write!(
+                f,
+                "macOS does not let OPR record the screen yet. Allow OPR in System Settings, Privacy & Security, \
+                 Screen Recording. Then open OPR again."
+            ),
             Self::PermissionDenied(what) => {
                 write!(f, "Access to the {what} was denied. Allow it in the system privacy settings.")
             }

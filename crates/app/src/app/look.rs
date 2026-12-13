@@ -183,10 +183,24 @@ impl App {
     /// Returns whether the key press completed a shortcut.
     fn capture_shortcut(&self, index: i32, key: &str, [ctrl, alt, shift, meta]: [bool; 4]) -> bool {
         let Some(&action) = usize::try_from(index).ok().and_then(|i| ACTIONS.get(i)) else { return false };
+        // On a Mac, Slint calls the Command key Control and the Control key Meta.
+        #[cfg(target_os = "macos")]
+        let (ctrl, meta, plain) = (meta, ctrl, self.key.borrow().clone());
+        #[cfg(target_os = "macos")]
+        let key = if plain.is_empty() { key } else { plain.as_str() };
         let Some(text) = hotkeys::chord(ctrl, alt, shift, meta, key) else { return false };
         self.update(|s| s.shortcuts.set(action, text));
         self.apply_shortcuts();
         true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn key_pressed(&self, event: &slint::winit_030::winit::event::KeyEvent) {
+        use slint::winit_030::winit::{keyboard::Key, platform::modifier_supplement::KeyEventExtModifierSupplement};
+        *self.key.borrow_mut() = match event.key_without_modifiers() {
+            Key::Character(text) => text.to_string(),
+            _ => String::new(),
+        };
     }
 
     /// While a new shortcut is typed, the old ones must not fire.
@@ -203,12 +217,12 @@ impl App {
         let problems = self.hotkeys.borrow_mut().as_mut().map(|h| h.apply(&shortcuts));
         let st = self.state();
         let problems = problems.unwrap_or_default();
-        st.set_shortcuts(strings(ACTIONS.map(|a| shortcuts.get(a).to_string())));
+        st.set_shortcuts(strings(ACTIONS.map(|a| hotkeys::label(shortcuts.get(a)))));
         st.set_shortcut_problems(strings(
             ACTIONS.map(|a| problems.iter().find(|p| p.0 == a).map(|p| p.1.clone()).unwrap_or_default()),
         ));
         // A shortcut that does not work is not advertised under the button.
         let works = self.hotkeys.borrow().is_some() && !problems.iter().any(|p| p.0 == Action::Record);
-        st.set_hint(if works { shortcuts.record } else { String::new() }.into());
+        st.set_hint(if works { hotkeys::label(&shortcuts.record) } else { String::new() }.into());
     }
 }

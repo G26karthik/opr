@@ -22,6 +22,8 @@ enum Slot {
 #[derive(Default)]
 pub struct Devices {
     pub displays: Vec<Display>,
+    /// Why `displays` is empty.
+    pub no_displays: String,
     pub windows: Vec<Window>,
     pub cameras: Vec<Device>,
     pub microphones: Vec<Device>,
@@ -62,7 +64,10 @@ fn index_of(devices: &[Device], id: &str) -> i32 {
 
 impl App {
     pub(super) fn refresh_displays(&self) {
-        self.devices.borrow_mut().displays = platform::displays().unwrap_or_default();
+        let found = platform::displays();
+        let mut devices = self.devices.borrow_mut();
+        devices.no_displays = found.as_ref().err().map_or("No display was found.".into(), ToString::to_string);
+        devices.displays = found.unwrap_or_default();
     }
 
     pub(super) fn start_workers(self: &Rc<Self>) {
