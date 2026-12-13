@@ -3,6 +3,8 @@
 OPR is a free screen recorder for Windows, macOS and Linux. It records your screen, an optional camera
 picture and sound, and saves an MP4 file you can share yourself. There are no accounts and no watermarks.
 
+<img src="docs/screenshots/home-camera-125-light.png" alt="OPR ready to record a screen with a round camera picture" width="440"> <img src="docs/screenshots/saved-dark.png" alt="OPR after a recording, in the dark theme" width="352">
+
 ## Download and run
 
 1. **Download** the file for your system from the Releases page of this repository:
@@ -37,8 +39,8 @@ Then allow **Screen Recording** when macOS asks. macOS asks for the camera and m
 
 ### Linux
 
-The AppImage needs FUSE 2 to start. On Ubuntu 22.04 install `libfuse2`; on Ubuntu 24.04 install
-`libfuse2t64`. Without FUSE, run it with `./OPR-...AppImage --appimage-extract-and-run`.
+The AppImage started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
+with `./OPR-...AppImage --appimage-extract-and-run`.
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
 does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts, and
 the Window and Area tabs are not offered.
