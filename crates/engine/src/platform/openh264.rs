@@ -225,14 +225,11 @@ mod tests {
         let sizes: Vec<usize> = packets.iter().map(|p| p.data.len()).collect();
         assert!(sizes[4] > 2 * sizes[3], "QP 16 should cost far more than QP 40: {sizes:?}");
 
-        let Some(ffmpeg) = ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"]
-            .into_iter()
-            .find(|f| Command::new(f).arg("-version").output().is_ok())
-        else {
+        let Some(ffmpeg) = crate::testing::tool("ffmpeg") else {
             return eprintln!("skipped: no ffmpeg to read the slice headers with");
         };
         let stream: Vec<u8> = packets.iter().flat_map(|p| p.data.clone()).collect();
         let want: Vec<i32> = hints.iter().flat_map(|h| [h.1 as i32; SLICES as usize]).collect();
-        assert_eq!(slice_qps(ffmpeg, &stream), want);
+        assert_eq!(slice_qps(&ffmpeg, &stream), want);
     }
 }

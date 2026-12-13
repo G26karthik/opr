@@ -93,13 +93,8 @@ fn resolve(source: &Source) -> Result<(Output, Item, Option<Rect>)> {
 
 /// The part of the region that lies inside a display of size `full`.
 fn clamp(region: Rect, full: (u32, u32)) -> Result<Rect> {
-    let (right, bottom) =
-        ((region.x + region.w as i32).min(full.0 as i32), (region.y + region.h as i32).min(full.1 as i32));
-    let (x, y) = (region.x.max(0), region.y.max(0));
-    if x >= right || y >= bottom {
-        return Err(Error::Unsupported("the region lies outside the display".into()));
-    }
-    Ok(Rect { x, y, w: (right - x) as u32, h: (bottom - y) as u32 })
+    let screen = Rect { x: 0, y: 0, w: full.0, h: full.1 };
+    region.intersect(screen).ok_or_else(|| Error::Unsupported("the region lies outside the display".into()))
 }
 
 struct Pipeline {

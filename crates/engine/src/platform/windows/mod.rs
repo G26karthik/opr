@@ -24,6 +24,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Media::MediaFoundation::{MF_VERSION, MFShutdown, MFStartup},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{Com::CoIncrementMTAUsage, Performance::*, Threading::AvSetMmThreadCharacteristicsW},
     },
@@ -49,6 +50,28 @@ pub fn now() -> i64 {
 fn init_com() {
     static APARTMENT: Once = Once::new();
     APARTMENT.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
+}
+
+/// Media Foundation for as long as it lives. `flags` is MFSTARTUP_FULL or MFSTARTUP_LITE.
+struct MediaFoundation;
+
+impl MediaFoundation {
+    fn start(flags: u32) -> windows::core::Result<Self> {
+        init_com();
+        unsafe { MFStartup(MF_VERSION, flags) }?;
+        Ok(Self)
+    }
+}
+
+impl Drop for MediaFoundation {
+    fn drop(&mut self) {
+        let _ = unsafe { MFShutdown() };
+    }
+}
+
+/// Two 32-bit numbers in one attribute, such as a frame size or rate.
+fn pack(high: u32, low: u32) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
 }
 
 /// Registers the thread with the multimedia scheduler, so that a busy computer does not stall it.

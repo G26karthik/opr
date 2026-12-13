@@ -1,6 +1,6 @@
 //! AAC-LC through the Media Foundation encoder that ships with Windows.
 
-use super::init_com;
+use super::MediaFoundation;
 use crate::{
     Error, Result,
     audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE, bitrate},
@@ -19,13 +19,11 @@ const USER_DATA_HEADER: usize = 12;
 const PRIMING: u32 = AAC_FRAME as u32;
 
 pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
-    init_com();
     // On Windows N editions the codec is missing until the Media Feature Pack is installed.
     let missing = |e: windows::core::Error| {
         Error::Unsupported(format!("the Windows AAC encoder is missing (install the Media Feature Pack): {e}"))
     };
-    unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.map_err(missing)?;
-    let startup = Startup;
+    let startup = MediaFoundation::start(MFSTARTUP_LITE).map_err(missing)?;
     let mft: IMFTransform = unsafe { CoCreateInstance(&AACMFTEncoder, None, CLSCTX_INPROC_SERVER) }.map_err(missing)?;
     let fail = |e| Error::platform("Starting the AAC encoder", e);
 
@@ -75,14 +73,6 @@ fn set_audio(t: &IMFMediaType, subtype: windows::core::GUID, bytes_per_second: u
     set().map_err(|e| Error::platform("Starting the AAC encoder", e))
 }
 
-struct Startup;
-
-impl Drop for Startup {
-    fn drop(&mut self) {
-        let _ = unsafe { MFShutdown() };
-    }
-}
-
 struct Aac {
     mft: IMFTransform,
     config: Vec<u8>,
@@ -92,7 +82,7 @@ struct Aac {
     frames: i64,
     /// Packets of the leading silence, handed out with the first real block.
     pending: Vec<Vec<u8>>,
-    _startup: Startup,
+    _startup: MediaFoundation,
 }
 
 impl Aac {

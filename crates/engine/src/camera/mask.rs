@@ -1,6 +1,6 @@
 //! Alpha masks of the camera shapes, and the border ring derived from them.
 
-use super::{MAX_SVG, MAX_USE, bad};
+use super::{MAX_USE, bad};
 use crate::{Result, camera::Shape};
 use resvg::{
     tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform},
@@ -58,9 +58,6 @@ fn outline(points: &[(f32, f32)], w: usize, h: usize) -> Result<Vec<u8>> {
 /// The painted alpha of the drawing, stretched to `w` x `h`. Text, images and other files are
 /// not available, so a hostile drawing can only paint shapes.
 fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
-    if src.len() > MAX_SVG {
-        return Err(bad("the SVG is larger than 1 MB"));
-    }
     // Entities and chains of <use> are the ways a small file expands into a huge one.
     if src.contains("<!ENTITY") || src.matches("<use").count() > MAX_USE {
         return Err(bad("the SVG declares entities or reuses too many elements"));

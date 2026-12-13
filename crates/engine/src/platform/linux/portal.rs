@@ -183,11 +183,6 @@ struct Work {
     ready: Sender<Result<(u32, u32)>>,
 }
 
-/// The format, once the compositor has settled it.
-struct Negotiated {
-    size: (u32, u32),
-}
-
 fn run(work: Work, quit: pw::channel::Receiver<()>) {
     let ready = work.ready.clone();
     let latest = work.latest.clone();
@@ -216,7 +211,8 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
     let (region, latest, ready) = (work.region, work.latest, work.ready);
     let (changed, ending) = (ready.clone(), main_loop.clone());
     let _listener = stream
-        .add_local_listener_with_user_data(Negotiated { size: (0, 0) })
+        // The user data is the picture size, once the compositor has settled the format.
+        .add_local_listener_with_user_data((0, 0))
         .state_changed(move |_, _, _, state| {
             if matches!(state, StreamState::Error(_) | StreamState::Unconnected) {
                 // The user stopped sharing, or the shared window closed.
@@ -230,7 +226,7 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
                 return;
             }
             let Rectangle { width, height } = info.size();
-            negotiated.size = (width, height);
+            *negotiated = (width, height);
             let visible = region.map_or(Some(Rect { x: 0, y: 0, w: width, h: height }), |r| crop(r, (width, height)));
             let _ = changed.send(visible.map(|r| (r.w, r.h)).ok_or(Error::SourceClosed));
         })
@@ -239,7 +235,7 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             let Some(data) = buffer.datas_mut().first_mut() else { return };
             let (offset, size, stride) = (data.chunk().offset() as usize, data.chunk().size(), data.chunk().stride());
             let Some(bytes) = data.data().filter(|_| size > 0) else { return };
-            let (w, h) = negotiated.size;
+            let (w, h) = *negotiated;
             let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
             let area = region.map_or(Some(Rect { x: 0, y: 0, w, h }), |r| crop(r, (w, h)));
             let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
@@ -291,10 +287,7 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
 
 /// The part of the requested region that lies inside a picture of `size`.
 fn crop(region: Rect, size: (u32, u32)) -> Option<Rect> {
-    let (x0, y0) = (region.x.max(0), region.y.max(0));
-    let x1 = (region.x.saturating_add_unsigned(region.w)).min(size.0 as i32);
-    let y1 = (region.y.saturating_add_unsigned(region.h)).min(size.1 as i32);
-    (x1 > x0 && y1 > y0).then(|| Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+    region.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })
 }
 
 /// Copies `area` out of a picture with `stride` bytes per row into `out`, tightly packed. False

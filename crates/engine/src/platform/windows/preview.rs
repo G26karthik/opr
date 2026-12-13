@@ -423,7 +423,7 @@ mod tests {
                 Arc::new(Fixed(Arc::new(frame))),
                 CameraLayout::default(),
                 Box::new(move || *area.lock().unwrap()),
-                Box::new(move |layout| changes_send(&changes, layout)),
+                Box::new(move |layout| drop(changes.send(layout))),
             )
         }
         .unwrap();
@@ -472,9 +472,5 @@ mod tests {
         until("the bubble to hide", || !unsafe { IsWindowVisible(hwnd) }.as_bool());
         drop(preview);
         assert!(window().is_none());
-    }
-
-    fn changes_send(to: &mpsc::Sender<CameraLayout>, layout: CameraLayout) {
-        let _ = to.send(layout);
     }
 }

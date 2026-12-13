@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Error, Result,
     frame::Nv12,
-    platform::windows::init_com,
+    platform::windows::{MediaFoundation, pack},
     video::{FrameHint, PacketSink, VideoPacket},
 };
 use std::{
@@ -41,22 +41,6 @@ const BT709: u32 = 1;
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
 
-struct Startup;
-
-impl Startup {
-    fn new() -> Result<Self> {
-        init_com();
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(fail("Starting Media Foundation"))?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Startup {
-    fn drop(&mut self) {
-        let _ = unsafe { MFShutdown() };
-    }
-}
-
 pub(super) struct Encoder {
     mft: IMFTransform,
     codec: ICodecAPI,
@@ -80,11 +64,7 @@ pub(super) struct Encoder {
     duration: i64,
     pub name: String,
     _manager: Option<IMFDXGIDeviceManager>,
-    _startup: Startup,
-}
-
-fn pack(a: u32, b: u32) -> u64 {
-    u64::from(a) << 32 | u64::from(b)
+    _startup: MediaFoundation,
 }
 
 fn candidates(gpu: Option<&Gpu>) -> Result<Vec<IMFActivate>> {
@@ -182,7 +162,7 @@ impl Encoder {
 
     fn configure(gpu: Option<&Gpu>, activate: &IMFActivate, size: (u32, u32), fps: u32) -> Result<Self> {
         let err = fail("Starting the H.264 encoder");
-        let startup = Startup::new()?;
+        let startup = MediaFoundation::start(MFSTARTUP_FULL).map_err(&err)?;
         let mut name = windows::core::PWSTR::null();
         let mut len = 0;
         let name = match unsafe { activate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut name, &mut len) } {

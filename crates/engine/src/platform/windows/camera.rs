@@ -1,6 +1,6 @@
 //! Webcams through a Media Foundation source reader that runs on a thread of its own.
 
-use super::init_com;
+use super::{MediaFoundation, pack};
 use crate::{
     Error, Result,
     frame::PixelFormat,
@@ -23,8 +23,7 @@ const RETRY: Duration = Duration::from_secs(1);
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 pub fn cameras() -> Result<Vec<Device>> {
-    init_com();
-    let _startup = Startup::new()?;
+    let _startup = startup()?;
     let name = |d: &IMFActivate| text(d, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
     Ok(devices()?.iter().map(|d| Device { id: symlink(d), name: name(d) }).collect())
 }
@@ -38,12 +37,9 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
         let (id, shared) = (id.to_owned(), shared.clone());
-        thread::Builder::new().name("camera".into()).spawn(move || {
-            init_com();
-            match Startup::new() {
-                Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
-                Err(e) => drop(first.send(Err(e))),
-            }
+        thread::Builder::new().name("camera".into()).spawn(move || match startup() {
+            Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
+            Err(e) => drop(first.send(Err(e))),
         })?
     };
     // Dropping `webcam` on the error path stops and joins the thread.
@@ -126,20 +122,8 @@ trait Reader {
     fn next(&mut self, pool: &mut Vec<Arc<CameraFrame>>) -> Result<Option<Arc<CameraFrame>>>;
 }
 
-struct Startup;
-
-impl Startup {
-    fn new() -> Result<Self> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }
-            .map_err(|e| Error::platform("Starting Media Foundation", e))?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Startup {
-    fn drop(&mut self) {
-        let _ = unsafe { MFShutdown() };
-    }
+fn startup() -> Result<MediaFoundation> {
+    MediaFoundation::start(MFSTARTUP_FULL).map_err(|e| Error::platform("Starting Media Foundation", e))
 }
 
 /// What the reader delivers.
@@ -356,10 +340,6 @@ fn pick(modes: &[Mode]) -> Option<usize> {
         (!good, m.codec == Codec::Other, (cost * 1000.0) as u32)
     };
     (0..modes.len()).filter(|&i| modes[i].w > 0 && modes[i].h > 0).min_by_key(|&i| key(&modes[i]))
-}
-
-fn pack(w: u32, h: u32) -> u64 {
-    (w as u64) << 32 | h as u64
 }
 
 fn devices() -> Result<Vec<IMFActivate>> {

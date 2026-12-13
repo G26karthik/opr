@@ -117,18 +117,13 @@ mod tests {
         frame::Rect,
         mp4::{Mp4Writer, VideoTrack},
         platform::{Quality, Source},
+        testing::tool,
         video::FrameHint,
     };
     use std::{process::Command, thread::sleep, time::Duration};
 
     const TICK: i64 = 33_333_333;
     const SIZE: (u32, u32) = (640, 360);
-
-    fn tool(name: &str) -> Option<String> {
-        [format!("C:/ffmpeg/bin/{name}.exe"), name.into()]
-            .into_iter()
-            .find(|t| Command::new(t).arg("-version").output().is_ok())
-    }
 
     /// Records a window that changes at known ticks, through capture, conversion, OpenH264 and the
     /// MP4 writer, and reads the file back with ffmpeg: packet times follow the changes, and the
