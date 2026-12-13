@@ -9,11 +9,12 @@ Resume here. Update after every step.
 - Windows: complete. Hardware path (WGC, D3D11, Media Foundation) and CPU-only path, recorded on real hardware and, without a
   graphics card, on GitHub's Windows computer in every CI run.
 - Linux: run in a virtual machine (Ubuntu 24.04) on three real desktops: GNOME 46 Wayland, KDE Plasma 5.27 Wayland, GNOME on Xorg.
-  Cameras were virtual (vivid, v4l2loopback).
+  Cameras were virtual (vivid, v4l2loopback). The screen stays on while recording: on KDE a recording outlasted a lock time of
+  one minute, on GNOME the session lists the request.
 - macOS: recorded on hosted virtual Macs, macOS 15 and 26 (Apple silicon) and 15 (Intel): `.github/workflows/macos-recording.yml`,
   results in docs/research/macos-linux.md 1.7.
 - CI green on Windows, Linux and macOS. The release workflow started by hand built all six downloads and publishes nothing; a
-  version tag makes a draft release.
+  version tag makes a draft release. The Linux x86_64 and Windows x64 files built there were run and recorded.
 - Benchmarks of the final application against OBS 33.0.3 and ffmpeg: 158 live runs, docs/BENCHMARKS.md and the README table.
 
 ## Never verified
