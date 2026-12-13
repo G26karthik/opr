@@ -3,23 +3,24 @@
 Resume here. Update after every step.
 
 ## Done (on main)
-- Research: docs/research/{competitors,windows,macos-linux,ui}.md. Design: docs/DESIGN.md. Decisions: docs/ARCHITECTURE.md.
-- Engine: timeline, scheduler with QP and bitrate cap, mixer, hybrid MP4 with recovery, camera renderer, CPU canvas, session.
-- Windows: WASAPI, AAC, webcam, sources, screenshot, floating preview.
-- Linux: X11 (XShm, XDamage, XFixes), Wayland portal + PipeWire, OpenH264, chelys-aac, PulseAudio protocol, V4L2.
-- macOS: ScreenCaptureKit, VideoToolbox, AVFoundation, AudioConverter (type-checked and linted only, never run).
+- Research: docs/research/{competitors,windows,macos-linux,ui,compression}.md. Design: docs/DESIGN.md. Decisions: docs/ARCHITECTURE.md.
+- Engine: timeline, scheduler (pacing, QP, bitrate cap), mixer, silence filter, hybrid MP4 with recovery, camera renderer,
+  CPU canvas, session. Independently reviewed; every finding fixed with a regression test.
+- Windows: complete. Hardware path (WGC, D3D11, Media Foundation) and CPU-only path, recorded on real hardware.
+- Linux: X11 recorded under Xvfb; Wayland portal and V4L2 compiled only. macOS: type-checked and linted only, never run.
+- Application: complete on Windows. Packaging, CI and release workflows written, never run on GitHub.
+- Benchmark tooling (crates/bench, scripts/live.py) incl. OBS 33.0.3 and ffmpeg; a first full matrix ran on 2026-12-13
+  (worktree livebench, crates/bench/results/live_raw.csv, not committed: taken before pacing and silence changes).
 
-## Running (branches wt/<name>, worktrees in ~/.cache/opr-wt/<name>)
+## Running
 | Branch | Content |
 |---|---|
-| wt/winvideo | WGC + D3D11 + Media Foundation video path |
-| wt/app | Slint application, redesign according to docs/DESIGN.md |
-| main tree, crates/bench | encoder experiments, docs/research/compression.md |
+| wt/appfix | 15 reviewed application bugs |
+| wt/linuxapp | application on Linux, type-check on macOS, shared platform code |
 
 ## Next
-1. Merge winvideo, then app. 2. Tune Scheduler QPs from compression.md. 3. Live recorder benchmark against OBS.
-4. preview / source_rect / capture exclusion for macOS and X11 (contract: platform/mod.rs). 5. Independent review
-(concurrency, unsafe, mp4), ponytail audit of the whole code base, simplification pass. 6. Packaging, CI, licences, README.
+1. Merge both. 2. Repeat the live matrix on the final build (owner must be away, ~25 min of screen time), write
+docs/BENCHMARKS.md and the README table. 3. Simplification pass with before/after numbers. 4. Final release build, portable zip.
 
 ## Conventions
 - Build outside OneDrive: `CARGO_TARGET_DIR=~/.cache/opr-target/<name>`; at most 4 jobs, the owner uses this computer.
