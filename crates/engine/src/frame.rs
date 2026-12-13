@@ -14,8 +14,8 @@ impl Rect {
     /// The part both rectangles cover, if any.
     pub fn intersect(self, other: Self) -> Option<Self> {
         let (x0, y0) = (self.x.max(other.x), self.y.max(other.y));
-        let x1 = (self.x + self.w as i32).min(other.x + other.w as i32);
-        let y1 = (self.y + self.h as i32).min(other.y + other.h as i32);
+        let x1 = self.x.saturating_add_unsigned(self.w).min(other.x.saturating_add_unsigned(other.w));
+        let y1 = self.y.saturating_add_unsigned(self.h).min(other.y.saturating_add_unsigned(other.h));
         (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
     }
 
