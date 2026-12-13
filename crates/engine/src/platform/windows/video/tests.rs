@@ -45,8 +45,10 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
         return None;
     }
     let guard = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
-    if device::display(r"\\.\DISPLAY1").is_err() && device::display_of(HWND::default()).is_err() {
-        eprintln!("skipped: no desktop");
+    let display = device::display(r"\\.\DISPLAY1").or_else(|_| device::display_of(HWND::default()));
+    // The session of a build server has a display, but Windows captures nothing there.
+    if let Err(e) = display.and_then(|d| capture::Item::Monitor(d.monitor).create()) {
+        eprintln!("skipped: {e}");
         return None;
     }
     Some(guard)
