@@ -100,7 +100,6 @@ export component Level inherits Rectangle {
 // kind: 0 resting, 1 inverted (the main action), 2 destructive
 export component Button inherits Pressable {
     in property <string> text;
-    in property <string> glyph;
     in property <int> kind: 0;
     property <color> ink: kind == 1 ? Theme.on-ink : kind == 2 ? Theme.record-ink : Theme.ink;
     min-width: content.min-width;
@@ -114,7 +113,6 @@ export component Button inherits Pressable {
         spacing: 8px;
         padding-left: 16px;
         padding-right: 16px;
-        if root.glyph != "": Icon { glyph: root.glyph; color: root.enabled ? root.ink : Theme.ink-soft; size: 18px; cross-axis-self-alignment: center; }
         Text { text: root.text; color: root.enabled ? root.ink : Theme.ink-soft; font-weight: 650; vertical-alignment: center; accessible-role: none; }
     }
 }
@@ -247,9 +245,8 @@ export component Tabs inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current;
     in property <string> label;
-    in property <length> height-px: 40px;
     callback selected(int);
-    height: height-px;
+    height: 40px;
     border-radius: 14px;
     background: Theme.surface;
     accessible-role: tab-list;
