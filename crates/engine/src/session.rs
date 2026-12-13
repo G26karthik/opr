@@ -78,6 +78,8 @@ pub struct Status {
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
+    /// The audio devices are open, so the clock may start.
+    devices_open: AtomicBool,
     finished: AtomicBool,
     frames: AtomicU64,
     dropped: AtomicU64,
@@ -138,13 +140,12 @@ impl Recorder {
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         // Each thread reports once; a thread that dies without a report shows as a closed channel.
         let has_audio = microphone.is_some() || system_audio.is_some();
-        if has_audio {
+        let audio = has_audio.then(|| {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
             spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, quality, &packets, ready));
-            // Opening a Bluetooth headset can take seconds; do it before the clock starts.
-            opened.recv().unwrap_or(Err(Error::DeviceLost("audio device")))?;
-        }
+            opened
+        });
         let (ready, opened) = sync_channel(1);
         {
             let (shared, ready) = (shared.clone(), ready.clone());
@@ -160,6 +161,11 @@ impl Recorder {
             })
         };
         let recorder = Self { shared, writer: Some(writer) };
+        if let Some(audio) = audio {
+            // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
+            audio.recv().unwrap_or(Err(Error::DeviceLost("audio device")))?;
+        }
+        recorder.shared.devices_open.store(true, Relaxed);
         opened.recv().unwrap_or(Err(Error::SourceClosed))?; // dropping the recorder ends its threads
         Ok(recorder)
     }
@@ -358,9 +364,12 @@ fn record_video(
         }
     };
     // During the countdown the newest picture has to be kept current.
-    while platform::now() < begin && !shared.stop.load(Relaxed) {
+    while !(platform::now() >= begin && shared.devices_open.load(Relaxed)) && !shared.stop.load(Relaxed) {
         thread::sleep(Duration::from_millis(10));
         let _ = path.update(); // a failure shows again below
+    }
+    if !shared.devices_open.load(Relaxed) {
+        return; // the start failed for lack of audio: no file
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now()));

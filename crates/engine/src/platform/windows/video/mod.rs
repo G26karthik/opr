@@ -21,14 +21,18 @@ use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
-use windows::Win32::Foundation::HWND;
+use std::thread;
+use windows::{Graphics::Capture::GraphicsCaptureItem, Win32::Foundation::HWND};
 
 /// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
 /// GPU path really encodes a test frame, because some drivers only fail then.
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     init_com();
-    let (output, item, region) = resolve(&request.source)?;
-    let full = item.create()?.Size().map_err(|_| Error::SourceClosed)?;
+    let (output, target, region) = resolve(&request.source)?;
+    // Making the capture item and the device take 100 ms each and do not need one another.
+    let (item, gpu) = both(|| target.create(), || (!request.software).then(|| Gpu::on(&output.adapter)));
+    let item = item?;
+    let full = item.Size().map_err(|_| Error::SourceClosed)?;
     let full = (full.Width as u32, full.Height as u32);
     if full.0 == 0 || full.1 == 0 {
         return Err(Error::Unsupported("the window has no picture, it may be minimised".into()));
@@ -36,35 +40,64 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let crop = region.map(|r| clamp(r, full)).transpose()?;
     let source = crop.map_or(full, |c| (c.w, c.h));
     let mut failure = None;
-    if !request.software {
+    if let Some(gpu) = gpu {
         let size = output_size(source, request.quality, false);
-        match open_gpu(&output, item, crop, size, request) {
+        match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request)) {
             Ok(pipeline) => return Ok(Box::new(pipeline)),
             Err(e @ (Error::SourceClosed | Error::PermissionDenied(_))) => return Err(e),
             Err(e) => failure = Some(e),
         }
     }
     let size = output_size(source, request.quality, true);
-    let capture = cpu::WgcCpu::open(item, crop, request.cursor, request.fps)?;
-    let encoder = cpu::SoftMft::open(size, request.fps).map_err(|e| match failure {
+    let (capture, encoder) = both(
+        || cpu::WgcCpu::open(target, item, crop, request.cursor, request.fps),
+        || cpu::SoftMft::open(size, request.fps),
+    );
+    let capture = capture?;
+    let encoder = encoder.map_err(|e| match failure {
         Some(gpu) => Error::platform("Opening the video path", format!("{gpu}; {e}")),
         None => e,
     })?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, size.0, size.1)))
 }
 
+/// Runs two independent steps of opening at once.
+fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    /// SAFETY: every thread belongs to the multithreaded apartment, where these objects are
+    /// free-threaded, and Direct3D guards its device. The steps use them one call at a time.
+    struct Agile<T>(T);
+    unsafe impl<T> Send for Agile<T> {}
+    thread::scope(|scope| {
+        let step = Agile(a);
+        let a = scope.spawn(move || {
+            let step = step;
+            Agile((step.0)())
+        });
+        let b = b();
+        (a.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)).0, b)
+    })
+}
+
 fn open_gpu(
-    output: &Output,
-    item: Item,
+    gpu: Gpu,
+    (target, item): (Item, GraphicsCaptureItem),
     crop: Option<Rect>,
     size: (u32, u32),
     request: &VideoRequest,
 ) -> Result<Pipeline> {
-    let gpu = Gpu::on(&output.adapter)?;
-    let mut encoder = Encoder::open(Some(&gpu), size, request.fps)?;
-    encoder.test()?;
-    let capture = Capture::open(&gpu, item, crop, request.cursor, request.fps, false)?;
-    let composer = Composer::new(&gpu, size)?;
+    // The encoder needs the longest; the capture and the compositor open meanwhile.
+    let (encoder, rest) = both(
+        || -> Result<_> {
+            let mut encoder = Encoder::open(Some(&gpu), size, request.fps)?;
+            encoder.test()?;
+            Ok(encoder)
+        },
+        || -> Result<_> {
+            let capture = Capture::open(&gpu, target, item, crop, request.cursor, request.fps, false)?;
+            Ok((capture, Composer::new(&gpu, size)?))
+        },
+    );
+    let (encoder, (capture, composer)) = (encoder?, rest?);
     Ok(Pipeline {
         name: format!("WGC, {}, {}", gpu.name, encoder.name),
         encoder,

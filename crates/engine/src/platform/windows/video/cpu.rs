@@ -11,7 +11,10 @@ use crate::{
     frame::{FrameView, Nv12, PixelFormat, Rect},
     video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink},
 };
-use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE};
+use windows::{
+    Graphics::Capture::GraphicsCaptureItem,
+    Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE},
+};
 
 pub(super) struct WgcCpu {
     capture: Capture,
@@ -19,9 +22,9 @@ pub(super) struct WgcCpu {
 }
 
 impl WgcCpu {
-    pub fn open(item: Item, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
+    pub fn open(source: Item, item: GraphicsCaptureItem, crop: Option<Rect>, cursor: bool, fps: u32) -> Result<Self> {
         let gpu = Gpu::warp()?;
-        let capture = Capture::open(&gpu, item, crop, cursor, fps, true)?;
+        let capture = Capture::open(&gpu, source, item, crop, cursor, fps, true)?;
         Ok(Self { capture, gpu })
     }
 }

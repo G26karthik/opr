@@ -15,10 +15,10 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicI64, AtomicU32, Ordering::Relaxed},
     },
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const H264: &[u8] = include_bytes!("data/video.h264");
@@ -39,6 +39,8 @@ struct Replay {
     closes: bool,
     /// The number of layers in the last picture.
     layers: Arc<AtomicU32>,
+    /// Host time of the first picture.
+    first_encode: Arc<AtomicI64>,
 }
 
 impl VideoPath for Replay {
@@ -48,6 +50,7 @@ impl VideoPath for Replay {
 
     fn encode(&mut self, layers: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
         self.layers.store(layers.len() as u32, Relaxed);
+        let _ = self.first_encode.compare_exchange(0, platform::now(), Relaxed, Relaxed);
         if self.encoded == self.fail_after {
             return Err(Error::platform("The graphics driver", "reset"));
         }
@@ -77,6 +80,7 @@ fn replay() -> Replay {
         encode_time: Duration::ZERO,
         closes: false,
         layers: Arc::default(),
+        first_encode: Arc::default(),
     }
 }
 
@@ -305,6 +309,61 @@ fn an_unwritable_folder_fails_the_start() {
     let path = output("missing").with_file_name("no/such/folder.mp4");
     let started = Recorder::start(config(&path, Box::new(|| Ok(Box::new(replay())))));
     assert!(matches!(started, Err(Error::Io(_))));
+}
+
+/// Starts with a microphone and a screen that take `audio` and `video` to open: how long the start took,
+/// and the host times at which the sound was ready and the first picture was made.
+fn slow_start(name: &str, audio: Duration, video: Duration) -> (Duration, i64, i64) {
+    let path = output(name);
+    let (ready, first) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicI64::new(0)));
+    let (stamp, first_encode) = (ready.clone(), first.clone());
+    let screen = move || {
+        sleep(video);
+        Ok(Box::new(Replay { first_encode: first_encode.clone(), ..replay() }) as _)
+    };
+    let microphone: Option<opr_engine::session::OpenAudio> = Some(Box::new(move || {
+        sleep(audio);
+        Ok(Box::new(Tone { next: platform::now(), blocks: u32::MAX }))
+    }));
+    let aac = Box::new(move |_| {
+        stamp.store(platform::now(), Relaxed); // the last step before the audio reports
+        Ok(Box::new(FakeAac) as _)
+    });
+    let begin = Instant::now();
+    let recorder = Recorder::start(Config { microphone, aac, ..config(&path, Box::new(screen)) }).unwrap();
+    let took = begin.elapsed();
+    sleep(Duration::from_millis(100));
+    recorder.stop().unwrap();
+    (took, ready.load(Relaxed), first.load(Relaxed))
+}
+
+#[test]
+fn the_screen_opens_while_the_headset_does() {
+    let (took, ..) = slow_start("overlap", Duration::from_millis(400), Duration::from_millis(400));
+    assert!(took < Duration::from_millis(650), "{took:?}: one open after the other takes 800 ms");
+}
+
+#[test]
+fn the_clock_waits_for_a_slow_headset() {
+    let (_, audio_ready, first_picture) = slow_start("headset", Duration::from_millis(400), Duration::ZERO);
+    assert!(first_picture >= audio_ready && first_picture > 0, "{first_picture} {audio_ready}");
+}
+
+#[test]
+fn a_headset_that_fails_releases_the_screen_it_opened() {
+    let path = output("headset-denied");
+    let layers = Arc::new(AtomicU32::new(0));
+    let held = layers.clone();
+    let screen = move || {
+        sleep(Duration::from_millis(200));
+        Ok(Box::new(Replay { layers: held.clone(), ..replay() }) as _)
+    };
+    let microphone: Option<opr_engine::session::OpenAudio> =
+        Some(Box::new(|| Err(Error::PermissionDenied("microphone"))));
+    let started = Recorder::start(Config { microphone, ..config(&path, Box::new(screen)) });
+    assert!(matches!(started, Err(Error::PermissionDenied("microphone"))));
+    assert_eq!(Arc::strong_count(&layers), 1, "the screen was closed again");
+    assert!(!path.exists());
 }
 
 /// Hardware encoders return a packet only when the next frame arrives, which on a static screen
