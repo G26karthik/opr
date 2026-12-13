@@ -85,18 +85,20 @@ Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not wit
 
 ## Benchmarks
 
-One Windows laptop (Ryzen 9 8945HS, Radeon 780M), 1080p at 30 frames per second, six scenes, three runs each:
+One Windows laptop (Ryzen 9 8945HS, Radeon 780M), 1080p at 30 frames per second, six scenes, three runs each. OPR ran as
+you use it, with its toolbar on the screen; both recorded the system sound:
 
-| | OPR High | OPR Automatic (default) | OBS 33, constant quality | OBS 33 as installed |
+| | OPR Automatic (default) | OPR High | OBS 33, constant quality | OBS 33 as installed |
 |---|---|---|---|---|
-| Scrolling a web page | 1796 kbit/s | 1268 kbit/s | 2058 kbit/s | 6012 kbit/s |
-| Typing code | 60 kbit/s | 50 kbit/s | 157 kbit/s | 6012 kbit/s |
-| Sharpness of text and edges, six scenes (SSIM) | 0.975 to 0.997 | 0.970 to 0.995 | 0.975 to 0.997 | 0.973 to 1.000 |
-| Processor, % of one thread | 2 to 7 | 4 to 7 | 22 to 28 | 20 to 26 |
-| Memory | 105 MB | 112 MB | 283 MB | 505 MB |
+| Typing code | 66 kbit/s | 68 kbit/s | 157 kbit/s | 6012 kbit/s |
+| Slides | 257 kbit/s | 297 kbit/s | 326 kbit/s | 6012 kbit/s |
+| Scrolling a web page | 1469 kbit/s | 1795 kbit/s | 2080 kbit/s | 6012 kbit/s |
+| Sharpness of text and edges, six scenes (SSIM) | 0.970 to 0.997 | 0.975 to 0.997 | 0.975 to 0.997 | 0.973 to 1.000 |
+| Processor, % of one thread | 4 to 7 | 4 to 8 | 21 to 27 | 17 to 22 |
+| Memory | 120 MB | 113 MB | 286 MB | 508 MB |
 
-At about the same sharpness, OPR High files were 34% smaller than those of OBS with constant quality on average;
-on slides OPR was softer, and on fast motion its file was 3% larger. OPR was measured without its window.
+Files of OPR Automatic were 44% smaller on average than those of OBS with constant quality: text is as sharp in documents, code
+and desktop work, and slightly softer on slides, in scrolling and in fast motion. OPR High was 31% smaller at about equal sharpness.
 Method, all scenes, where OPR loses and what was not measured: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Building from source
