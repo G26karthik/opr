@@ -22,13 +22,20 @@ const MAX_MOOF: u64 = 16 << 20;
 pub fn recover(path: &Path) -> Result<bool> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
     f.try_lock().map_err(std::io::Error::from)?; // fails while the file is being recorded
+    let recovered = finalise(&mut f);
+    // Closing is not enough on Unix: a child process that is just starting may still hold a copy of the descriptor.
+    f.unlock()?;
+    recovered
+}
+
+fn finalise(f: &mut File) -> Result<bool> {
     let len = f.metadata()?.len();
     let unfit = |why: &'static str| Error::platform("recover", why);
 
-    let head = read_at(&mut f, 0, FTYP_LEN + 16, len)?.unwrap_or_default();
+    let head = read_at(f, 0, FTYP_LEN + 16, len)?.unwrap_or_default();
     if boxes::is_finished(&head) {
-        let (_, size, _) = box_at(&mut f, FTYP_LEN, len)?.ok_or(unfit("the file is damaged"))?;
-        return match box_at(&mut f, FTYP_LEN + size, len)? {
+        let (_, size, _) = box_at(f, FTYP_LEN, len)?.ok_or(unfit("the file is damaged"))?;
+        return match box_at(f, FTYP_LEN + size, len)? {
             Some((kind, ..)) if &kind == b"moov" => Ok(false),
             _ => Err(unfit("the file is damaged")),
         };
@@ -38,9 +45,9 @@ pub fn recover(path: &Path) -> Result<bool> {
     }
 
     let moov_at = FTYP_LEN + 16;
-    let tracks = match box_at(&mut f, moov_at, len)? {
+    let tracks = match box_at(f, moov_at, len)? {
         Some((kind, size, _)) if &kind == b"moov" && size <= MAX_INIT => {
-            read_at(&mut f, moov_at, size, len)?.and_then(|b| parse_tracks(&b)).map(|t| (t, moov_at + size))
+            read_at(f, moov_at, size, len)?.and_then(|b| parse_tracks(&b)).map(|t| (t, moov_at + size))
         }
         _ => None,
     };
@@ -48,7 +55,7 @@ pub fn recover(path: &Path) -> Result<bool> {
 
     let mut lanes: Vec<Samples> = tracks.iter().map(|_| Samples::default()).collect();
     let mut good = pos;
-    while let Some((kind, size, _)) = box_at(&mut f, pos, len)? {
+    while let Some((kind, size, _)) = box_at(f, pos, len)? {
         if &kind == b"free" {
             pos += size;
             continue;
@@ -56,9 +63,9 @@ pub fn recover(path: &Path) -> Result<bool> {
         if &kind != b"moof" || size > MAX_MOOF {
             break;
         }
-        let Some(buf) = read_at(&mut f, pos, size, len)? else { break };
+        let Some(buf) = read_at(f, pos, size, len)? else { break };
         let Some(parts) = parse_moof(&buf, pos, &tracks) else { break };
-        let Some((kind, msize, 8)) = box_at(&mut f, pos + size, len)? else { break };
+        let Some((kind, msize, 8)) = box_at(f, pos + size, len)? else { break };
         let (data, end) = (pos + size + 8, pos + size + msize);
         let inside = |&(_, start, ref samples): &(usize, u64, Vec<Sample>)| {
             start >= data && start + samples.iter().map(|s| u64::from(s.size)).sum::<u64>() <= end
@@ -78,7 +85,7 @@ pub fn recover(path: &Path) -> Result<bool> {
 
     f.set_len(good)?;
     let samples: Vec<&Samples> = lanes.iter().collect();
-    seal(&mut f, &tracks, &samples, good, lanes[0].ticks)?;
+    seal(f, &tracks, &samples, good, lanes[0].ticks)?;
     Ok(true)
 }
 
