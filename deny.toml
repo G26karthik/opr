@@ -16,8 +16,8 @@ yanked = "deny"
 unmaintained = "workspace"
 
 [licenses]
-# Permissive licences. MPL-2.0 is file-level copyleft: resvg and option-ext are used unmodified, which
-# only needs their licence text and source notice (see THIRD-PARTY-LICENSES.md). The Slint licence is
+# Permissive licences. MPL-2.0 is file-level copyleft: option-ext is used unmodified, which
+# only needs its licence text and source notice (see THIRD-PARTY-LICENSES.md). The Slint licence is
 # the royalty-free one, which requires the AboutSlint widget in the application (see THIRD-PARTY-LICENSES.md).
 allow = [
     "Apache-2.0",
