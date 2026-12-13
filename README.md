@@ -61,29 +61,41 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 | Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
 | Windows on ARM | Not yet built or run | The code has no x64-only parts |
 | Linux, X11 | Tested in a virtual display | The application under Xvfb and openbox in WSL2 (not on a real desktop): screen capture started and stopped with the shortcut, the file decoded; window and area capture, system sound, microphone and file copy to the clipboard in tests |
-| Linux, Wayland (portal) | Compiled, not yet verified on real hardware | Builds and passes its unit tests; the interface was checked in the Wayland mode. The portal dialog and PipeWire capture have not run on a real Wayland desktop |
+| Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 in a virtual machine, with the mouse driven by a script: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed |
 | macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
 
 Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio.
-Linux cameras (V4L2) are compiled but not tested.
+Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
 
 ## Known limitations
 
 - Builds are unsigned. Windows and macOS show the first-launch warnings described above.
 - X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
   there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
-  recorded area, or starts minimised when the whole screen is recorded: stop with the shortcut.
-- Linux records with the software encoder OpenH264. On the test setup (WSL2, loaded machine) a 1080p page
-  that scrolls constantly was recorded at about 14 of 30 frames per second; a static screen costs little.
-- Wayland asks for the screen again on every start; the permission is not stored.
+  recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
+- Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
+  desktop's panel: the recording is saved either way.
+- Linux records with the software encoder OpenH264. A virtual machine with four processor threads recorded 1080p
+  with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
+- Wayland asks for the screen again each time OPR starts; the permission is not stored.
 - macOS: Sequoia can ask again from time to time that you allow Screen Recording. This is unverified on a Mac.
 
 ## Benchmarks
 
-<!-- Benchmark table: to be filled in by the maintainer from crates/bench. -->
+One Windows laptop (Ryzen 9 8945HS, Radeon 780M), 1080p at 30 frames per second, six scenes, three runs each:
 
-_Not yet measured on the final builds._
+| | OPR High | OPR Automatic (default) | OBS 33, constant quality | OBS 33 as installed |
+|---|---|---|---|---|
+| Scrolling a web page | 1796 kbit/s | 1268 kbit/s | 2058 kbit/s | 6012 kbit/s |
+| Typing code | 60 kbit/s | 50 kbit/s | 157 kbit/s | 6012 kbit/s |
+| Sharpness of text and edges, six scenes (SSIM) | 0.975 to 0.997 | 0.970 to 0.995 | 0.975 to 0.997 | 0.973 to 1.000 |
+| Processor, % of one thread | 2 to 7 | 4 to 7 | 22 to 28 | 20 to 26 |
+| Memory | 105 MB | 112 MB | 283 MB | 505 MB |
+
+At about the same sharpness, OPR High files were 34% smaller than those of OBS with constant quality on average;
+on slides OPR was softer, and on fast motion its file was 3% larger. OPR was measured without its window.
+Method, all scenes, where OPR loses and what was not measured: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Building from source
 
