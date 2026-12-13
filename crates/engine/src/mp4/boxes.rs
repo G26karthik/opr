@@ -170,7 +170,6 @@ fn trak(o: &mut Vec<u8>, t: &Track, (s, movie_ticks): (&Samples, u64)) {
         });
         if let Some(priming) = priming {
             bx(o, b"edts", |o| {
-                let long = track_ticks > u64::from(u32::MAX);
                 full(o, b"elst", u32::from(long) << 24, |o| {
                     put(o, &[1]);
                     time(o, long, track_ticks);
