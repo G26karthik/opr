@@ -58,7 +58,8 @@ pub struct Border {
 #[serde(default)]
 pub struct CameraLayout {
     pub visible: bool,
-    /// Centre, as fractions of the output width and height.
+    /// Centre, as fractions of the output width and height. The camera is drawn fully inside the picture,
+    /// so it can lie further in than this.
     pub center: (f32, f32),
     /// Height as a fraction of the output height.
     pub size: f32,
@@ -207,8 +208,9 @@ impl CameraRenderer {
         // A mirrored picture pans the way it looks, not the way it is stored.
         let pan = (l.pan.0 as f64 * if l.mirror { -1.0 } else { 1.0 }, l.pan.1 as f64);
         let crop = crop((camera.w as usize, camera.h as usize), w as f64 / h as f64, l.zoom as f64, pan);
-        let x = (l.center.0 * self.output.0 as f32 - w as f32 / 2.0).round() as i32;
-        let y = (l.center.1 * self.output.1 as f32 - h as f32 / 2.0).round() as i32;
+        let (ow, oh) = (self.output.0 as f32, self.output.1 as f32);
+        let x = (inside(l.center.0 * ow, w as f32, ow) - w as f32 / 2.0).round() as i32;
+        let y = (inside(l.center.1 * oh, h as f32, oh) - h as f32 / 2.0).round() as i32;
 
         if Arc::get_mut(&mut self.sprite).is_none_or(|i| (i.w as usize, i.h as usize) != (w, h)) {
             self.sprite = Arc::new(Image { w: w as u32, h: h as u32, data: vec![0; w * h * 4] });
@@ -225,6 +227,12 @@ impl CameraRenderer {
         }
         Some(Layer { image: self.sprite.clone(), x, y })
     }
+}
+
+/// The centre nearest to `center` that keeps something `len` long within `extent`; the middle if it is longer.
+pub(crate) fn inside(center: f32, len: f32, extent: f32) -> f32 {
+    let (half, middle) = (len / 2.0, extent / 2.0);
+    center.clamp(half.min(middle), (extent - half).max(middle))
 }
 
 /// Rejects what cannot be drawn and clamps the rest into range.
@@ -380,9 +388,9 @@ mod tests {
             view(PixelFormat::Bgra, (w as u32, h as u32), &[255; 64 * 48 * 4]),
         ];
         for camera in cameras {
-            let layer = renderer(&base()).render(&camera).unwrap();
+            let layer = renderer(&CameraLayout { center: (0.25, 0.5), ..base() }).render(&camera).unwrap();
             assert_eq!((layer.image.w, layer.image.h), (180, 180));
-            assert_eq!((layer.x, layer.y), (480, 202), "{:?}", camera.format);
+            assert_eq!((layer.x, layer.y), (70, 90), "{:?}", camera.format);
             assert!(pixel(&layer, 90, 90).iter().all(|&v| v >= 254), "{:?} {:?}", camera.format, pixel(&layer, 90, 90));
             assert_eq!(pixel(&layer, 0, 0), [0; 4]);
         }
@@ -412,6 +420,24 @@ mod tests {
         assert_eq!(sides(&wide(false, 2.0, (-1.0, 0.0))), (red, red));
         assert_eq!(sides(&wide(false, 2.0, (1.0, 0.0))), (blue, blue));
         assert_eq!(sides(&wide(true, 2.0, (1.0, 0.0))), (red, red), "pan follows the mirrored picture");
+    }
+
+    #[test]
+    fn the_camera_stays_inside_a_picture_of_any_shape() {
+        for output in [(1920, 1080), (960, 1080), (300, 1080), (100, 1080)] {
+            let mut r = CameraRenderer::new(output);
+            for center in [CameraLayout::default().center, (0.0, 0.0), (1.0, 1.0)] {
+                r.set_layout(&CameraLayout { center, ..CameraLayout::default() }).unwrap();
+                let layer = r.render(&view(PixelFormat::Bgra, (16, 16), &[255; 16 * 16 * 4])).unwrap();
+                let (right, bottom) = (layer.x + layer.image.w as i32, layer.y + layer.image.h as i32);
+                assert!(layer.y >= 0 && bottom <= output.1 as i32, "{output:?} {center:?}");
+                if layer.image.w <= output.0 {
+                    assert!(layer.x >= 0 && right <= output.0 as i32, "{output:?} {center:?}");
+                } else {
+                    assert!((layer.x + right - output.0 as i32).abs() <= 1, "too wide, so centred");
+                }
+            }
+        }
     }
 
     #[test]

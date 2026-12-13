@@ -131,7 +131,7 @@ pub const CORNERS: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::Bot
 
 /// Space between the bubble and the edge of the picture, as a fraction of the picture height.
 const MARGIN: f32 = 0.03;
-/// Corner placement assumes a widescreen picture; the bubble can still be dragged anywhere.
+/// Corner placement assumes a widescreen picture; in a narrower one the renderer moves the bubble inside.
 const PICTURE_ASPECT: f32 = 16.0 / 9.0;
 
 pub fn place(layout: &mut CameraLayout, corner: Corner) {

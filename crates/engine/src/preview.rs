@@ -3,7 +3,7 @@
 //! Coordinates are pixels of the recorded area; `area` is its size. The functions edit the layout
 //! the recording follows, so the window and the file never disagree.
 
-use crate::camera::CameraLayout;
+use crate::camera::{CameraLayout, inside};
 
 /// Distance from a margin, in pixels, within which a dragged bubble clings to it.
 const SNAP: f32 = 24.0;
@@ -15,7 +15,7 @@ const LARGE: f32 = 0.6;
 /// Size change per wheel notch.
 const STEP: f32 = 1.1;
 
-/// Moves the bubble's centre to `center`. The centre stays inside the area; with `snap` the
+/// Moves the bubble's centre to `center`. The bubble stays inside the area; with `snap` the
 /// sprite's edges cling to the margins of the area when they come close.
 pub fn drag(layout: &mut CameraLayout, area: (u32, u32), sprite: (u32, u32), center: (f32, f32), snap: bool) {
     let (w, h) = (area.0 as f32, area.1 as f32);
@@ -28,7 +28,7 @@ pub fn drag(layout: &mut CameraLayout, area: (u32, u32), sprite: (u32, u32), cen
         } else {
             hi
         };
-        c.clamp(0.0, extent)
+        inside(c, len as f32, extent)
     };
     layout.center = (cling(center.0, sprite.0, w) / w, cling(center.1, sprite.1, h) / h);
 }
@@ -47,9 +47,8 @@ pub fn toggle_large(layout: &mut CameraLayout, area: (u32, u32), restore: &mut O
     }
     *restore = Some(layout.size);
     layout.size = LARGE;
-    let half = (layout.size * layout.aspect * area.1 as f32 / area.0 as f32 / 2.0, layout.size / 2.0);
-    let inside = |c: f32, half: f32| c.clamp(half.min(0.5), (1.0 - half).max(0.5));
-    layout.center = (inside(layout.center.0, half.0), inside(layout.center.1, half.1));
+    let width = layout.size * layout.aspect * area.1 as f32 / area.0 as f32;
+    layout.center = (inside(layout.center.0, width, 1.0), inside(layout.center.1, layout.size, 1.0));
 }
 
 #[cfg(test)]
@@ -66,8 +65,8 @@ mod tests {
     }
 
     #[test]
-    fn the_centre_never_leaves_the_area() {
-        assert_eq!(dragged((-50.0, 900.0), false), (0.0, 500.0));
+    fn the_bubble_never_leaves_the_area() {
+        assert_eq!(dragged((-50.0, 900.0), false), (50.0, 450.0));
     }
 
     #[test]
