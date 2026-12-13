@@ -25,6 +25,7 @@ install -Dm644 "$root/packaging/linux/opr.desktop" "$appdir/usr/share/applicatio
 install -Dm644 "$root/packaging/linux/dev.opr.recorder.metainfo.xml" "$appdir/usr/share/metainfo/dev.opr.recorder.metainfo.xml"
 python3 "$root/packaging/icon.py" "$root/crates/app/assets/icon.ico" "$work/png"
 install -Dm644 "$work/png/256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/dev.opr.recorder.png"
+install -Dm644 -t "$appdir/usr/share/doc/opr" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/THIRD-PARTY-LICENSES.md"
 # appimagetool expects the desktop entry and icon next to AppRun, under the names Icon= and Exec= refer to.
 ln -s usr/share/applications/dev.opr.recorder.desktop "$appdir/dev.opr.recorder.desktop"
 ln -s usr/share/icons/hicolor/256x256/apps/dev.opr.recorder.png "$appdir/dev.opr.recorder.png"
