@@ -3,10 +3,10 @@
 use super::sources::{Dib, Physical};
 use crate::{
     Error, Result,
-    camera::{CameraLayout, CameraRenderer},
+    camera::CameraLayout,
     frame::{Layer, Rect},
-    preview::{drag, toggle_large, zoom},
-    video::{Camera, CameraFrame},
+    preview::Bubble,
+    video::Camera,
 };
 use std::{
     sync::{Arc, mpsc},
@@ -52,10 +52,10 @@ impl Preview {
         let (ready, opened) = mpsc::sync_channel(1);
         let thread = thread::Builder::new().name("camera preview".into()).spawn(move || {
             let _physical = Physical::enter();
-            match Bubble::new(camera, layout, area, changed, incoming) {
-                Ok(mut bubble) => {
+            match Bubble::new(camera, layout, changed).and_then(|bubble| Panel::new(bubble, area, incoming)) {
+                Ok(mut panel) => {
                     let _ = ready.send(Ok(()));
-                    bubble.run();
+                    panel.run();
                 }
                 Err(e) => {
                     let _ = ready.send(Err(e));
@@ -86,42 +86,29 @@ impl Drop for Preview {
     }
 }
 
-struct Bubble {
+struct Panel {
     hwnd: HWND,
-    camera: Arc<dyn Camera>,
+    bubble: Bubble,
     area: Box<dyn Fn() -> Option<Rect> + Send>,
-    changed: Box<dyn Fn(CameraLayout) + Send>,
     incoming: mpsc::Receiver<CameraLayout>,
-    layout: CameraLayout,
     /// The recorded region as of the last poll.
     region: Option<Rect>,
     polled: Instant,
-    renderer: CameraRenderer,
-    frame: Option<(u64, Arc<CameraFrame>)>,
-    /// The layout or the region changed since the sprite was drawn.
-    stale: bool,
     sprite: Option<Dib>,
     /// Top left of the window on the desktop.
     at: (i32, i32),
     shown: bool,
     /// Where in the bubble the mouse button went down, while dragging.
     grab: Option<(i32, i32)>,
-    /// The size to return to after a double click enlarged the bubble.
-    restore: Option<f32>,
 }
 
-impl Bubble {
+impl Panel {
     fn new(
-        camera: Arc<dyn Camera>,
-        layout: CameraLayout,
+        bubble: Bubble,
         area: Box<dyn Fn() -> Option<Rect> + Send>,
-        changed: Box<dyn Fn(CameraLayout) + Send>,
         incoming: mpsc::Receiver<CameraLayout>,
     ) -> Result<Self> {
-        let fail = |e| Error::platform("Creating the camera preview", e);
-        let mut renderer = CameraRenderer::new((1, 1));
-        renderer.set_layout(&layout)?;
-        let hwnd = create_window().map_err(fail)?;
+        let hwnd = create_window().map_err(|e| Error::platform("Creating the camera preview", e))?;
         // Without this the recording would contain the bubble twice: as the sprite and as a window.
         if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } {
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -131,21 +118,15 @@ impl Bubble {
         }
         Ok(Self {
             hwnd,
-            camera,
+            bubble,
             area,
-            changed,
             incoming,
-            layout,
             region: None,
             polled: Instant::now().checked_sub(AREA_POLL).unwrap_or_else(Instant::now),
-            renderer,
-            frame: None,
-            stale: true,
             sprite: None,
             at: (0, 0),
             shown: false,
             grab: None,
-            restore: None,
         })
     }
 
@@ -163,13 +144,7 @@ impl Bubble {
             }
             loop {
                 match self.incoming.try_recv() {
-                    Ok(layout) => {
-                        // A bad layout leaves the previous one in force, as in the recorder.
-                        if self.renderer.set_layout(&layout).is_ok() {
-                            self.layout = layout;
-                            self.stale = true;
-                        }
-                    }
+                    Ok(layout) => self.bubble.set_layout(layout),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return,
                 }
@@ -184,25 +159,14 @@ impl Bubble {
             self.polled = Instant::now();
             let region = (self.area)();
             if region != self.region {
-                if let Some(r) = region.filter(|r| self.region.is_none_or(|old| (old.w, old.h) != (r.w, r.h))) {
-                    self.renderer = CameraRenderer::new((r.w, r.h));
-                    let _ = self.renderer.set_layout(&self.layout);
-                }
                 self.region = region;
-                self.stale = true;
+                self.bubble.set_area(region.map(|r| (r.w, r.h)));
             }
         }
-        let latest = self.camera.latest();
-        let fresh = latest.as_ref().map(|l| l.0) != self.frame.as_ref().map(|f| f.0);
-        if !fresh && !self.stale {
-            return;
-        }
-        self.frame = latest;
-        self.stale = false;
-        let layer = self.region.zip(self.frame.as_ref()).and_then(|(_, (_, f))| self.renderer.render(&f.view()));
-        match layer {
-            Some(layer) => self.show(&layer),
-            None => self.hide(),
+        match self.bubble.redraw() {
+            Some(Some(layer)) => self.show(&layer),
+            Some(None) => self.hide(),
+            None => {}
         }
     }
 
@@ -270,11 +234,8 @@ impl Bubble {
                 self.grab = None;
                 let _ = unsafe { ReleaseCapture() };
             }
-            WM_LBUTTONDBLCLK => self.edit(toggle_large),
-            WM_MOUSEWHEEL => {
-                let notches = (msg.wParam.0 >> 16) as i16 as f32 / 120.0;
-                self.edit(|layout, _, _| zoom(layout, notches));
-            }
+            WM_LBUTTONDBLCLK => self.bubble.toggle_large(),
+            WM_MOUSEWHEEL => self.bubble.zoom((msg.wParam.0 >> 16) as i16 as f32 / 120.0),
             _ => return false,
         }
         true
@@ -286,32 +247,19 @@ impl Bubble {
         let (w, h) = sprite.size();
         let center = ((top_left.0 - region.x) as f32 + w as f32 / 2.0, (top_left.1 - region.y) as f32 + h as f32 / 2.0);
         let snap = unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0; // Alt turns the snapping off
-        drag(&mut self.layout, (region.w, region.h), (w, h), center, snap);
+        self.bubble.drag((w, h), center, snap);
+        let center = self.bubble.layout.center;
         self.at = (
-            region.x + (self.layout.center.0 * region.w as f32 - w as f32 / 2.0).round() as i32,
-            region.y + (self.layout.center.1 * region.h as f32 - h as f32 / 2.0).round() as i32,
+            region.x + (center.0 * region.w as f32 - w as f32 / 2.0).round() as i32,
+            region.y + (center.1 * region.h as f32 - h as f32 / 2.0).round() as i32,
         );
         let _ = unsafe {
             SetWindowPos(self.hwnd, None, self.at.0, self.at.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
         };
-        self.notify();
-    }
-
-    fn edit(&mut self, change: impl FnOnce(&mut CameraLayout, (u32, u32), &mut Option<f32>)) {
-        let Some(region) = self.region else { return };
-        change(&mut self.layout, (region.w, region.h), &mut self.restore);
-        self.notify();
-    }
-
-    fn notify(&mut self) {
-        // Moving only shifts the cached sprite; resizing redraws it.
-        let _ = self.renderer.set_layout(&self.layout);
-        self.stale = true;
-        (self.changed)(self.layout.clone());
     }
 }
 
-impl Drop for Bubble {
+impl Drop for Panel {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
@@ -355,7 +303,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::PixelFormat;
+    use crate::{frame::PixelFormat, video::CameraFrame};
     use windows::Win32::{
         Foundation::RECT,
         UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowRect, IsWindowVisible, PostMessageW},

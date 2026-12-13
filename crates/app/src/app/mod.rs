@@ -11,21 +11,28 @@ mod stage;
 
 use crate::{
     Field, List, MainWindow, State, Toolbar,
-    controller::Controller,
+    controller::{Controller, Done},
     files,
     hotkeys::Hotkeys,
     settings::{self, Settings, SourceKind},
     shapes,
 };
-use opr_engine::platform::{Display, Quality, Source};
+use opr_engine::{
+    frame::Image,
+    platform::{Display, Quality, Source},
+};
 use slint::{
-    ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
     winit_030::{
         WinitWindowAccessor,
         winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
     },
 };
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+/// The choices in the order the window shows them.
+const SOURCES: [SourceKind; 3] = [SourceKind::Screen, SourceKind::Window, SourceKind::Area];
+const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Compact, Quality::High];
 
 pub struct App {
     ui: MainWindow,
@@ -38,7 +45,8 @@ pub struct App {
     devices: RefCell<devices::Devices>,
     recording: RefCell<record::Live>,
     area: RefCell<area::Pick>,
-    result: RefCell<result::Shown>,
+    /// The recording on the result view.
+    result: RefCell<Option<Done>>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
     meter: RefCell<Option<meter::Meter>>,
@@ -67,6 +75,15 @@ pub fn on_ui(f: impl FnOnce(&Rc<App>) + Send + 'static) {
 
 pub fn strings<S: Into<SharedString>>(items: impl IntoIterator<Item = S>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(items.into_iter().map(Into::into).collect::<Vec<_>>()))
+}
+
+/// Slint wants RGBA, the engine's pictures are BGRA.
+fn rgba(image: &Image) -> SharedPixelBuffer<Rgba8Pixel> {
+    let mut pixels = SharedPixelBuffer::new(image.w, image.h);
+    for (out, p) in pixels.make_mut_slice().iter_mut().zip(image.data.as_chunks::<4>().0) {
+        *out = Rgba8Pixel::new(p[2], p[1], p[0], p[3]);
+    }
+    pixels
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -216,10 +233,7 @@ impl App {
         st.set_camera_on(s.camera_on);
         st.set_mic_on(s.microphone_on);
         st.set_system_on(s.system_audio);
-        st.set_quality(
-            [Quality::Automatic, Quality::Compact, Quality::High].iter().position(|q| *q == s.quality).unwrap_or(0)
-                as i32,
-        );
+        st.set_quality(QUALITIES.iter().position(|q| *q == s.quality).unwrap_or(0) as i32);
         st.set_fps(s.fps as i32);
         st.set_folder(self.folder().display().to_string().into());
         st.set_folder_short(files::short_path(&self.folder()).into());
@@ -283,8 +297,7 @@ impl App {
         let st = self.state();
         match field {
             Field::Source => {
-                let kind =
-                    [SourceKind::Screen, SourceKind::Window, SourceKind::Area][st.get_source().clamp(0, 2) as usize];
+                let kind = SOURCES[st.get_source().clamp(0, 2) as usize];
                 self.update(|s| s.source = kind);
                 match kind {
                     SourceKind::Window => self.refresh(List::Windows),
@@ -324,8 +337,7 @@ impl App {
                 self.restyle(|l| shapes::place(l, corner));
             }
             Field::Quality => {
-                let quality =
-                    [Quality::Automatic, Quality::Compact, Quality::High][st.get_quality().clamp(0, 2) as usize];
+                let quality = QUALITIES[st.get_quality().clamp(0, 2) as usize];
                 self.update(|s| s.quality = quality);
             }
             Field::Fps => self.update(|s| s.fps = if st.get_fps() == 60 { 60 } else { 30 }),

@@ -1,6 +1,6 @@
 //! Marking the area to record: one borderless window per display over a dimmed picture of it.
 
-use super::{App, on_ui, with_app};
+use super::{App, on_ui, rgba, with_app};
 use crate::{
     Selector,
     controller::Event,
@@ -11,7 +11,7 @@ use opr_engine::{
     frame::{Image, Rect},
     platform::{self, Display},
 };
-use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, PhysicalSize};
 use std::{rc::Rc, thread, time::Duration};
 
 /// How close to an edge, in physical pixels, a press still grabs it.
@@ -47,15 +47,6 @@ fn cursor(grab: Grab) -> i32 {
     }
 }
 
-/// Slint wants RGBA; the screenshot is opaque BGRA.
-fn picture(shot: &Image) -> slint::Image {
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(shot.w, shot.h);
-    for (out, bgra) in pixels.make_mut_slice().iter_mut().zip(shot.data.as_chunks::<4>().0) {
-        *out = Rgba8Pixel::new(bgra[2], bgra[1], bgra[0], 255);
-    }
-    slint::Image::from_rgba8(pixels)
-}
-
 impl App {
     pub(super) fn pick_area(self: &Rc<Self>, for_record: bool) {
         self.area.borrow_mut().for_record = for_record;
@@ -79,7 +70,7 @@ impl App {
         for (display, shot) in shots {
             let Ok(window) = Selector::new() else { continue };
             let i = windows.len(); // not the position among the shots: a window that failed to open leaves no gap
-            window.set_shot(picture(&shot));
+            window.set_shot(slint::Image::from_rgba8(rgba(&shot)));
             window.on_pressed(move |x, y| with_app(|app| app.pressed(i, (x, y))));
             window.on_moved(move |x, y| with_app(|app| app.dragged(i, (x, y))));
             window.on_released(|| with_app(|app| app.released()));

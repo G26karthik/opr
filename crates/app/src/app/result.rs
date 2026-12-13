@@ -3,12 +3,15 @@
 use super::{App, on_ui, with_app};
 use crate::{Page, controller::Done, files};
 use opr_engine::{mp4, platform};
-use std::{fs, path::Path, rc::Rc, thread, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread,
+    time::Duration,
+};
 
-#[derive(Default)]
-pub struct Shown(Option<Done>);
-
-fn size_of(files: &[std::path::PathBuf]) -> u64 {
+fn size_of(files: &[PathBuf]) -> u64 {
     files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
 
@@ -40,7 +43,7 @@ impl App {
         st.on_delete_file(move || app.delete());
         let app = self.clone();
         st.on_new_recording(move || {
-            app.result.borrow_mut().0 = None;
+            app.result.take();
             app.back_home();
         });
     }
@@ -51,9 +54,13 @@ impl App {
         st.set_toast_bad(bad);
     }
 
+    fn shown_file(&self) -> Option<PathBuf> {
+        self.result.borrow().as_ref()?.files.first().cloned()
+    }
+
     /// Runs a file action on the first file; shows the reason if it fails.
     fn on_file(&self, action: impl FnOnce(&Path) -> opr_engine::Result<()>) -> bool {
-        let Some(path) = self.result.borrow().0.as_ref().and_then(|d| d.files.first().cloned()) else { return false };
+        let Some(path) = self.shown_file() else { return false };
         match action(&path) {
             Ok(()) => true,
             Err(e) => {
@@ -79,18 +86,18 @@ impl App {
         st.set_result_note(notes.join(" ").into());
         st.set_recovered(done.recovered);
         self.toast("", false);
-        self.result.borrow_mut().0 = Some(done);
+        *self.result.borrow_mut() = Some(done);
         st.set_page(Page::Result);
         self.sync_preview();
         self.show_main();
     }
 
     fn rename(&self, name: &str) {
-        let Some(path) = self.result.borrow().0.as_ref().and_then(|d| d.files.first().cloned()) else { return };
+        let Some(path) = self.shown_file() else { return };
         match files::rename(&path, name) {
             Ok(renamed) => {
                 self.state().set_file_name(file_name(&renamed).into());
-                if let Some(done) = &mut self.result.borrow_mut().0 {
+                if let Some(done) = &mut *self.result.borrow_mut() {
                     done.files[0] = renamed;
                 }
                 self.toast("", false);
@@ -100,9 +107,9 @@ impl App {
     }
 
     fn delete(self: &Rc<Self>) {
-        let Some(done) = self.result.borrow_mut().0.take() else { return };
+        let Some(done) = self.result.take() else { return };
         if let Err(e) = files::delete(&done.files) {
-            self.result.borrow_mut().0 = Some(done);
+            *self.result.borrow_mut() = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
         self.back_home();
