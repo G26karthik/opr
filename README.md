@@ -60,8 +60,8 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 |---|---|---|
 | Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
 | Windows on ARM | Not yet built or run | The code has no x64-only parts |
-| Linux, X11 | Tested in a virtual display | The application under Xvfb and openbox in WSL2 (not on a real desktop): screen capture started and stopped with the shortcut, the file decoded; window and area capture, system sound, microphone and file copy to the clipboard in tests |
-| Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 in a virtual machine, with the mouse driven by a script: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed |
+| Linux, X11 | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 on Xorg: screen, single window, one of two monitors (a split virtual screen), camera and system sound, started and stopped with the shortcut while another window had the focus; area capture, microphone and file copy to the clipboard in tests |
+| Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
 | macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
 
 Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
@@ -76,6 +76,7 @@ Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not wit
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
 - Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
+- X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with the software encoder OpenH264. A virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
 - Wayland asks for the screen again each time OPR starts; the permission is not stored.
@@ -127,7 +128,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-On Linux, run the tests under a virtual X server: `xvfb-run -a cargo test --workspace`. Some tests need
+On Linux, run the tests under a virtual X server: `xvfb-run -a cargo test --workspace` (not in WSL as it is: WSLg
+keeps `/tmp/.X11-unix` read-only, so the X11 tests fail to connect). Tests that decode a recording need `ffmpeg`. Some tests need
 a live PipeWire source or a tone to play; they are skipped unless their environment variable is set (see the
 test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.
 
