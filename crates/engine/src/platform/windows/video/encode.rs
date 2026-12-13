@@ -1,5 +1,5 @@
 //! H.264 through Media Foundation: the hardware encoder fed with NV12 textures of the GPU that
-//! composes, or the Microsoft software encoder fed from a readback of the same texture.
+//! composes, or the Microsoft software encoder fed from system memory.
 
 use super::{
     compose::Target,

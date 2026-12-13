@@ -1,4 +1,4 @@
-//! The floating camera bubble: a click-through layered window that the screen capture does not see.
+//! The floating camera bubble: a layered window that can be dragged and that the screen capture does not see.
 
 use super::sources::{Dib, Physical};
 use crate::{

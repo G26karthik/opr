@@ -302,7 +302,7 @@ impl Composer {
 
     fn draw_scene(&self, screen: &Screen) {
         if screen.size == self.out {
-            // Nothing to scale: a copy costs a fraction of a pass, which matters most on WARP.
+            // Nothing to scale: a copy costs a fraction of a pass.
             unsafe { self.ctx.CopyResource(&self.scene, &screen.tex) };
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };

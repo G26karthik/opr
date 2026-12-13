@@ -65,6 +65,6 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 | No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
 | Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |
 | Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux; 1,160 lines including tests, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
-| One sprite for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
+| One sprite renderer for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
 | Slint with software renderer | 176 ms start, 6 MB private memory, works without OpenGL (research/ui.md) | egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB |
 | MIT OR Apache-2.0 for our code | All engine dependencies are permissive. Slint is used under its royalty-free licence, which requires the AboutSlint notice in every binary | GPL |

@@ -39,9 +39,6 @@ impl Rect {
         let y1 = (self.y + self.h).min(h);
         Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
     }
-    pub fn inflate(self, d: i32) -> Rect {
-        Rect::new(self.x - d, self.y - d, self.w + 2 * d, self.h + 2 * d)
-    }
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
@@ -72,10 +69,6 @@ pub fn smooth(t: f32) -> f32 {
 pub fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-pub fn ease_out(t: f32) -> f32 {
-    let t = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - t * t * t
 }
 pub fn vnoise(seed: u64, x: f32, y: f32) -> f32 {
     let (xi, yi) = (x.floor(), y.floor());
