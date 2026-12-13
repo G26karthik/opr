@@ -14,7 +14,7 @@ Resume here. Update after every step.
 - Simplification pass (the "Bunite" skill of the brief is not installed, so an audit plus two line-by-line reviews took its place):
   source lines without blanks and comments 17589 -> 17538, tests 4191 -> 4168, although 30 lines of benchmark tooling were added;
   opr.exe 11.56 -> 11.59 MB (three profile entries that saved under 0.1% removed). Most of the code had been written compactly, so little was left.
-- Release files in dist/ (not committed): Windows zip 5.9 MB, Linux AppImage 10.3 MB, both started and recorded with.
+- Release files in dist/ (not committed): Windows zip 5.9 MB (this build not started yet), Linux AppImage 10.3 MB (started, recorded, file decoded).
 
 ## Running
 Final live benchmark on wt/livebench (`live.py run --seconds 15 --reps 3 --avsync 2 --budget-min 90`, CARGO_TARGET_DIR and
