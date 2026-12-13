@@ -556,7 +556,7 @@ def report():
           "## Recorder settings\n"] + [f"- {r}: {make_recorder(r).settings}" for r in recs] + [""]
     cols = [("size MB", lambda r: float(r["bytes"]) / 1e6, 2), ("kbps", lambda r: r.get("kbps", ""), 0), ("present/missing/dup", None, 0),
             ("ival sd ms", lambda r: r.get("ival_sd_ms", ""), 2), ("pts jitter ms", lambda r: r.get("pts_jitter_p95_ms", ""), 1), ("pts drift ms/min", lambda r: r.get("pts_drift_ms_per_min", ""), 1),
-            ("ssim edge", lambda r: r.get("ssim_edge", ""), 4), ("psnr edge", lambda r: r.get("psnr_edge", ""), 1), ("CPU %", lambda r: r.get("cpu_core_pct", ""), 1),
+            ("ssim edge", lambda r: r.get("ssim_edge", ""), 4), ("by time", lambda r: r.get("ssim_edge_t", ""), 4), ("psnr edge", lambda r: r.get("psnr_edge", ""), 1), ("CPU %", lambda r: r.get("cpu_core_pct", ""), 1),
             ("private MB", lambda r: r.get("private_mb_peak", ""), 0), ("MB/min", lambda r: r.get("private_mb_per_min", ""), 1), ("handles", lambda r: r.get("handles_max", ""), 0), ("GPU %", None, 0),
             ("final s", lambda r: r.get("finalise_s", ""), 2), ("start s", lambda r: r.get("start_delay_s", ""), 2)]
     for scene in dict.fromkeys(r["scene"] for r in ok):
