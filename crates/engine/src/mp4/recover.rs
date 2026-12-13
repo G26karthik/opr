@@ -23,8 +23,7 @@ pub fn recover(path: &Path) -> Result<bool> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
     f.try_lock().map_err(std::io::Error::from)?; // fails while the file is being recorded
     let recovered = finalise(&mut f);
-    // Closing is not enough on Unix: a child process that is just starting may still hold a copy of the descriptor.
-    f.unlock()?;
+    f.unlock()?; // closing is not enough, see `Sink::release`
     recovered
 }
 

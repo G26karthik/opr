@@ -58,6 +58,7 @@ pub struct AudioTrack {
 trait Sink: Write + Seek {
     fn truncate(&mut self, len: u64) -> io::Result<()>;
     fn sync(&mut self) -> io::Result<()>;
+    fn release(&mut self) {}
 }
 
 impl Sink for File {
@@ -67,6 +68,11 @@ impl Sink for File {
 
     fn sync(&mut self) -> io::Result<()> {
         self.sync_all()
+    }
+
+    /// Closing is not enough on Unix: a child process that is just starting may still hold a copy of the descriptor.
+    fn release(&mut self) {
+        let _ = self.unlock();
     }
 }
 
@@ -132,6 +138,12 @@ pub struct Mp4Writer {
     /// Length of the file up to the last complete fragment.
     end: u64,
     failed: Option<io::ErrorKind>,
+}
+
+impl Drop for Mp4Writer {
+    fn drop(&mut self) {
+        self.out.release();
+    }
 }
 
 impl Mp4Writer {
@@ -309,6 +321,21 @@ mod tests {
         cell::{Cell, RefCell},
         rc::Rc,
     };
+
+    #[test]
+    fn the_lock_ends_with_the_writer_while_a_starting_child_process_has_a_copy_of_the_file() {
+        let path = std::env::temp_dir().join(format!("opr-lock-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let file = File::create_new(&path).unwrap();
+        file.try_lock().unwrap();
+        let copy = file.try_clone().unwrap();
+        let writer = Mp4Writer::new(Box::new(file), VideoTrack { w: 64, h: 64 }, None);
+        assert!(File::open(&path).unwrap().try_lock().is_err(), "locked while it is being recorded");
+        drop(writer);
+        assert!(File::open(&path).unwrap().try_lock().is_ok(), "free once the writer is gone");
+        drop(copy);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     /// A disk that holds `room` bytes in total; a write that does not fit is cut short and then fails.
     struct Disk {
