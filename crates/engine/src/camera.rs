@@ -527,6 +527,8 @@ mod tests {
             CameraLayout { shape: svg(r#"<image xlink:href="C:/Windows/win.ini" width="10" height="10"/>"#), ..base() },
             CameraLayout { shape: Shape::Svg(r#"<!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]><svg xmlns="http://www.w3.org/2000/svg"><text>&b;</text></svg>"#.into()), ..base() },
             CameraLayout { shape: svg(&format!(r##"<g id="a0"><rect width="1" height="1"/></g>{}<use href="#a20"/>"##, (1..=20).map(|i| format!(r##"<g id="a{i}"><use href="#a{}"/><use href="#a{}"/></g>"##, i - 1, i - 1)).collect::<String>())), ..base() },
+            CameraLayout { shape: svg(r##"<filter id="f"><feFlood/></filter><rect width="9" height="9" filter="url(#f)"/>"##), ..base() },
+            CameraLayout { shape: svg(r##"<pattern id="p" width="1" height="1"><rect width="1" height="1"/></pattern><rect width="9" height="9" fill="url(#p)"/>"##), ..base() },
             CameraLayout { frame: Some("no such file.png".into()), ..base() },
             CameraLayout { frame: Some(too_wide.clone()), ..base() },
             CameraLayout { frame: Some(truncated.clone()), ..base() },

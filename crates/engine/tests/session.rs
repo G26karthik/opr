@@ -15,7 +15,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicI64, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed},
     },
     thread::sleep,
     time::{Duration, Instant},
@@ -37,6 +37,10 @@ struct Replay {
     fail_after: u32,
     encode_time: Duration,
     closes: bool,
+    /// Opens, but never delivers a picture.
+    lost: bool,
+    /// From this frame on the stream has other parameters.
+    other_format_at: u32,
     /// The number of layers in the last picture.
     layers: Arc<AtomicU32>,
     /// Host time of the first picture.
@@ -45,6 +49,9 @@ struct Replay {
 
 impl VideoPath for Replay {
     fn update(&mut self) -> Result<bool> {
+        if self.lost {
+            return Err(Error::platform("The graphics driver", "gone"));
+        }
         if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(true) }
     }
 
@@ -53,6 +60,10 @@ impl VideoPath for Replay {
         let _ = self.first_encode.compare_exchange(0, platform::now(), Relaxed, Relaxed);
         if self.encoded == self.fail_after {
             return Err(Error::platform("The graphics driver", "reset"));
+        }
+        if self.encoded == self.other_format_at {
+            let sps = self.frame.windows(4).position(|w| w[..3] == [0, 0, 1] && w[3] & 31 == 7).unwrap();
+            self.frame[sps + 6] += 1; // the level
         }
         self.encoded += 1;
         sleep(self.encode_time);
@@ -79,6 +90,8 @@ fn replay() -> Replay {
         fail_after: u32::MAX,
         encode_time: Duration::ZERO,
         closes: false,
+        lost: false,
+        other_format_at: u32::MAX,
         layers: Arc::default(),
         first_encode: Arc::default(),
     }
@@ -140,6 +153,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         microphone: None,
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
+        cancel: Arc::default(),
     }
 }
 
@@ -233,6 +247,57 @@ fn a_driver_reset_continues_in_a_second_file() {
     }
 }
 
+/// Graphics drivers come back in stages: the device opens, then fails again before it has encoded anything.
+#[test]
+fn a_driver_that_fails_again_before_its_first_picture_leaves_no_empty_file() {
+    for first in [15, 0] {
+        let path = output("again");
+        let opened = Arc::new(AtomicU32::new(0));
+        let count = opened.clone();
+        let video = move || {
+            let (fail_after, lost) = match count.fetch_add(1, Relaxed) {
+                0 => (first, false),
+                1 => (0, false),
+                2 => (0, true),
+                _ => (u32::MAX, false),
+            };
+            Ok(Box::new(Replay { fail_after, lost, ..replay() }) as _)
+        };
+        let recorder =
+            Recorder::start(Config { microphone: tone(u32::MAX), ..config(&path, Box::new(video)) }).unwrap();
+        sleep(Duration::from_millis(2200));
+        let recording = recorder.stop().expect("what was recorded is saved");
+        let second = path.with_file_name("out (2).mp4");
+        let expected = if first == 0 { vec![path.clone()] } else { vec![path.clone(), second] };
+        assert_eq!((opened.load(Relaxed), &recording.files), (4, &expected));
+        assert!(!path.with_file_name("out (3).mp4").exists());
+        for file in &recording.files {
+            assert!(!opr_engine::mp4::recover(file).unwrap(), "{file:?} is complete");
+            if let (Some(video), Some(audio)) = (probe(file, "v"), probe(file, "a")) {
+                assert!(close(video.0, audio.0, 0.05), "{file:?}: {video:?} {audio:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_changed_video_format_continues_in_a_second_file() {
+    let path = output("format");
+    let recorder = Recorder::start(Config {
+        microphone: tone(u32::MAX),
+        ..config(&path, Box::new(|| Ok(Box::new(Replay { other_format_at: 15, ..replay() }))))
+    })
+    .unwrap();
+    sleep(Duration::from_millis(1200));
+    assert!(!recorder.status().finished, "the recording goes on");
+    let duration = recorder.status().duration.as_secs_f64();
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.files, [path.clone(), path.with_file_name("out (2).mp4")]);
+    if let (Some(first), Some(second)) = (probe(&recording.files[0], "v"), probe(&recording.files[1], "v")) {
+        assert!(first.1 == 15 && close(first.0 + second.0, duration, 0.1), "{first:?} {second:?} {duration}");
+    }
+}
+
 #[test]
 fn a_closed_window_ends_the_recording_with_a_complete_file() {
     let path = output("closed");
@@ -304,6 +369,29 @@ fn devices_that_cannot_open_fail_the_start_without_leaving_a_file() {
     assert!(matches!(started, Err(Error::PermissionDenied("microphone"))));
     let started = Recorder::start(config(&path, Box::new(|| Err(Error::Unsupported("no encoder".into())))));
     assert!(matches!(started, Err(Error::Unsupported(_))));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_start_can_be_given_up_while_a_device_does_not_answer() {
+    let path = output("cancel");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let silent: opr_engine::session::OpenAudio = Box::new(|| {
+        sleep(Duration::from_secs(3600));
+        Err(Error::DeviceLost("microphone"))
+    });
+    let config = Config {
+        microphone: Some(silent),
+        cancel: cancel.clone(),
+        ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+    };
+    let starting = std::thread::spawn(move || Recorder::start(config).is_err());
+    sleep(Duration::from_millis(300));
+    assert!(!starting.is_finished());
+    cancel.store(true, Relaxed);
+    let begin = Instant::now();
+    assert!(starting.join().unwrap());
+    assert!(begin.elapsed() < Duration::from_secs(8), "{:?}", begin.elapsed());
     assert!(!path.exists());
 }
 

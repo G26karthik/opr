@@ -185,6 +185,7 @@ mod driver {
                 microphone: None,
                 system_audio: None,
                 aac: Box::new(platform::aac_encoder),
+                cancel: Default::default(),
             };
             *self.recorder.lock().unwrap() = Some(Recorder::start(config).expect("recording starts"));
             println!("STARTED");

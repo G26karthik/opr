@@ -72,6 +72,10 @@ fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
     };
     let tree = usvg::Tree::from_str(src, &usvg::Options::default(), &resolvers)
         .map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
+    // They can take minutes at the size of the recording, and a shape needs neither.
+    if !tree.filters().is_empty() || !tree.patterns().is_empty() {
+        return Err(bad("the SVG uses filters or patterns"));
+    }
     let mut pixmap = Pixmap::new(w as u32, h as u32).ok_or_else(|| bad("the SVG size is invalid"))?;
     let scale = Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height());
     resvg::render(&tree, scale, &mut pixmap.as_mut());

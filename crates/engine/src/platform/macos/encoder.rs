@@ -17,6 +17,7 @@ use objc2_core_media::{
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionCopyProperty, VTSessionSetProperty,
@@ -111,6 +112,9 @@ impl VideoToolbox {
             &[unsafe { kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder }],
             &[CFBoolean::new(!software)],
         );
+        // What `buffer_of` writes; an encoder would otherwise choose the format of its pool.
+        let format = CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32);
+        let source = CFDictionary::from_slices(&[unsafe { kCVPixelBufferPixelFormatTypeKey }], &[&*format]);
         let mut raw = ptr::null_mut();
         // SAFETY: the output is written on success; no callback is registered because frames carry
         // their own output handler.
@@ -121,7 +125,7 @@ impl VideoToolbox {
                 size.1 as i32,
                 kCMVideoCodecType_H264,
                 Some(spec.as_opaque()),
-                None,
+                Some(source.as_opaque()),
                 None,
                 None,
                 ptr::null_mut(),

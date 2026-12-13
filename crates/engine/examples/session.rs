@@ -71,6 +71,7 @@ fn run() -> Result<(), String> {
         microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id)) as _),
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
+        cancel: Default::default(),
     };
 
     let mut lines = std::io::stdin().lock().lines().map_while(Result::ok);

@@ -17,7 +17,16 @@ use opr_engine::{
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
 };
-use std::{path::Path, rc::Rc, thread, time::Duration};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread,
+    time::Duration,
+};
 
 /// `id`, or the default microphone (the empty id) if the chosen one is not connected any more.
 fn present(id: &str) -> &str {
@@ -38,6 +47,8 @@ pub struct Live {
     float: Timer,
     /// Numbers the opening of the recorder, so that one abandoned by the user can be told from the current one.
     start_id: u64,
+    /// Ends that opening, however long a device takes to answer.
+    cancel: Arc<AtomicBool>,
     /// The warning the user closed, so that the same text does not return.
     dismissed: Option<String>,
     poll: Timer,
@@ -164,6 +175,7 @@ impl App {
                 let mut live = self.recording.borrow_mut();
                 live.countdown.stop();
                 live.start_id += 1;
+                live.cancel.store(true, Relaxed);
                 drop(live);
                 self.toolbar.hide().ok();
                 self.show_main();
@@ -281,10 +293,11 @@ impl App {
         self.toolbar.set_has_microphone(s.microphone_on);
         self.toolbar.set_has_camera(camera.is_some());
         self.toolbar.set_camera_shown(true);
-        let id = {
+        let (id, cancel) = {
             let mut live = self.recording.borrow_mut();
             live.start_id += 1;
-            live.start_id
+            live.cancel = Arc::default();
+            (live.start_id, live.cancel.clone())
         };
         let marker = output.clone();
         thread::spawn(move || {
@@ -307,6 +320,7 @@ impl App {
                     .system_audio
                     .then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
                 aac: Box::new(platform::aac_encoder),
+                cancel,
             };
             let started = Recorder::start(config);
             on_ui(move |app| app.started(id, &marker, replaced, started));
@@ -395,14 +409,16 @@ impl App {
     }
 
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
+        // After a failure the file stays registered, so the next start repairs it.
+        if stopped.is_ok() {
+            self.update(|s| s.active = None);
+            self.flush();
+        }
         let result = match stopped {
             Ok(Recording { files, .. }) if files.is_empty() => Err("Nothing was recorded.".to_string()),
             Ok(Recording { files, warning }) => {
-                self.update(|s| s.active = None);
-                self.flush();
                 Ok(Done { files, duration: Some(duration), notice: warning, recovered: false })
             }
-            // The file stays registered, so the next start repairs it.
             Err(e) => Err(format!("The recording could not be saved: {e}")),
         };
         self.dispatch(Event::Stopped(result));

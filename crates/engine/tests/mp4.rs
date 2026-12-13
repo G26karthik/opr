@@ -98,7 +98,7 @@ fn feed(w: &mut Mp4Writer, clip: &Clip) {
             w.audio(&clip.audio[next]).unwrap();
             next += 1;
         }
-        w.video(VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+        w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
     }
     clip.audio[next..].iter().for_each(|p| w.audio(p).unwrap());
 }
@@ -487,13 +487,13 @@ fn a_changed_stream_asks_for_a_new_file() {
     let path = dir().join("changed.mp4");
     let mut w = writer(&path, &clip);
     let key = |i: usize| VideoPacket { pts: pts(i), key: true, data: clip.video[i].0.clone() };
-    w.video(key(0)).unwrap();
-    w.video(VideoPacket { key: false, ..key(1) }).unwrap();
+    w.video(&key(0)).unwrap();
+    w.video(&VideoPacket { key: false, ..key(1) }).unwrap();
     let mut other = key(12);
     let sps = other.data.windows(5).position(|x| x == [0, 0, 0, 1, 0x67]).unwrap();
     other.data[sps + 7] ^= 1;
-    assert!(matches!(w.video(other), Err(Error::StreamChanged)));
-    w.video(key(12)).unwrap();
+    assert!(matches!(w.video(&other), Err(Error::StreamChanged)));
+    w.video(&key(12)).unwrap();
     w.finish(pts(13)).unwrap();
     assert_eq!(parse(&path).tracks[0].at.len(), 3);
 }

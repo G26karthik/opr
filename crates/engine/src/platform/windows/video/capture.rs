@@ -53,11 +53,12 @@ impl Item {
         let interop =
             factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(fail("Starting the capture"))?;
         match self {
-            Self::Monitor(m) => unsafe { interop.CreateForMonitor(*m) },
-            // A window that is gone or cannot be captured, such as a protected one.
-            Self::Window(w) => unsafe { interop.CreateForWindow(*w) },
+            Self::Monitor(m) => unsafe { interop.CreateForMonitor(*m) }.map_err(fail("Capturing the display")),
+            Self::Window(w) => unsafe { interop.CreateForWindow(*w) }.map_err(|e| {
+                let open = unsafe { IsWindow(Some(*w)) }.as_bool();
+                if open { fail("Capturing the window")(e) } else { Error::SourceClosed }
+            }),
         }
-        .map_err(|_| Error::SourceClosed)
     }
 }
 
