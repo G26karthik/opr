@@ -6,3 +6,4 @@
 !crates/engine/tests/data/*
 /bench-out
 /dist
+__pycache__/

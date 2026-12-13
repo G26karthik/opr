@@ -22,11 +22,11 @@ from live_obs import Obs
 
 HERE = Path(__file__).resolve().parent
 RESULTS = Path(os.environ.get("LIVE_RESULTS", HERE.parent / "results"))
-TARGET = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\opr-target\livebench")) / "release"
+TARGET = Path(os.environ["CARGO_TARGET_DIR"]) / "release"  # both crates/bench and the engine's session example are built there
 BENCH, SESSION = TARGET / "opr-bench.exe", TARGET / "examples" / "session.exe"
 FFMPEG = os.environ.get("FFMPEG", r"C:\ffmpeg\bin\ffmpeg.exe")
 FFPROBE = str(Path(FFMPEG).with_name("ffprobe.exe"))
-SCRATCH = Path(os.environ.get("LIVE_WORK", r"C:\opr-scratch\livebench"))
+SCRATCH = Path(os.environ.get("LIVE_WORK", HERE.parents[2] / "bench-out" / "live"))  # holds obs/, the portable OBS Studio
 W, H = 1920, 1080
 SCENES = ["staticdoc", "codetyping", "slides", "browserscroll", "desktop", "rapidmotion"]
 LOW_PRIORITY = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS: the analysis must not disturb the next recording
@@ -123,7 +123,7 @@ class Opr:
 
     def __init__(self, software):
         self.software = software
-        self.settings = "session example, Quality::Automatic, " + ("software H.264 (OpenH264 path)" if software else "hardware path (Media Foundation)") + ", system audio, cursor off"
+        self.settings = "session example, Quality::Automatic, " + ("CPU path (Microsoft software H.264)" if software else "hardware path (Media Foundation)") + ", system audio, cursor off"
 
     def command(self, out, fps):
         return [SESSION, "--display", r"\\.\DISPLAY1", "--fps", str(fps), "--out", out] + (["--software"] if self.software else [])

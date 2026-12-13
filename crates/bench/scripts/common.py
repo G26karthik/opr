@@ -6,8 +6,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE.parent / "results"
 FFMPEG = os.environ.get("FFMPEG", r"C:\ffmpeg\bin\ffmpeg.exe")
-BIN = os.environ.get("OPR_BENCH_BIN", r"C:\opr-target\encoders\release\opr-bench.exe")
-WORK = Path(os.environ.get("OPR_BENCH_WORK", r"C:\opr-scratch\encoders\work"))
+BIN = os.environ.get("OPR_BENCH_BIN", str(HERE.parent / "target" / "release" / "opr-bench.exe"))
+WORK = Path(os.environ.get("OPR_BENCH_WORK", HERE.parents[2] / "bench-out" / "encoders"))
 W, H, FPS, SECS = 1920, 1080, 30, 20
 SCENES = ["staticdoc", "codetyping", "slides", "browserscroll", "desktop", "rapidmotion", "webcamoverlay"]
 COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
