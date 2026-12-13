@@ -381,11 +381,13 @@ fn record_video(
 
 /// Opens the video path and waits for its first picture.
 fn open_and_wait(shared: &Shared, open: &OpenVideo, timeout: i64) -> Result<Box<dyn VideoPath>> {
-    let deadline = platform::now() + timeout;
+    let mut deadline = platform::now() + timeout;
     let mut failure = Error::Unsupported("the screen capture delivered no picture".into());
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
         match open() {
             Ok(mut path) => {
+                // Opening may have shown a system dialog; the time the user took does not count.
+                deadline = platform::now() + timeout;
                 while platform::now() < deadline && !shared.stop.load(Relaxed) {
                     if path.update()? {
                         *lock(&shared.backend) = path.name();
@@ -633,4 +635,44 @@ fn part_path(output: &Path, index: usize) -> PathBuf {
     }
     let stem = output.file_stem().unwrap_or_default().to_string_lossy();
     output.with_file_name(format!("{stem} ({}).mp4", index + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        frame::Layer,
+        video::{FrameHint, PacketSink},
+    };
+
+    struct Ready;
+
+    impl VideoPath for Ready {
+        fn update(&mut self) -> Result<bool> {
+            Ok(true)
+        }
+        fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            unreachable!()
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            unreachable!()
+        }
+        fn size(&self) -> (u32, u32) {
+            unreachable!()
+        }
+        fn name(&self) -> String {
+            "ready".into()
+        }
+    }
+
+    /// On Wayland `open` shows the system's dialog and returns when the user has answered it.
+    #[test]
+    fn choosing_a_screen_may_take_longer_than_the_first_picture() {
+        let timeout = SECOND / 50;
+        let open: OpenVideo = Box::new(move || {
+            thread::sleep(Duration::from_nanos(2 * timeout as u64));
+            Ok(Box::new(Ready))
+        });
+        assert!(open_and_wait(&Shared::default(), &open, timeout).is_ok());
+    }
 }
