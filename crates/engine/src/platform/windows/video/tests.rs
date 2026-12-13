@@ -122,7 +122,8 @@ impl TestWindow {
                 lpszClassName: class,
                 ..Default::default()
             });
-            let style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            // Windows Server 2025 refuses to capture a tool window; the application offers none either.
+            let style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
             let hwnd = CreateWindowExW(
                 style,
                 class,
