@@ -48,15 +48,15 @@ SCStream / SCContentFilter / SCFrameStatus.idle / pixelFormat / queueDepth 12.3;
 - Layout: `OPR.app/Contents/{MacOS/opr,Info.plist,Resources}`, `.dmg` via `hdiutil`/`create-dmg` on a macOS CI runner. Universal binary via `lipo` of the two checked targets.
 
 ### 1.7 What a real Mac showed (13 December 2026)
-GitHub's hosted Mac (macOS 15, virtual M2 Pro, 1024x768) records its own screen: `.github/workflows/macos-recording.yml` runs `packaging/macos/check.sh` and the bundled application, and keeps every picture.
+GitHub's hosted Macs (macOS 15 and 26 on a virtual M2 Pro, 1024x768; macOS 15 on an Intel Core i7-8700B, 1920x1080) record their own screen: `.github/workflows/macos-recording.yml` runs `packaging/macos/check.sh` and the bundled application, and keeps every picture.
 - Works: display, area, window, 60 frames per second, pause, the window closing while it is recorded, system sound, microphone, repair after `kill -9`, quitting in the middle of a recording, the shortcut, the toolbar staying out of the recording, the test suite.
 - Core Media fills an audio buffer list only if it is given the exact size it asks for; any other size, larger ones too, is error -12737.
 - `kVTCompressionPropertyKey_MaxKeyFrameInterval` has to be set, or the encoder adds a key frame about every 30 frames.
 - Apple's hardware encoder there offers no quantiser per frame. Its quality setting gave the same quantiser for scrolling text and for a moving picture: 0.2 gives 44, 0.3 gives 40, 0.4 gives 37, 0.5 gives 33, 0.56 gives 30, 0.62 gives 27, 0.69 gives 24, 0.75 gives 21, 0.81 gives 17, 0.9 gives 10.
-- Apple's software encoder has no quality setting (error -12900) and holds frames back until it has more; it gets a bit rate, and is asked for its frames.
+- Apple's software encoder has no quality setting (error -12900) and holds frames back until it has more; it gets a bit rate, and is asked for its frames. Waiting 250 ms before asking cost most of the frames: 50 in 10 s instead of 116 on the virtual M2 Pro, 47 instead of 119 on the Intel Mac, which has no hardware encoder for its virtual machine.
 - Outside its bundle the application records silence from other programs without a bundle: `excludesCurrentProcessAudio` seems to compare bundle identifiers. Inside OPR.app the sound is there.
 - macOS 15 asks a second time, at the first recording, whether OPR may bypass the system's window picker.
-- **Not known:** the frame rate. A 4 ms sleep takes about 36 ms on the hosted Mac, also with `mach_wait_until`, so no program keeps 30 frames per second there. Also open: a real camera, Retina and several displays, Bluetooth headsets, HDR, macOS 13 and 14.
+- **Not known:** the frame rate. A 4 ms sleep takes about 36 ms on the hosted Mac, also with `mach_wait_until`, so no program keeps 30 frames per second there; asking ScreenCaptureKit for twice the frame rate changed nothing. Also open: a real camera, Retina and several displays, Bluetooth headsets, HDR, macOS 13 and 14.
 
 ## 2. Linux
 
