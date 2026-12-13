@@ -5,6 +5,7 @@ use crate::{
     controller::{COUNTDOWN, Done, Effect, Event, Phase},
     files,
     hotkeys::Action,
+    settings::SourceKind,
 };
 use opr_engine::{
     Result as EngineResult,
@@ -90,27 +91,23 @@ impl App {
         if phase == Phase::Picking || self.picking() {
             return self.finish_pick(false);
         }
+        let (needs_area, countdown) = {
+            let s = self.settings.borrow();
+            (s.source == SourceKind::Area && s.area.is_none(), s.countdown)
+        };
         if phase == Phase::Idle {
             // Displays come and go; what is recorded must be what is connected now.
             self.refresh_displays();
-            if let Some(problem) = self.cannot_start() {
+            // With no area yet, the selector comes first.
+            if !needs_area && let Some(problem) = self.cannot_start() {
                 self.notice(&problem);
                 return;
             }
         }
-        let s = self.settings.borrow();
-        let event = Event::Toggle {
-            needs_area: s.source == crate::settings::SourceKind::Area && s.area.is_none(),
-            countdown: s.countdown,
-        };
-        drop(s);
-        self.dispatch(event);
+        self.dispatch(Event::Toggle { needs_area, countdown });
     }
 
     fn cannot_start(&self) -> Option<String> {
-        if self.settings.borrow().source == crate::settings::SourceKind::Area && self.settings.borrow().area.is_none() {
-            return None; // the selector comes first
-        }
         if self.source().is_none() {
             return Some("Choose a window to record first.".into());
         }

@@ -41,8 +41,6 @@ impl App {
         let app = self.clone();
         st.on_new_recording(move || {
             app.result.borrow_mut().0 = None;
-            app.toast("", false);
-            app.state().set_page(Page::Home);
             app.back_home();
         });
     }
@@ -68,8 +66,7 @@ impl App {
     pub(super) fn show_result(self: &Rc<Self>, done: Done) {
         let st = self.state();
         st.set_copied(false);
-        let bytes = size_of(&done.files);
-        let size = files::size_text(bytes);
+        let size = files::size_text(size_of(&done.files));
         st.set_file_name(done.files.first().map(|p| file_name(p)).unwrap_or_default().into());
         st.set_file_info(
             done.duration.map_or(size.clone(), |d| format!("{}, {size}", files::duration_words(d))).into(),
@@ -108,13 +105,13 @@ impl App {
             self.result.borrow_mut().0 = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
-        self.toast("", false);
-        self.state().set_page(Page::Home);
         self.back_home();
     }
 
-    /// The ready view is on screen again: picture, camera and microphone level come back.
+    /// Back to the ready view: picture, camera and microphone level come back.
     fn back_home(self: &Rc<Self>) {
+        self.toast("", false);
+        self.state().set_page(Page::Home);
         self.push_source();
         self.sync_bubble();
         self.sync_meter();

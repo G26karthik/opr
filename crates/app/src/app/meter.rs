@@ -40,10 +40,9 @@ impl Meter {
                     return;
                 }
                 level = smooth(level, peak);
-                let shown = level;
-                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_level(shown)));
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.state().set_level(level)));
             }
-            let _ = slint::invoke_from_event_loop(|| with_app(|app| app.show_level(0.0)));
+            let _ = slint::invoke_from_event_loop(|| with_app(|app| app.state().set_level(0.0)));
         });
         Self(stop)
     }

@@ -1,6 +1,7 @@
 //! The stage: a miniature of what will be recorded, with the live camera bubble where it will be.
 
 use super::{App, native_id, on_ui, strings};
+use crate::{controller::Phase, selector, settings::SourceKind};
 use opr_engine::{
     camera::CameraRenderer,
     frame::{Image, Rect},
@@ -93,17 +94,16 @@ impl App {
             (s.source, s.area.clone(), s.display.clone())
         };
         let d = self.devices.borrow();
-        let size =
-            |r: Option<Rect>| r.filter(|r| r.w > 0).map(|r| format!("{} \u{d7} {}", r.w, r.h)).unwrap_or_default();
+        let size = |r: Option<Rect>| r.filter(|r| r.w > 0).map(selector::size_text).unwrap_or_default();
         match kind {
-            crate::settings::SourceKind::Screen => {
+            SourceKind::Screen => {
                 let at = d.displays.iter().position(|x| x.id == display).unwrap_or(0);
                 st.set_source_items(strings(d.displays.iter().map(|x| x.name.clone())));
                 st.set_source_current(at as i32);
                 st.set_source_name(d.displays.get(at).map(|x| x.name.clone()).unwrap_or_default().into());
                 st.set_source_info(size(d.displays.get(at).map(|x| x.rect)).into());
             }
-            crate::settings::SourceKind::Window => {
+            SourceKind::Window => {
                 let at = d.window_pick.min(d.windows.len().saturating_sub(1));
                 let empty = d.windows.is_empty();
                 st.set_source_items(strings(if empty {
@@ -118,7 +118,7 @@ impl App {
                 let rect = d.windows.get(at).and_then(|w| platform::source_rect(&Source::Window(w.id)));
                 st.set_source_info(size(rect).into());
             }
-            crate::settings::SourceKind::Area => {
+            SourceKind::Area => {
                 st.set_source_items(strings(Vec::<String>::new()));
                 let text = area.map(|a| format!("{} \u{d7} {}", a.w, a.h));
                 st.set_source_name(text.clone().unwrap_or_else(|| "No area chosen yet".into()).into());
@@ -132,7 +132,7 @@ impl App {
     /// Photographs the source on a worker thread; our own window is left out of the picture.
     pub(super) fn refresh_stage(self: &Rc<Self>) {
         let Some(source) = self.source() else {
-            return self.stage_failed(if self.settings.borrow().source == crate::settings::SourceKind::Area {
+            return self.stage_failed(if self.settings.borrow().source == SourceKind::Area {
                 "Choose the area to record."
             } else {
                 "There is no window to show."
@@ -213,7 +213,7 @@ impl App {
     pub(super) fn sync_bubble(self: &Rc<Self>) {
         let on = self.settings.borrow().camera_on
             && self.devices.borrow().camera().is_some()
-            && self.flow.borrow().phase() == crate::controller::Phase::Idle
+            && self.flow.borrow().phase() == Phase::Idle
             && self.ui.window().is_visible();
         let stage = self.stage.borrow();
         if on {
