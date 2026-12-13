@@ -121,6 +121,8 @@ jobs:
           if-no-files-found: error
 
   draft-release:
+    # Started by hand, the workflow only builds the files, to try them.
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
