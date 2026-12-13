@@ -93,10 +93,25 @@ class Player:
         return status
 
 
+class InputAbort(Exception):
+    pass
+
+
+WAITED = [0.0]  # seconds spent waiting for the owner to stop using the machine
+MAX_WAIT = 3600.0
+RESUME_IDLE = 300.0
+
+
 def check_idle():
-    idle = lp.idle_seconds()
-    if idle < MIN_IDLE:
-        raise SystemExit(f"stopped: input {idle:.0f} s ago (needs {MIN_IDLE:.0f} s of quiet)")
+    """Returns when the owner has been away for MIN_IDLE s; after input, waits for RESUME_IDLE s of quiet."""
+    if lp.idle_seconds() >= MIN_IDLE:
+        return
+    print("owner input: pausing", flush=True)
+    while lp.idle_seconds() < RESUME_IDLE:
+        if WAITED[0] > MAX_WAIT:
+            raise SystemExit("stopped: waited an hour for the owner; the results so far are partial")
+        time.sleep(10)
+        WAITED[0] += 10
 
 
 # ---------------------------------------------------------------- recorders
@@ -391,7 +406,7 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
         status = player.close()
         player = None
         if status == 3:
-            raise SystemExit("stopped: input from the owner")
+            raise InputAbort("input from the owner")
         rows = sampler.finish()
         sampler = None
         row.update(usage_stats(rows, t_cmd, t_stop))
@@ -405,7 +420,7 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
             row["status"], row["error"] = "recorder failed", row.get("error", "no file")
         else:
             result = analyse(file, scene, fps, log, t_cmd, 2)
-            if result is None:
+            if result is None and not os.environ.get("LIVE_KEEP_BAD"):  # debugging only
                 Path(file).unlink()
                 row["status"], row["error"] = "no marker in the first frame: file deleted", "marker"
             else:
@@ -498,7 +513,7 @@ def report():
 def plan(a):
     names = a.recorders.split(",")
     scenes = SCENES if a.scenes == "all" else a.scenes.split(",")
-    per = a.seconds + 12  # start-up of the recorder and the player lead-in
+    per = a.seconds + 3  # the player is up from just before the start until the file is finished
     total = len(names) * len(scenes) * a.reps * per
     return names, scenes, total
 
@@ -511,6 +526,7 @@ def main():
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
     ap.add_argument("--avsync-seconds", type=int, default=60)
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--rep-start", type=int, default=1, help="number of the first repetition (to add repetitions later)")
     ap.add_argument("--seconds", type=int, default=30)
     ap.add_argument("--fps", type=int, default=30, choices=[30, 60])
     ap.add_argument("--budget-min", type=float, default=45.0)
@@ -519,7 +535,7 @@ def main():
     if a.cmd == "report":
         return report()
     names, scenes, total = plan(a)
-    total += a.avsync * len([n for n in names if make_recorder(n).audio]) * (a.avsync_seconds + 12)
+    total += a.avsync * len([n for n in names if make_recorder(n).audio]) * (a.avsync_seconds + 3)
     left = a.budget_min * 60 - screen_spent()
     print(f"planned screen time {total / 60:.1f} min, account has {left / 60:.1f} min left of {a.budget_min:.0f}")
     if a.cmd == "plan":
@@ -527,13 +543,19 @@ def main():
     if total > left:
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"
-    for rep in range(1, max(a.reps, a.avsync) + 1):
-        todo = [(s, a.seconds) for s in scenes if rep <= a.reps] + ([("avsync", a.avsync_seconds)] if rep <= a.avsync else [])
+    for n in range(max(a.reps, a.avsync)):
+        rep = a.rep_start + n
+        todo = [(s, a.seconds) for s in scenes if n < a.reps] + ([("avsync", a.avsync_seconds)] if n < a.avsync else [])
         for scene, secs in todo:
-            for name in names:
+            turn = n % len(names)  # the order rotates, so that a slow drift of the machine hits every recorder alike
+            for name in names[turn:] + names[:turn]:
                 if scene == "avsync" and not make_recorder(name).audio:
                     continue
-                r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
+                try:
+                    r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
+                except InputAbort as e:
+                    print(f"{name} {scene} r{rep}: aborted, {e}", flush=True)
+                    continue
                 print(r["id"], r["status"], {k: r.get(k) for k in ("kbps", "frames_missing", "frames_duplicated", "ssim_edge", "cpu_core_pct", "finalise_s", "start_delay_s", "av_med_ms", "error")}, flush=True)
     report()
 

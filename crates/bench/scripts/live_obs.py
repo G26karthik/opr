@@ -3,6 +3,8 @@ controlled through its built-in obs-websocket (v5, no password, localhost only).
 import base64, json, os, queue, socket, struct, subprocess, threading, time
 from pathlib import Path
 
+from liveproc import monitor_interface
+
 PORT = 4455
 # Both profiles: 1920x1080 canvas and output, 30 fps (set per run), BT.709 limited range, 48 kHz stereo.
 PROFILES = {
@@ -103,7 +105,7 @@ class Obs:
         item = {"name": "Display", "source_uuid": "00000000-0000-4000-8000-000000000001", "visible": True, "locked": False, "id": 1,
                 "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}, "rot": 0.0, "bounds_type": 0, "bounds": {"x": 0.0, "y": 0.0}}
         display = {"id": "monitor_capture", "versioned_id": "monitor_capture", "name": "Display", "uuid": item["source_uuid"], "enabled": True,
-                   "settings": {"monitor": 0, "method": 2, "capture_cursor": False}, "mixers": 0, "muted": False, "volume": 1.0}
+                   "settings": {"monitor_id": monitor_interface(), "method": 2, "capture_cursor": False}, "mixers": 0, "muted": False, "volume": 1.0}
         scene = {"id": "scene", "versioned_id": "scene", "name": "Scene", "uuid": "00000000-0000-4000-8000-000000000002", "enabled": True,
                  "settings": {"items": [item], "id_counter": 1}, "mixers": 0, "muted": False, "volume": 1.0}
         desktop = {"id": "wasapi_output_capture", "versioned_id": "wasapi_output_capture", "name": "Desktop Audio",

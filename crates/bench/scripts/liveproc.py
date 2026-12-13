@@ -24,6 +24,18 @@ def idle_seconds():
     return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
+def monitor_interface(device=r"\\.\DISPLAY1"):
+    """Device interface path of the monitor on a display: the id OBS wants for a Display Capture."""
+    class DD(ctypes.Structure):
+        _fields_ = [("cb", wt.DWORD), ("DeviceName", ctypes.c_wchar * 32), ("DeviceString", ctypes.c_wchar * 128),
+                    ("StateFlags", wt.DWORD), ("DeviceID", ctypes.c_wchar * 128), ("DeviceKey", ctypes.c_wchar * 128)]
+    dd = DD()
+    dd.cb = ctypes.sizeof(DD)
+    if not u32.EnumDisplayDevicesW(device, 0, ctypes.byref(dd), 1):  # 1 = EDD_GET_DEVICE_INTERFACE_NAME
+        raise RuntimeError(f"no monitor on {device}")
+    return dd.DeviceID
+
+
 def process_table():
     """pid -> parent pid for every process."""
     class PE(ctypes.Structure):
