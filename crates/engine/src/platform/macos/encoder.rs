@@ -41,7 +41,7 @@ use std::{
 /// session learns that the encoder is slow.
 const IN_FLIGHT: usize = 3;
 const STALL: Duration = Duration::from_secs(3);
-/// An encoder that has not returned a frame after this long holds it back until it has more.
+/// A hardware encoder that has not returned a frame after this long holds it back until it has more.
 const HELD: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
@@ -251,7 +251,8 @@ unsafe fn flag(session: &VTCompressionSession, key: &CFString) -> bool {
 impl Nv12Encoder for VideoToolbox {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         debug_assert_eq!((frame.w, frame.h), self.size);
-        if !self.has_room(HELD) {
+        // Apple's software encoder always holds frames back until it is asked for them.
+        if !self.has_room(if self.hardware { HELD } else { Duration::ZERO }) {
             // SAFETY: an invalid time completes every frame.
             unsafe { self.session.complete_frames(kCMTimeInvalid) };
             if !self.has_room(STALL) {

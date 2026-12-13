@@ -49,7 +49,7 @@ display=$(sed -n 's/^display \([0-9]*\) .*/\1/p' "$out/devices.txt" | head -1)
 window=$(sed -n 's/^window \([0-9]*\) .*OPR-TEST.*/\1/p' "$out/devices.txt" | head -1)
 
 record display 70 0 0 "$plain"
-record software 30 0 0 "$plain" --software
+record software 70 0 0 "$plain" --software
 record high60 70 0 0 "$plain" --quality high --fps 60
 record region 70 640 360 "$plain" --region "$display,200,150,640,360"
 record pause 50 0 0 'echo go; sleep 4; echo pause; sleep 5; echo resume; sleep 4; echo stop'
