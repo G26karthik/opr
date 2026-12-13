@@ -17,7 +17,6 @@ const BAND: usize = 16;
 const MAX_STALE: usize = 32;
 
 /// A region of the output in pixels. Edges are even, so it holds whole 2x2 chroma blocks.
-#[derive(Clone)]
 struct Area {
     x: Range<usize>,
     y: Range<usize>,

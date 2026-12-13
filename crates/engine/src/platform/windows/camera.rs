@@ -37,11 +37,9 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
         let (id, shared) = (id.to_owned(), shared.clone());
-        thread::Builder::new().name("camera".into()).spawn(move || {
-            match startup() {
-                Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
-                Err(e) => drop(first.send(Err(e))),
-            }
+        thread::Builder::new().name("camera".into()).spawn(move || match startup() {
+            Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
+            Err(e) => drop(first.send(Err(e))),
         })?
     };
     // Dropping `webcam` on the error path stops and joins the thread.

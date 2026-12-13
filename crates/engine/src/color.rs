@@ -3,7 +3,6 @@
 use yuv::{BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
 /// Luma weights of a standard; chroma follows from them.
-#[derive(Clone, Copy)]
 pub struct Matrix {
     kr: f64,
     kb: f64,

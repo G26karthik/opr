@@ -24,8 +24,8 @@ use std::{
 };
 use windows::{
     Win32::{
-        Storage::FileSystem::GetDiskFreeSpaceExW,
         Media::MediaFoundation::{MF_VERSION, MFShutdown, MFStartup},
+        Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{Com::CoIncrementMTAUsage, Performance::*, Threading::AvSetMmThreadCharacteristicsW},
     },
     core::{HSTRING, w},

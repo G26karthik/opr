@@ -258,8 +258,9 @@ impl CpuCapture for Capture {
         let damage = self.damaged()?;
         // A moved or changed cursor, or damage under it, means drawing it anew after the grab.
         let moved = self.show_cursor && self.cursor_moved()?;
-        let covered =
-            |c: &Cursor| c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| a.intersect(*d).is_some()));
+        let covered = |c: &Cursor| {
+            c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| a.intersect(*d).is_some()))
+        };
         let redraw = self.show_cursor && (self.all || moved || self.cursor.as_ref().is_some_and(covered));
         if redraw {
             self.erase_cursor();
