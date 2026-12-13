@@ -47,6 +47,17 @@ SCStream / SCContentFilter / SCFrameStatus.idle / pixelFormat / queueDepth 12.3;
 - Notarisation requires Developer ID + Apple Developer Program, USD 99/year (search result, developer.apple.com/programs). Free path: ship ad-hoc signed .dmg + README with the Open Anyway steps, plus `xattr -dr com.apple.quarantine`. Signing/notarising can run off-Mac with `apple-codesign` (rcodesign) 0.29.0, MPL-2.0, last release 2024-11-29 (stale; UNVERIFIED).
 - Layout: `OPR.app/Contents/{MacOS/opr,Info.plist,Resources}`, `.dmg` via `hdiutil`/`create-dmg` on a macOS CI runner. Universal binary via `lipo` of the two checked targets.
 
+### 1.7 What a real Mac showed (13 December 2026)
+GitHub's hosted Mac (macOS 15, virtual M2 Pro, 1024x768) records its own screen: `.github/workflows/macos-recording.yml` runs `packaging/macos/check.sh` and the bundled application, and keeps every picture.
+- Works: display, area, window, 60 frames per second, pause, the window closing while it is recorded, system sound, microphone, repair after `kill -9`, quitting in the middle of a recording, the shortcut, the toolbar staying out of the recording, the test suite.
+- Core Media fills an audio buffer list only if it is given the exact size it asks for; any other size, larger ones too, is error -12737.
+- `kVTCompressionPropertyKey_MaxKeyFrameInterval` has to be set, or the encoder adds a key frame about every 30 frames.
+- Apple's hardware encoder there offers no quantiser per frame. Its quality setting gave the same quantiser for scrolling text and for a moving picture: 0.2 gives 44, 0.3 gives 40, 0.4 gives 37, 0.5 gives 33, 0.56 gives 30, 0.62 gives 27, 0.69 gives 24, 0.75 gives 21, 0.81 gives 17, 0.9 gives 10.
+- Apple's software encoder has no quality setting (error -12900) and holds frames back until it has more; it gets a bit rate, and is asked for its frames.
+- Outside its bundle the application records silence from other programs without a bundle: `excludesCurrentProcessAudio` seems to compare bundle identifiers. Inside OPR.app the sound is there.
+- macOS 15 asks a second time, at the first recording, whether OPR may bypass the system's window picker.
+- **Not known:** the frame rate. A 4 ms sleep takes about 36 ms on the hosted Mac, also with `mach_wait_until`, so no program keeps 30 frames per second there. Also open: a real camera, Retina and several displays, Bluetooth headsets, HDR, macOS 13 and 14.
+
 ## 2. Linux
 
 ### 2.1 Capture

@@ -1,7 +1,11 @@
 //! Shell integration and the fallbacks of the systems that cannot keep a window out of the recording.
 
-use crate::{Error, Result, camera::CameraLayout, frame::Rect, video::Camera};
-use std::{path::Path, process::Command, sync::Arc};
+use crate::Result;
+#[cfg(target_os = "linux")]
+use crate::{Error, camera::CameraLayout, frame::Rect, video::Camera};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+use std::{path::Path, process::Command};
 
 const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
 
@@ -24,6 +28,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
     Some(s.f_bavail * s.f_frsize)
 }
 
+#[cfg(target_os = "linux")]
 pub fn float_window(_: u64) -> Result<()> {
     Ok(())
 }
@@ -46,10 +51,12 @@ pub fn check_media() -> Result<()> {
     Ok(())
 }
 
-/// There is no floating camera bubble here: on X11 and Wayland it would be recorded twice, and
-/// macOS has none yet. The camera is still recorded, and the stage shows where.
+/// There is no floating camera bubble on X11 and Wayland: it would be recorded twice. The camera is
+/// still recorded, and the stage shows where.
+#[cfg(target_os = "linux")]
 pub enum Preview {}
 
+#[cfg(target_os = "linux")]
 impl Preview {
     pub fn open(
         _: Arc<dyn Camera>,

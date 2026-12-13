@@ -201,17 +201,23 @@ unsafe fn stereo(sample: &CMSampleBuffer) -> std::result::Result<Vec<f32>, Strin
         // Room for 15 buffers; the list is 8 bytes of header and 16 per buffer, and 8-aligned.
         let mut storage = [0_u64; 32];
         let list = storage.as_mut_ptr().cast::<AudioBufferList>();
-        let mut block = ptr::null_mut();
-        // Flag 1: the buffers are 16-byte aligned, so reading them as f32 is sound.
+        let (mut size, mut block) = (0, ptr::null_mut());
+        // Core Media refuses any size but the exact one, so it is asked for that first.
         let status = sample.audio_buffer_list_with_retained_block_buffer(
+            &mut size,
             ptr::null_mut(),
-            list,
-            size_of_val(&storage),
+            0,
             None,
             None,
-            1,
-            &mut block,
+            0,
+            ptr::null_mut(),
         );
+        if status != 0 || size > size_of_val(&storage) {
+            return Err(format!("audio buffer list of {size} bytes: error {status}"));
+        }
+        // Flag 1: the buffers are 16-byte aligned, so reading them as f32 is sound.
+        let status =
+            sample.audio_buffer_list_with_retained_block_buffer(ptr::null_mut(), list, size, None, None, 1, &mut block);
         let _block = NonNull::new(block).map(|b| CFRetained::from_raw(b));
         if status != 0 {
             return Err(format!("audio buffer list: error {status}"));

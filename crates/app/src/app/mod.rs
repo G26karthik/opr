@@ -43,6 +43,9 @@ pub struct App {
     stage: RefCell<stage::Stage>,
     meter: RefCell<Option<meter::Meter>>,
     hotkeys: RefCell<Option<Hotkeys>>,
+    /// The key pressed last, without what Option makes of it: Option+R types ®.
+    #[cfg(target_os = "macos")]
+    key: RefCell<String>,
 }
 
 thread_local! {
@@ -83,6 +86,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         stage: RefCell::default(),
         meter: RefCell::new(None),
         hotkeys: RefCell::new(None),
+        #[cfg(target_os = "macos")]
+        key: RefCell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.start();
@@ -109,6 +114,10 @@ impl App {
         self.wire();
         // Looking at the application again is the moment to take a fresh picture of the screen.
         self.ui.window().on_winit_window_event(|_, event| {
+            #[cfg(target_os = "macos")]
+            if let slint::winit_030::winit::event::WindowEvent::KeyboardInput { event, .. } = event {
+                with_app(|app| app.key_pressed(event));
+            }
             if matches!(event, slint::winit_030::winit::event::WindowEvent::Focused(true)) {
                 #[cfg(target_os = "linux")]
                 with_app(|app| app.make_room_for_title_bar());
@@ -120,6 +129,7 @@ impl App {
             }
             slint::winit_030::EventResult::Propagate
         });
+        opr_engine::platform::on_quit(|| with_app(|app| app.wrap_up()));
         self.ui.window().on_close_requested(|| {
             let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
@@ -403,6 +413,7 @@ pub(crate) const BORDER_COLORS: [[u8; 3]; 8] = [
 fn native_id(window: &slint::Window) -> u64 {
     match HasWindowHandle::window_handle(&window.window_handle()).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64,
+        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as u64,
         _ => 0,
     }
 }

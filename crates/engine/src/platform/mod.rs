@@ -12,11 +12,14 @@
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
 //! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
 //! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;
-//!                                                          `area` is polled for the recorded region, `changed` gets each new layout
+//!                                                          `area` is polled for the recorded region, `changed` gets each new layout;
+//!                                                          on macOS opened and `set_layout` on the main thread (the UI thread), dropped on any
 //! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
 //! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo
 //! prioritize_thread()                                      best effort: this thread handles live media
+//! keep_awake() -> Awake                                    no sleep and no dark display until it is dropped
+//! on_quit(f)                                               `f` runs when the system ends the application without returning from its event loop
 //! free_space(&Path) -> Option<u64>                         bytes left on the volume
 //! open(&Path) / reveal(&Path)                              the default program / the file in a file manager
 //! copy_file(&Path) -> Result<()>                           the file itself on the clipboard
@@ -117,6 +120,17 @@ pub struct VideoRequest {
 /// The nearest directory of `path` that exists: the output file is not there yet.
 fn existing_dir(path: &std::path::Path) -> &std::path::Path {
     path.ancestors().find(|p| p.exists()).unwrap_or(std::path::Path::new("."))
+}
+
+/// The setting for a quantiser, between points measured at (quantiser, setting); flat beyond the first and the last.
+#[cfg(any(windows, target_os = "macos", test))]
+fn setting_for(table: &[(u8, f32)], qp: u8) -> f32 {
+    let at = table.partition_point(|p| p.0 <= qp);
+    match (at.checked_sub(1).map(|i| table[i]), table.get(at)) {
+        (Some((q0, v0)), Some(&(q1, v1))) => v0 + f32::from(qp - q0) / f32::from(q1 - q0) * (v1 - v0),
+        (Some((_, v)), None) | (None, Some(&(_, v))) => v,
+        (None, None) => unreachable!("a table is not empty"),
+    }
 }
 
 /// `source` on the desktop, given how the system finds displays and windows.

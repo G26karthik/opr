@@ -132,10 +132,11 @@ impl App {
     /// Photographs the source on a worker thread; our own window is left out of the picture.
     pub(super) fn refresh_stage(self: &Rc<Self>) {
         let Some(source) = self.source() else {
-            return self.stage_failed(if self.settings.borrow().source == SourceKind::Area {
-                "Choose the area to record."
-            } else {
-                "There is no window to show."
+            let devices = self.devices.borrow();
+            return self.stage_failed(match self.settings.borrow().source {
+                _ if devices.displays.is_empty() => &devices.no_displays,
+                SourceKind::Area => "Choose the area to record.",
+                _ => "There is no window to show.",
             });
         };
         let displays = self.devices.borrow().displays.clone();

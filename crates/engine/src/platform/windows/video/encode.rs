@@ -8,7 +8,10 @@ use super::{
 use crate::{
     Error, Result,
     frame::Nv12,
-    platform::windows::{MediaFoundation, pack},
+    platform::{
+        setting_for,
+        windows::{MediaFoundation, pack},
+    },
     video::{FrameHint, PacketSink, VideoPacket},
 };
 use std::{
@@ -134,16 +137,7 @@ fn effort(gpu: Option<&Gpu>) -> Option<u32> {
 
 /// The quality setting (0..=100) of the Microsoft encoder that gives a quantiser, measured at 1080p.
 fn quality_for(qp: u8) -> u32 {
-    const TABLE: [(u8, u32); 6] = [(16, 100), (19, 90), (24, 70), (30, 50), (36, 30), (41, 10)];
-    let at = TABLE.partition_point(|&(q, _)| q <= qp);
-    match (at.checked_sub(1).map(|i| TABLE[i]), TABLE.get(at)) {
-        (Some((q0, v0)), Some(&(q1, v1))) => {
-            let t = (qp - q0) as f32 / (q1 - q0) as f32;
-            (v0 as f32 + t * (v1 as f32 - v0 as f32)).round() as u32
-        }
-        (Some((_, v)), None) | (None, Some(&(_, v))) => v,
-        (None, None) => unreachable!("the table is not empty"),
-    }
+    setting_for(&[(16, 100.0), (19, 90.0), (24, 70.0), (30, 50.0), (36, 30.0), (41, 10.0)], qp).round() as u32
 }
 
 impl Encoder {

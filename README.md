@@ -62,7 +62,7 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 | Windows on ARM | Not yet built or run | The code has no x64-only parts |
 | Linux, X11 | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 on Xorg: screen, single window, one of two monitors (a split virtual screen), camera and system sound, started and stopped with the shortcut while another window had the focus; area capture, microphone and file copy to the clipboard in tests |
 | Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
-| macOS 13 and later (Apple silicon, Intel) | Compiled, not yet verified on real hardware | Builds; has not run on a Mac yet |
+| macOS 13 and later (Apple silicon, Intel) | Tested on a hosted virtual Mac | macOS 15 on Apple silicon: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |
 
 Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio.
@@ -80,7 +80,8 @@ Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not wit
 - Linux records with the software encoder OpenH264. A virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
 - Wayland asks for the screen again each time OPR starts; the permission is not stored.
-- macOS: Sequoia can ask again from time to time that you allow Screen Recording. This is unverified on a Mac.
+- macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
+  The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
 
 ## Benchmarks
 
@@ -112,6 +113,8 @@ cargo build --release -p opr
 
 The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder: sync
 clients slow the build down.
+
+On macOS make the bundle (below) and start that: the bare program records other programs without a bundle as silence.
 
 To make the release files yourself:
 

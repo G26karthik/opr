@@ -99,8 +99,7 @@ impl App {
         if phase == Phase::Idle {
             // Displays come and go; what is recorded must be what is connected now.
             self.refresh_displays();
-            // With no area yet, the selector comes first.
-            if !needs_area && let Some(problem) = self.cannot_start() {
+            if let Some(problem) = self.cannot_start(needs_area) {
                 self.notice(&problem);
                 return;
             }
@@ -108,7 +107,14 @@ impl App {
         self.dispatch(Event::Toggle { needs_area, countdown });
     }
 
-    fn cannot_start(&self) -> Option<String> {
+    fn cannot_start(&self, needs_area: bool) -> Option<String> {
+        if self.devices.borrow().displays.is_empty() {
+            return Some(self.devices.borrow().no_displays.clone());
+        }
+        // With no area yet, the selector comes first.
+        if needs_area {
+            return None;
+        }
         if self.source().is_none() {
             return Some("Choose a window to record first.".into());
         }

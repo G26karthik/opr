@@ -349,6 +349,7 @@ fn record_video(
     ready: SyncSender<Result<()>>,
 ) {
     platform::prioritize_thread();
+    let _awake = platform::keep_awake();
     let mut video = VideoLoop { shared, camera, packets, quality, fps, last_pts: -1 };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
         Ok(path) => path,

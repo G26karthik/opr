@@ -2,7 +2,7 @@
 //! everywhere, not only on the Mac that is missing from most developer machines.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use crate::{Error, Result, frame::Rect};
+use crate::{Error, Result, frame::Rect, platform::Display};
 
 /// Rectangles beyond this many are replaced by their bounding box: converting a few large areas
 /// is cheaper than keeping track of hundreds of small ones.
@@ -47,6 +47,31 @@ pub fn merge_dirty(seen: &mut Option<Vec<Rect>>, new: Option<Vec<Rect>>) {
     }
 }
 
+/// What the floating camera bubble needs to place itself: the scale of the display that holds the middle of the
+/// recorded area, and the height of the main display in points (AppKit counts up from its bottom edge).
+// shortcut: displays of different scales share one pixel space in which their rectangles can overlap; the first
+// that holds the centre wins. Upgrade when a desktop with mixed scales has been tried.
+pub fn placement(displays: &[Display], area: Rect) -> (f64, f64) {
+    let (cx, cy) = (area.x + area.w as i32 / 2, area.y + area.h as i32 / 2);
+    let holds = |d: &&Display| {
+        (d.rect.x..d.rect.x + d.rect.w as i32).contains(&cx) && (d.rect.y..d.rect.y + d.rect.h as i32).contains(&cy)
+    };
+    let main = displays.iter().find(|d| d.primary);
+    let scale = displays.iter().find(holds).or(main).map_or(1.0, |d| d.scale as f64);
+    (scale, main.map_or(0.0, |d| d.rect.h as f64 / d.scale as f64))
+}
+
+/// The AppKit origin, in points, of a sprite of `size` pixels whose top left corner lies at `top_left` pixels of the
+/// desktop. `main` is the height of the main display in points.
+pub fn to_appkit(top_left: (i32, i32), size: (u32, u32), scale: f64, main: f64) -> (f64, f64) {
+    (top_left.0 as f64 / scale, main - (top_left.1 as f64 + size.1 as f64) / scale)
+}
+
+/// The inverse of [`to_appkit`]: the top left corner in desktop pixels.
+pub fn from_appkit(origin: (f64, f64), size: (u32, u32), scale: f64, main: f64) -> (f64, f64) {
+    (origin.0 * scale, (main - origin.1) * scale - size.1 as f64)
+}
+
 /// Rewrites length-prefixed NAL units (AVCC, what VideoToolbox produces) as Annex B start codes.
 pub fn avcc_to_annexb(avcc: &[u8], length_size: usize, out: &mut Vec<u8>) -> Result<()> {
     let malformed = || Error::platform("Encoding video", "malformed H.264 sample");
@@ -74,10 +99,21 @@ pub fn push_parameter_sets(sets: &[&[u8]], out: &mut Vec<u8>) {
 }
 
 /// VideoToolbox's 0..=1 quality for an H.264 quantiser, for encoders without a per-frame quantiser.
-/// The slope is what the Media Foundation encoders showed (docs/research/windows.md: quality 50 is
-/// QP 30, 90 is QP 19); VideoToolbox itself has not been measured.
+/// Measured on an M2 with scrolling text and a moving picture, which agreed (docs/research/macos-linux.md).
 pub fn qp_to_quality(qp: u8) -> f32 {
-    ((46.0 - qp as f32) / 32.0).clamp(0.0, 1.0)
+    const MEASURED: [(u8, f32); 10] = [
+        (10, 0.9),
+        (17, 0.81),
+        (21, 0.75),
+        (24, 0.69),
+        (27, 0.62),
+        (30, 0.56),
+        (33, 0.5),
+        (37, 0.4),
+        (40, 0.3),
+        (44, 0.2),
+    ];
+    super::setting_for(&MEASURED, qp)
 }
 
 /// Nanoseconds of a Core Media time.
@@ -118,6 +154,31 @@ mod tests {
         assert_eq!(region_points(rect(200, 100, 1000, 600), 2.0), (100.0, 50.0, 500.0, 300.0));
         assert_eq!(pixels((800.5, 600.0), 2.0), (1601, 1200));
         assert_eq!(pixels((0.0, 1.0), 1.0), (2, 2));
+    }
+
+    #[test]
+    fn the_bubble_is_placed_from_the_top_left_of_pixels_to_the_bottom_left_of_points() {
+        // A Retina display 600 points tall: the sprite's bottom edge is 200 px (100 points) from the top.
+        assert_eq!(to_appkit((200, 100), (100, 100), 2.0, 600.0), (100.0, 500.0));
+        assert_eq!(from_appkit((100.0, 500.0), (100, 100), 2.0, 600.0), (200.0, 100.0));
+        // A display above the main one has negative pixel rows and AppKit coordinates beyond the main display's height.
+        assert_eq!(to_appkit((0, -1200), (100, 100), 2.0, 600.0), (0.0, 1150.0));
+    }
+
+    #[test]
+    fn the_bubble_takes_the_scale_of_the_display_with_the_area_and_the_height_of_the_main_one() {
+        let display = |id: &str, x, scale, primary| Display {
+            id: id.into(),
+            name: id.into(),
+            rect: rect(x, 0, 2000, 1200),
+            scale,
+            primary,
+        };
+        let displays = [display("a", 0, 2.0, true), display("b", 2000, 1.0, false)];
+        assert_eq!(placement(&displays, rect(2100, 100, 800, 600)), (1.0, 600.0));
+        assert_eq!(placement(&displays, rect(100, 100, 800, 600)), (2.0, 600.0));
+        assert_eq!(placement(&displays, rect(9000, 0, 10, 10)), (2.0, 600.0), "the main display, when none holds it");
+        assert_eq!(placement(&[], rect(0, 0, 10, 10)), (1.0, 0.0));
     }
 
     #[test]
@@ -170,8 +231,9 @@ mod tests {
 
     #[test]
     fn quantiser_maps_onto_the_quality_scale() {
-        assert_eq!(qp_to_quality(30), 0.5);
-        assert_eq!((qp_to_quality(0), qp_to_quality(51)), (1.0, 0.0));
+        assert_eq!(qp_to_quality(30), 0.56);
+        assert!((qp_to_quality(28) - 0.6).abs() < 0.001, "between two measured points");
+        assert_eq!((qp_to_quality(0), qp_to_quality(51)), (0.9, 0.2));
         assert!(qp_to_quality(20) > qp_to_quality(26));
     }
 
