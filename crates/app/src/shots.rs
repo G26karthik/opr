@@ -276,7 +276,7 @@ fn every_view_renders() {
     let tb = windows.0.borrow().last().unwrap().clone();
     let digits = |t: &str| strings(t.chars().map(String::from));
     for (scheme, dark) in [("light", false), ("dark", true)] {
-        main.global::<Theme>().set_dark(dark);
+        toolbar.global::<Theme>().set_dark(dark);
         let backdrop = if dark { [60, 70, 80] } else { [150, 170, 190] };
         let shoot = |name: &str, size: (u32, u32), scale: f32| {
             let shot = render(toolbar.window(), &tb, size, scale, backdrop);
@@ -286,6 +286,7 @@ fn every_view_renders() {
             }
         };
         toolbar.set_mode(2);
+        toolbar.set_muted(false);
         toolbar.set_time(digits("12:30"));
         toolbar.set_has_microphone(true);
         toolbar.set_has_camera(true);
