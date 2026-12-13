@@ -147,7 +147,7 @@ impl App {
     /// the height of the bar from the contents. Sent again now, the limits include the bar.
     #[cfg(target_os = "linux")]
     fn make_room_for_title_bar(&self) {
-        use slint::winit_030::{WinitWindowAccessor, winit::dpi::LogicalSize};
+        use slint::winit_030::winit::dpi::LogicalSize;
         let window = self.ui.window();
         let size = slint::LogicalSize::new(
             window.size().to_logical(window.scale_factor()).width,

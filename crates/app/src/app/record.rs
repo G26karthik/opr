@@ -14,7 +14,9 @@ use opr_engine::{
     platform::{self, VideoRequest},
     session::{Config, Recorder, Recording},
 };
-use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode};
+use slint::{
+    CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
+};
 use std::{path::Path, rc::Rc, thread, time::Duration};
 
 /// `id`, or the default microphone (the empty id) if the chosen one is not connected any more.
@@ -201,10 +203,15 @@ impl App {
         let fits = self.place_toolbar(mode);
         let _ = t.show();
         t.window().set_minimized(!fits);
-        self.recording
-            .borrow()
-            .float
-            .start(TimerMode::SingleShot, Duration::from_millis(60), || with_app(|app| app.float_toolbar()));
+        self.recording.borrow().float.start(TimerMode::SingleShot, Duration::from_millis(60), move || {
+            with_app(|app| {
+                app.float_toolbar();
+                // KDE ignores the request of a window that has not appeared yet, and Slint does not repeat it.
+                if !fits {
+                    app.toolbar.window().with_winit_window(|w| w.set_minimized(true));
+                }
+            });
+        });
     }
 
     /// Puts the toolbar at the top of a display. Where windows cannot be hidden from the recording
