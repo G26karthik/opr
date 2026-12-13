@@ -11,26 +11,20 @@ use openh264_sys2::{SEncParamExt, ENCODER_OPTION_SVC_ENCODE_PARAM_EXT};
 
 #[cfg(windows)]
 mod sys {
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct Ft {
-        lo: u32,
-        hi: u32,
-    }
-    extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn GetProcessTimes(h: isize, c: *mut Ft, e: *mut Ft, k: *mut Ft, u: *mut Ft) -> i32;
-        fn SetProcessAffinityMask(h: isize, mask: usize) -> i32;
-    }
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes, SetProcessAffinityMask},
+    };
+
     /// user+kernel CPU seconds of this process
     pub fn cpu_secs() -> f64 {
-        let (mut c, mut e, mut k, mut u) = (Ft::default(), Ft::default(), Ft::default(), Ft::default());
-        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
-        let t = |f: &Ft| ((f.hi as u64) << 32 | f.lo as u64) as f64 * 1e-7;
-        t(&k) + t(&u)
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        let _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+        let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 * 1e-7;
+        t(k) + t(u)
     }
     pub fn set_affinity(mask: usize) -> bool {
-        unsafe { SetProcessAffinityMask(GetCurrentProcess(), mask) != 0 }
+        unsafe { SetProcessAffinityMask(GetCurrentProcess(), mask) }.is_ok()
     }
 }
 #[cfg(not(windows))]
@@ -42,7 +36,6 @@ mod sys {
         false
     }
 }
-pub use sys::set_affinity;
 
 fn nv12_to_i420(nv: &[u8], w: usize, h: usize, out: &mut [u8]) {
     out[..w * h].copy_from_slice(&nv[..w * h]);
@@ -88,16 +81,17 @@ pub fn run(pos: &[String], flags: &HashMap<String, String>) {
         "buffer" => RateControlMode::Bufferbased,
         _ => RateControlMode::Quality,
     };
-    let (mut qmin, mut qmax): (u8, u8) = (g("qp-min", "0").parse().unwrap(), g("qp-max", "51").parse().unwrap());
-    if let Some(p) = flags.get("plan") {
-        let q: u8 = std::fs::read_to_string(p).expect("plan").lines().next().unwrap().split_whitespace().nth(2).unwrap().parse().unwrap();
-        qmin = q;
-        qmax = q;
-    }
+    // optional per-frame QP plan ("frame type qp" lines from "opr-bench plan"): QP range is re-pinned before each frame via
+    // ENCODER_OPTION_SVC_ENCODE_PARAM_EXT (OpenH264 does not reset/IDR for QP-range changes)
+    let plan: Option<Vec<u8>> = flags.get("plan").map(|p| std::fs::read_to_string(p).expect("plan").lines().map(|l| l.split_whitespace().nth(2).unwrap().parse().unwrap()).collect());
+    let (qmin, qmax): (u8, u8) = match &plan {
+        Some(plan) => (plan[0], plan[0]),
+        None => (g("qp-min", "0").parse().unwrap(), g("qp-max", "51").parse().unwrap()),
+    };
     let kbps: u32 = g("kbps", "5000").parse().unwrap();
     let gop: u32 = g("gop", "0").parse().unwrap();
     let toggle = |k: &str, d: bool| flags.get(k).map(|v| v != "0").unwrap_or(d);
-    let mut cfg = EncoderConfig::new()
+    let cfg = EncoderConfig::new()
         .usage_type(usage)
         .rate_control_mode(rc)
         .bitrate(BitRate::from_bps(kbps * 1000))
@@ -114,11 +108,8 @@ pub fn run(pos: &[String], flags: &HashMap<String, String>) {
             "low" => Complexity::Low,
             "high" => Complexity::High,
             _ => Complexity::Medium,
-        });
-    cfg = cfg.vui(if full { VuiConfig::bt709_full() } else { VuiConfig::bt709() });
-    // optional per-frame QP plan ("frame type qp" lines from "opr-bench plan"): QP range is re-pinned before each frame via
-    // ENCODER_OPTION_SVC_ENCODE_PARAM_EXT (OpenH264 does not reset/IDR for QP-range changes)
-    let plan: Option<Vec<u8>> = flags.get("plan").map(|p| std::fs::read_to_string(p).expect("plan").lines().map(|l| l.split_whitespace().nth(2).unwrap().parse().unwrap()).collect());
+        })
+        .vui(if full { VuiConfig::bt709_full() } else { VuiConfig::bt709() });
     let mut cur_qp: Option<u8> = None;
     let mut enc = Encoder::with_api_config(OpenH264API::from_source(), cfg).expect("encoder");
     let mut out = std::io::BufWriter::new(std::fs::File::create(g("out", "out.h264")).expect("out"));
@@ -158,11 +149,9 @@ pub fn run(pos: &[String], flags: &HashMap<String, String>) {
             FrameType::Skip => skipped += 1,
             _ => {}
         }
-        let before = bytes;
         let mut tmp = vec![];
         bs.write_vec(&mut tmp);
         bytes += tmp.len();
-        let _ = before;
         out.write_all(&tmp).unwrap();
     }
     out.flush().unwrap();
@@ -193,7 +182,7 @@ fn set_qp(enc: &mut Encoder, q: u8) {
 /// opr-bench affinity <hexmask> <cmd> [args..]: run cmd with the given CPU affinity mask (children inherit it).
 pub fn affinity(args: &[String]) -> ! {
     let mask = usize::from_str_radix(args[0].trim_start_matches("0x"), 16).expect("hex mask");
-    if !set_affinity(mask) {
+    if !sys::set_affinity(mask) {
         eprintln!("SetProcessAffinityMask failed");
         std::process::exit(3);
     }
