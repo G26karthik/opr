@@ -1,9 +1,11 @@
 //! Headless recorder through the real product path: `session::Recorder` with the screen and the
 //! system audio, as the application drives it. Used by crates/bench/scripts/live.py.
 //!
-//! `session [--display ID] [--fps 30] [--quality compact|automatic|high] [--software] [--out session.mp4]`
+//! `session [--display ID] [--camera ID] [--microphone ID] [--fps 30] [--quality compact|automatic|high]
+//! [--software] [--out session.mp4]`, or `session --list` for the IDs. Without `--display` the first display
+//! is recorded; an empty camera or microphone ID is the first device.
 //!
-//! Devices open when a line `go` arrives on stdin; the line `stop` ends the recording. Progress
+//! Screen and audio open when a line `go` arrives on stdin; the line `stop` ends the recording. Progress
 //! lines on stdout: `STARTED` (the first picture is recorded), `STOPPED <seconds>` (the file is
 //! complete, with the time `stop` took), `BACKEND <name>`.
 
@@ -22,13 +24,17 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let (mut display, mut fps, mut quality, mut software, mut output) =
-        (r"\\.\DISPLAY1".to_string(), 30, Quality::Automatic, false, PathBuf::from("session.mp4"));
+    let (mut display, mut camera, mut microphone) = (None, None, None);
+    let (mut fps, mut quality, mut software, mut output) =
+        (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
-            "--display" => display = value()?,
+            "--list" => return list(),
+            "--display" => display = Some(value()?),
+            "--camera" => camera = Some(value()?),
+            "--microphone" => microphone = Some(value()?),
             "--fps" => fps = value()?.parse().map_err(|e| format!("{e}"))?,
             "--quality" => {
                 quality = match value()?.as_str() {
@@ -43,6 +49,10 @@ fn run() -> Result<(), String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    let display = match display {
+        Some(id) => id,
+        None => platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id,
+    };
     let request = VideoRequest { source: Source::Display(display), quality, fps, cursor: false, software };
     let config = Config {
         output,
@@ -50,9 +60,9 @@ fn run() -> Result<(), String> {
         quality,
         countdown: Default::default(),
         video: Box::new(move || platform::open_video(&request)),
-        camera: None,
+        camera: camera.map(|id| platform::open_camera(&id)).transpose().map_err(|e| e.to_string())?,
         layout: CameraLayout::default(),
-        microphone: None,
+        microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id)) as _),
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
     };
@@ -70,5 +80,18 @@ fn run() -> Result<(), String> {
         eprintln!("warning: {warning}");
     }
     println!("FILES {}", recording.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(";"));
+    Ok(())
+}
+
+fn list() -> Result<(), String> {
+    for d in platform::displays().map_err(|e| e.to_string())? {
+        println!("display {}", d.id);
+    }
+    for d in platform::cameras().map_err(|e| e.to_string())? {
+        println!("camera {} {}", d.id, d.name);
+    }
+    for d in platform::microphones().map_err(|e| e.to_string())? {
+        println!("microphone {} {}", d.id, d.name);
+    }
     Ok(())
 }
