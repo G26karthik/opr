@@ -34,7 +34,6 @@ pub struct Live {
     recorder: Option<Recorder>,
     /// winit rewrites the window style whenever its flags change, so the tool-window style is applied after the show settles.
     float: Timer,
-    muted: bool,
     /// Numbers the opening of the recorder, so that one abandoned by the user can be told from the current one.
     start_id: u64,
     /// The warning the user closed, so that the same text does not return.
@@ -264,7 +263,6 @@ impl App {
         // Written before the recording starts, so that even a crash leaves a way to repair the file.
         self.update(|s| s.active = Some(output.clone()));
         self.flush();
-        self.recording.borrow_mut().muted = false;
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
         self.toolbar.set_has_microphone(s.microphone_on);
@@ -416,12 +414,11 @@ impl App {
     }
 
     fn toggle_mute(&self) {
-        let mut live = self.recording.borrow_mut();
-        live.muted = !live.muted;
-        if let Some(recorder) = &live.recorder {
-            recorder.mute_microphone(live.muted);
+        let muted = !self.toolbar.get_muted();
+        if let Some(recorder) = &self.recording.borrow().recorder {
+            recorder.mute_microphone(muted);
         }
-        self.toolbar.set_muted(live.muted);
+        self.toolbar.set_muted(muted);
     }
 
     /// Shows or hides the camera in the picture; the bubble follows.
