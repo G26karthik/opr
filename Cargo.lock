@@ -3612,7 +3612,6 @@ dependencies = [
  "global-hotkey",
  "opr-engine",
  "png",
- "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

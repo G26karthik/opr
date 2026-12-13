@@ -14,5 +14,9 @@ mod shots;
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
+    // A second start shows the first window instead of a second application.
+    if !opr_engine::platform::single_instance("OPR") {
+        return Ok(());
+    }
     app::run()
 }

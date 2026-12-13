@@ -23,6 +23,7 @@
 //! float_window(native handle) -> Result<()>                tool window: not recorded, not in the taskbar, never active
 //! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
 //! check_media() -> Result<()>                              the system libraries the media path loads on demand exist
+//! single_instance(window title) -> bool                    false if the application runs already, after bringing its window to the front
 //! ```
 
 use crate::frame::Rect;

@@ -34,6 +34,7 @@ component ShortcutKey inherits Rectangle {
     in property <int> index;
     in property <string> label;
     property <bool> capturing;
+    changed capturing => { State.capturing(root.capturing); }
     width: 150px;
     height: 36px;
     border-radius: 12px;

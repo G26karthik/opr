@@ -285,7 +285,7 @@ fn utf16(text: &[u16]) -> String {
 }
 
 /// The description in the executable's version resource, else the file name without extension.
-fn app_name(pid: u32) -> String {
+pub(super) fn app_name(pid: u32) -> String {
     let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
         return String::new();
     };

@@ -2,9 +2,12 @@
 //! lay out and paint; with `OPR_SHOTS=<folder>` it also writes them as PNG files for review.
 //! The pictures are synthetic: no real screen or camera is ever shown.
 
-use crate::{MainWindow, Page, Selector, State, Theme, Toolbar};
+use crate::{
+    MainWindow, Page, Selector, State, Theme, Toolbar,
+    app::{BORDER_COLORS, strings},
+};
 use slint::{
-    ComponentHandle, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+    ComponentHandle, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, VecModel,
     platform::{
         Platform, WindowAdapter, WindowEvent,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -24,10 +27,6 @@ impl Platform for Shared {
         self.0.0.borrow_mut().push(window.clone());
         Ok(window)
     }
-}
-
-fn strings(items: &[&str]) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(items.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
 }
 
 struct Shot {
@@ -134,34 +133,23 @@ fn every_view_renders() {
     main.show().unwrap();
     let adapter = windows.0.borrow()[0].clone();
     let st = main.global::<State>();
-    st.set_cameras(strings(&["Integrated Webcam", "OBS Virtual Camera"]));
-    st.set_microphones(strings(&["Microphone Array (Realtek High Definition Audio)", "USB headset"]));
+    st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));
+    st.set_microphones(strings(["Microphone Array (Realtek High Definition Audio)", "USB headset"]));
     st.set_hint("Ctrl+Alt+R".into());
     st.set_version("0.1.0".into());
     st.set_folder("C:\\Users\\student\\Videos\\OPR".into());
     st.set_folder_short("Videos\\OPR".into());
     st.set_corner(3);
-    st.set_presets(strings(&["Corner, small", "Big and round"]));
-    st.set_shortcuts(strings(&["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C"]));
-    st.set_shortcut_problems(strings(&["", "", "In use elsewhere. Pick another."]));
+    st.set_presets(strings(["Corner, small", "Big and round"]));
+    st.set_shortcuts(strings(["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C"]));
+    st.set_shortcut_problems(strings(["", "", "In use elsewhere. Pick another."]));
     st.set_border_colors(ModelRc::new(VecModel::from(
-        [
-            [255, 255, 255],
-            [17, 17, 17],
-            [255, 77, 79],
-            [255, 159, 26],
-            [255, 211, 61],
-            [52, 199, 89],
-            [47, 129, 247],
-            [163, 113, 247],
-        ]
-        .map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2]))
-        .to_vec(),
+        BORDER_COLORS.map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).to_vec(),
     )));
     st.set_stage(desktop());
     st.set_pic_x(0.0);
     st.set_pic_y(0.0);
-    st.set_source_items(strings(&["DELL U2723QE", "Built-in display"]));
+    st.set_source_items(strings(["DELL U2723QE", "Built-in display"]));
     st.set_source_name("DELL U2723QE".into());
     st.set_source_info("2560 \u{d7} 1440".into());
     st.set_file_name("Recording 2026-12-13 14.05.09".into());
@@ -230,13 +218,13 @@ fn every_view_renders() {
         st.set_source(1);
         st.set_source_name("Lecture 7: Eigenvalues and eigenvectors of symmetric matrices, final version (2)".into());
         st.set_source_info("1280 \u{d7} 720".into());
-        st.set_cameras(strings(&[]));
+        st.set_cameras(strings(Vec::<String>::new()));
         st.set_camera_on(false);
         st.set_strip_open(false);
         st.set_camera_on(false);
         st.set_bubble_visible(false);
         shoot("home-window-long-no-camera", 1.0);
-        st.set_cameras(strings(&["Integrated Webcam", "OBS Virtual Camera"]));
+        st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));
 
         st.set_source(2);
         st.set_source_name("No area chosen yet".into());
@@ -286,9 +274,7 @@ fn every_view_renders() {
     let toolbar = Toolbar::new().unwrap();
     toolbar.show().unwrap();
     let tb = windows.0.borrow().last().unwrap().clone();
-    let digits = |t: &str| {
-        ModelRc::new(VecModel::from(t.chars().map(|c| SharedString::from(c.to_string())).collect::<Vec<_>>()))
-    };
+    let digits = |t: &str| strings(t.chars().map(String::from));
     for (scheme, dark) in [("light", false), ("dark", true)] {
         main.global::<Theme>().set_dark(dark);
         let backdrop = if dark { [60, 70, 80] } else { [150, 170, 190] };
@@ -304,6 +290,7 @@ fn every_view_renders() {
         toolbar.set_has_microphone(true);
         toolbar.set_has_camera(true);
         toolbar.set_camera_shown(true);
+        toolbar.set_level(0.55);
         shoot("toolbar-recording", (400, 84), 1.0);
         shoot("toolbar-recording-200", (400, 84), 2.0);
         toolbar.set_time(digits("1:23:45"));

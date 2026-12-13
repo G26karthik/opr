@@ -1,13 +1,14 @@
 //! Displays, windows, cameras and microphones, and the camera that backs the preview bubble.
 
 use super::{App, on_ui, strings};
-use crate::List;
+use crate::{List, settings::SourceKind};
 use opr_engine::{
+    Error,
     camera::CameraLayout,
     platform::{self, Device, Display, Preview, Source, Window},
     video::Camera,
 };
-use std::{rc::Rc, sync::Arc, thread};
+use std::{mem, rc::Rc, sync::Arc, thread};
 
 #[derive(Default)]
 enum Slot {
@@ -65,6 +66,9 @@ impl App {
     }
 
     pub(super) fn start_workers(self: &Rc<Self>) {
+        if self.settings.borrow().source == SourceKind::Window {
+            self.refresh(List::Windows); // the windows of the last session are gone
+        }
         self.refresh(List::Cameras);
         self.refresh(List::Microphones);
         self.recover();
@@ -155,14 +159,20 @@ impl App {
             let s = self.settings.borrow();
             (s.camera_on, s.camera.clone())
         };
-        self.devices.borrow_mut().camera = if on { Slot::Opening(id.clone()) } else { Slot::Closed };
+        let old = mem::replace(
+            &mut self.devices.borrow_mut().camera,
+            if on { Slot::Opening(id.clone()) } else { Slot::Closed },
+        );
         self.sync_bubble();
-        if on {
-            thread::spawn(move || {
+        thread::spawn(move || {
+            // Closing a webcam waits for its driver, 0.3 to 0.5 s, for ever if the driver hangs; and the
+            // device must be free before it is opened again.
+            drop(old);
+            if on {
                 let opened = platform::open_camera(&id);
                 on_ui(move |app| app.camera_opened(id, opened));
-            });
-        }
+            }
+        });
     }
 
     fn camera_opened(self: &Rc<Self>, id: String, opened: opr_engine::Result<Arc<dyn Camera>>) {
@@ -174,6 +184,13 @@ impl App {
             Ok(camera) => {
                 self.devices.borrow_mut().camera = Slot::Open(camera);
                 self.sync_bubble();
+            }
+            // The camera that was chosen is unplugged: the default one takes its place.
+            Err(Error::DeviceLost(_)) if !id.is_empty() => {
+                self.update(|s| s.camera.clear());
+                self.push_devices();
+                self.notice("The camera you chose is not connected. The default camera is used.");
+                self.reopen_camera();
             }
             Err(e) => {
                 self.devices.borrow_mut().camera = Slot::Closed;
@@ -191,7 +208,7 @@ impl App {
         let camera = self.devices.borrow().camera();
         let source = self.source();
         let (Some(camera), Some(source), true) = (camera, source, active && self.settings.borrow().camera_on) else {
-            self.devices.borrow_mut().preview = None;
+            self.close_preview();
             return;
         };
         if matches!(&self.devices.borrow().preview, Some((current, _)) if *current == source) {
@@ -201,10 +218,18 @@ impl App {
         let followed = source.clone();
         let area = Box::new(move || platform::source_rect(&followed));
         let moved = Box::new(|layout| on_ui(move |app| app.bubble_moved(layout)));
-        self.devices.borrow_mut().preview = None;
+        self.close_preview();
         match Preview::open(camera, layout, area, moved) {
             Ok(preview) => self.devices.borrow_mut().preview = Some((source, preview)),
             Err(e) => self.notice(&e.to_string()),
+        }
+    }
+
+    /// Closing the bubble waits for its thread, so it is done away from the event loop.
+    fn close_preview(&self) {
+        let old = self.devices.borrow_mut().preview.take();
+        if old.is_some() {
+            thread::spawn(move || drop(old));
         }
     }
 

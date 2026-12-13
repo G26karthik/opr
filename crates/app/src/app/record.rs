@@ -1,6 +1,6 @@
 //! Starting, running and ending a recording: performs the effects of the state machine.
 
-use super::{App, native_id, on_ui, with_app};
+use super::{App, meter, native_id, on_ui, with_app};
 use crate::{
     controller::{COUNTDOWN, Done, Effect, Event, Phase},
     files,
@@ -12,8 +12,14 @@ use opr_engine::{
     platform::{self, VideoRequest},
     session::{Config, Recorder, Recording},
 };
-use slint::{ComponentHandle, PhysicalPosition, Timer, TimerMode};
-use std::{rc::Rc, thread, time::Duration};
+use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode};
+use std::{path::Path, rc::Rc, thread, time::Duration};
+
+/// `id`, or the default microphone (the empty id) if the chosen one is not connected any more.
+fn present(id: &str) -> &str {
+    let gone = !id.is_empty() && platform::microphones().is_ok_and(|list| list.iter().all(|d| d.id != id));
+    if gone { "" } else { id }
+}
 
 /// How often the recorder is asked for its status.
 const POLL: Duration = Duration::from_millis(220);
@@ -59,6 +65,13 @@ impl App {
             app.recording.borrow_mut().dismissed = Some(warning);
             app.toolbar.set_warning("".into());
         });
+        // Alt+F4 on the toolbar does what its button does: a recording is finished, never dropped.
+        let app = self.clone();
+        t.window().on_close_requested(move || {
+            let (stop, cancel) = (Event::Toggle { needs_area: false, countdown: false }, Event::Cancel);
+            app.dispatch(if app.toolbar.get_mode() == 2 { stop } else { cancel });
+            CloseRequestResponse::KeepWindowShown
+        });
         let app = self.clone();
         t.on_moved(move |dx, dy| {
             let window = app.toolbar.window();
@@ -69,11 +82,17 @@ impl App {
 
     /// The Record button or its shortcut.
     pub(super) fn toggle(self: &Rc<Self>) {
-        if self.flow.borrow().phase() == Phase::Idle
-            && let Some(problem) = self.cannot_start()
-        {
-            self.notice(&problem);
-            return;
+        let phase = self.flow.borrow().phase();
+        if phase == Phase::Picking || self.picking() {
+            return self.finish_pick(false);
+        }
+        if phase == Phase::Idle {
+            // Displays come and go; what is recorded must be what is connected now.
+            self.refresh_displays();
+            if let Some(problem) = self.cannot_start() {
+                self.notice(&problem);
+                return;
+            }
         }
         let s = self.settings.borrow();
         let event = Event::Toggle {
@@ -202,6 +221,8 @@ impl App {
             self.hide_main();
             self.show_toolbar(1, "Starting\u{2026}");
         }
+        // Hiding the camera is a moment in one recording, not a setting for the next.
+        self.update(|s| s.layout.visible = true);
         let (s, source, camera) = {
             let s = self.settings.borrow();
             let camera = s.camera_on.then(|| self.devices.borrow().camera()).flatten();
@@ -224,42 +245,45 @@ impl App {
         self.flush();
         self.recording.borrow_mut().muted = false;
         self.toolbar.set_muted(false);
+        self.toolbar.set_level(0.0);
         self.toolbar.set_has_microphone(s.microphone_on);
         self.toolbar.set_has_camera(camera.is_some());
-        self.toolbar.set_camera_shown(s.layout.visible);
-        let request = VideoRequest { source, quality: s.quality, fps: s.fps, cursor: s.cursor, software: false };
-        let microphone = s.microphone_on.then(|| {
-            let id = s.microphone.clone();
-            Box::new(move || platform::open_microphone(&id)) as opr_engine::session::OpenAudio
-        });
-        let system_audio =
-            s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio);
-        let config = Config {
-            output,
-            fps: s.fps,
-            quality: s.quality,
-            countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
-            video: Box::new(move || platform::open_video(&request)),
-            camera,
-            layout: s.layout,
-            microphone,
-            system_audio,
-            aac: Box::new(platform::aac_encoder),
-        };
+        self.toolbar.set_camera_shown(true);
         let id = {
             let mut live = self.recording.borrow_mut();
             live.start_id += 1;
             live.start_id
         };
+        let marker = output.clone();
         thread::spawn(move || {
+            // A microphone unplugged since the list was read is replaced by the default one, and the user is told.
+            let microphone = present(&s.microphone).to_owned();
+            let replaced = s.microphone_on && microphone != s.microphone;
+            let request = VideoRequest { source, quality: s.quality, fps: s.fps, cursor: s.cursor, software: false };
+            let config = Config {
+                output,
+                fps: s.fps,
+                quality: s.quality,
+                countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
+                video: Box::new(move || platform::open_video(&request)),
+                camera,
+                layout: s.layout,
+                microphone: s.microphone_on.then(|| {
+                    Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio
+                }),
+                system_audio: s
+                    .system_audio
+                    .then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
+                aac: Box::new(platform::aac_encoder),
+            };
             let started = Recorder::start(config);
-            on_ui(move |app| app.started(id, started));
+            on_ui(move |app| app.started(id, &marker, replaced, started));
         });
     }
 
-    fn started(self: &Rc<Self>, id: u64, started: EngineResult<Recorder>) {
+    fn started(self: &Rc<Self>, id: u64, output: &Path, replaced: bool, started: EngineResult<Recorder>) {
         if id != self.recording.borrow().start_id {
-            return self.discard(started);
+            return self.discard(output, started);
         }
         self.recording.borrow().countdown.stop();
         match started {
@@ -271,6 +295,12 @@ impl App {
                 drop(live);
                 self.show_time(Duration::ZERO);
                 self.toolbar.set_mode(2);
+                if replaced {
+                    self.update(|s| s.microphone.clear());
+                    self.push_devices();
+                    self.toolbar
+                        .set_warning("The microphone you chose is not connected. The default one records.".into());
+                }
                 self.dispatch(Event::Started(Ok(())));
             }
             Err(e) => {
@@ -282,9 +312,12 @@ impl App {
     }
 
     /// The user gave up while the recorder was opening: finish what the engine began and delete it.
-    fn discard(&self, started: EngineResult<Recorder>) {
-        self.update(|s| s.active = None);
-        self.flush();
+    fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
+        // A newer recording may have registered its own file by now.
+        if self.settings.borrow().active.as_deref() == Some(output) {
+            self.update(|s| s.active = None);
+            self.flush();
+        }
         if let Ok(recorder) = started {
             thread::spawn(move || {
                 if let Ok(Recording { files, .. }) = recorder.stop() {
@@ -302,6 +335,7 @@ impl App {
         self.float_toolbar();
         self.show_time(status.duration);
         self.toolbar.set_paused(status.paused);
+        self.toolbar.set_level(meter::smooth(self.toolbar.get_level(), status.level));
         let dismissed = self.recording.borrow().dismissed.clone();
         if let Some(warning) = status.warning.filter(|w| dismissed.as_ref() != Some(w)) {
             self.toolbar.set_warning(warning.into());
@@ -340,6 +374,17 @@ impl App {
             Err(e) => Err(format!("The recording could not be saved: {e}")),
         };
         self.dispatch(Event::Stopped(result));
+    }
+
+    /// Leaving the application while a recording runs finishes its file first.
+    pub(super) fn wrap_up(&self) {
+        let recorder = self.recording.borrow_mut().recorder.take();
+        if let Some(recorder) = recorder
+            && recorder.stop().is_ok()
+        {
+            self.update(|s| s.active = None);
+        }
+        self.flush();
     }
 
     /// The timer is a row of fixed-width digits, so that it does not shake while it counts.

@@ -31,6 +31,11 @@ pub fn set_capturable(_: u64, _: bool) -> Result<()> {
     Ok(())
 }
 
+/// No claim is made: starting twice is possible on these systems.
+pub fn single_instance(_: &str) -> bool {
+    true
+}
+
 pub fn check_media() -> Result<()> {
     Ok(())
 }

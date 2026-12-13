@@ -210,15 +210,9 @@ impl Reader for Stream {
         let (w, h) = (w as usize, h as usize);
         let stride = if format == PixelFormat::Yuy2 { w * 2 } else { w };
         let rows = if format == PixelFormat::Nv12 { h + h / 2 } else { h };
-        // A decoder may pad the luma plane (1080 lines as 1088); the chroma plane starts after the padding.
-        let luma_rows = if format == PixelFormat::Nv12 {
-            (picture.len / picture.pitch.unsigned_abs().max(1) * 2 / 3).max(h)
-        } else {
-            h
-        };
-        if picture.len < picture.pitch.unsigned_abs() * luma_rows.min(h) {
+        let Some(luma_rows) = luma_rows(format, h, picture.len / picture.pitch.unsigned_abs().max(1)) else {
             return Ok(None); // a truncated buffer
-        }
+        };
         let i = free_frame(pool, &self.out, stride * rows);
         let frame = Arc::get_mut(&mut pool[i]).expect("free_frame returns a frame nobody else holds");
         for (row, out) in frame.data.chunks_exact_mut(stride).enumerate() {
@@ -235,6 +229,14 @@ impl Drop for Stream {
         let _ = unsafe { self.source.Shutdown() };
         let _ = unsafe { self.activate.ShutdownObject() };
     }
+}
+
+/// The row where the chroma plane starts, if a buffer of `buffer_rows` rows holds the whole picture. A decoder
+/// may pad the luma plane (1080 lines as 1088), and the chroma plane starts after the padding.
+fn luma_rows(format: PixelFormat, h: usize, buffer_rows: usize) -> Option<usize> {
+    let nv12 = format == PixelFormat::Nv12;
+    let luma = if nv12 { (buffer_rows * 2 / 3).max(h) } else { h };
+    (buffer_rows >= luma + if nv12 { h / 2 } else { 0 }).then_some(luma)
 }
 
 /// A frame of this size that no consumer holds any more, or a new one. Consumers keep at most a
@@ -437,6 +439,17 @@ mod tests {
         assert_eq!(pick(&[m(Other, 640, 480, 30.0), m(Nv12, 640, 480, 30.0)]), 1);
         assert_eq!(pick(&[m(Other, 3840, 2160, 30.0), m(Other, 1920, 1080, 60.0)]), 1);
         assert_eq!(super::pick(&[]), None);
+    }
+
+    #[test]
+    fn a_buffer_must_hold_the_chroma_rows_too() {
+        use PixelFormat::*;
+        assert_eq!(luma_rows(Nv12, 1080, 1620), Some(1080));
+        assert_eq!(luma_rows(Nv12, 1080, 1632), Some(1088), "padded luma");
+        assert_eq!(luma_rows(Nv12, 1080, 1080), None, "luma only");
+        assert_eq!(luma_rows(Nv12, 720, 1079), None);
+        assert_eq!(luma_rows(Yuy2, 720, 720), Some(720));
+        assert_eq!(luma_rows(Yuy2, 720, 719), None);
     }
 
     /// The only device here is the laptop camera; without one (CI) the test has nothing to check.

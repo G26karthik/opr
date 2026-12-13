@@ -104,8 +104,7 @@ impl App {
 
     fn delete(self: &Rc<Self>) {
         let Some(done) = self.result.borrow_mut().0.take() else { return };
-        let failed = done.files.iter().find_map(|f| fs::remove_file(f).err());
-        if let Some(e) = failed {
+        if let Err(e) = files::delete(&done.files) {
             self.result.borrow_mut().0 = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
@@ -121,20 +120,22 @@ impl App {
         self.sync_meter();
     }
 
-    /// At start: finishes the recording that was running when the application died.
+    /// At start: finishes the recording that was running when the application died, with the files that
+    /// continue it. The marker stays if that fails, so that the next start tries again.
     pub(super) fn recover(self: &Rc<Self>) {
         let Some(path) = self.settings.borrow().active.clone() else { return };
         thread::spawn(move || {
-            let repaired = if path.exists() { mp4::recover(&path).map(Some) } else { Ok(None) };
-            on_ui(move |app| {
-                app.update(|s| s.active = None);
-                match repaired {
-                    Ok(Some(_)) => {
-                        app.show_result(Done { files: vec![path], duration: None, notice: None, recovered: true });
+            let files = files::parts(&path);
+            let repaired = files.iter().map(|f| mp4::recover(f)).collect::<opr_engine::Result<Vec<_>>>();
+            on_ui(move |app| match repaired {
+                // A file that was complete needed nothing, and then there is nothing to announce.
+                Ok(fixed) => {
+                    app.update(|s| s.active = None);
+                    if fixed.contains(&true) {
+                        app.show_result(Done { files, duration: None, notice: None, recovered: true });
                     }
-                    Ok(None) => {}
-                    Err(e) => app.notice(&format!("The last recording could not be repaired: {e}")),
                 }
+                Err(e) => app.notice(&format!("The last recording could not be repaired: {e}")),
             });
         });
     }

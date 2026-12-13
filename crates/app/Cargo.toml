@@ -12,7 +12,6 @@ opr-engine = { path = "../engine" }
 slint = { version = "1.19.1", default-features = false, features = [
     "std", "backend-winit", "unstable-winit-030", "renderer-software", "software-renderer-path", "accessibility", "compat-1-2", "raw-window-handle-06",
 ] }
-raw-window-handle = "0.6"
 global-hotkey = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

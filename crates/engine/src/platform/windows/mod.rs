@@ -12,7 +12,7 @@ pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use preview::Preview;
-pub use shell::{check_media, copy_file, float_window, open, reveal, set_capturable};
+pub use shell::{check_media, copy_file, float_window, open, reveal, set_capturable, single_instance};
 pub use sources::{displays, screenshot, source_rect, windows};
 pub use video::open_video;
 

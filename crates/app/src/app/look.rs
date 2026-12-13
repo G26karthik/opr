@@ -3,7 +3,7 @@
 use super::{App, strings, with_app};
 use crate::{
     Page, files,
-    hotkeys::{self, ACTIONS},
+    hotkeys::{self, ACTIONS, Action},
     settings::Preset,
     shapes::{self, CHOICES, Choice},
 };
@@ -43,6 +43,8 @@ impl App {
         st.on_capture_shortcut(move |i, key, ctrl, alt, shift, meta| {
             app.capture_shortcut(i, &key, [ctrl, alt, shift, meta])
         });
+        let app = self.clone();
+        st.on_capturing(move |on| app.suspend_shortcuts(on));
     }
 
     fn pick_shape(self: &Rc<Self>, index: i32) {
@@ -187,15 +189,26 @@ impl App {
         true
     }
 
+    /// While a new shortcut is typed, the old ones must not fire.
+    fn suspend_shortcuts(&self, on: bool) {
+        if let Some(h) = self.hotkeys.borrow_mut().as_mut() {
+            h.suspend(on);
+        }
+        self.apply_shortcuts();
+    }
+
     /// Registers the shortcuts and shows which one could not be.
     pub(super) fn apply_shortcuts(&self) {
         let shortcuts = self.settings.borrow().shortcuts.clone();
-        let problems = self.hotkeys.borrow_mut().as_mut().map(|h| h.apply(&shortcuts)).unwrap_or_default();
+        let problems = self.hotkeys.borrow_mut().as_mut().map(|h| h.apply(&shortcuts));
         let st = self.state();
+        let problems = problems.unwrap_or_default();
         st.set_shortcuts(strings(ACTIONS.map(|a| shortcuts.get(a).to_string())));
         st.set_shortcut_problems(strings(
             ACTIONS.map(|a| problems.iter().find(|p| p.0 == a).map(|p| p.1.clone()).unwrap_or_default()),
         ));
-        st.set_hint(shortcuts.record.into());
+        // A shortcut that does not work is not advertised under the button.
+        let works = self.hotkeys.borrow().is_some() && !problems.iter().any(|p| p.0 == Action::Record);
+        st.set_hint(if works { shortcuts.record } else { String::new() }.into());
     }
 }

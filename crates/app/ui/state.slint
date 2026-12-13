@@ -89,6 +89,8 @@ export global State {
     callback apply-preset(int);
     callback delete-preset(int);
     callback capture-shortcut(int, string, bool, bool, bool, bool) -> bool;
+    // The user starts or stops typing a shortcut, during which no shortcut may fire.
+    callback capturing(bool);
     callback stroke-start();
     callback stroke-to(float, float);
     callback stroke-clear();
