@@ -131,7 +131,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-On Linux, run the tests under a virtual X server: `xvfb-run -a cargo test --workspace` (not in WSL as it is: WSLg
+On Linux, run the tests under a virtual X server: `xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace` (not in WSL as it is: WSLg
 keeps `/tmp/.X11-unix` read-only, so the X11 tests fail to connect). Tests that decode a recording need `ffmpeg`. Some tests need
 a live PipeWire source or a tone to play; they are skipped unless their environment variable is set (see the
 test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.

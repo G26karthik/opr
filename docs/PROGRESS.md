@@ -26,5 +26,5 @@ Resume here. Update after every step.
 ## Conventions
 - Build outside OneDrive: `CARGO_TARGET_DIR=~/.cache/opr-target/<name>`; at most 4 jobs, the owner uses this computer.
 - Linux tests in WSL need an X server with its own socket directory: `XDG_SESSION_TYPE=x11 unshare -Urm bash -c
-  'mount -t tmpfs none /tmp/.X11-unix && xvfb-run -a cargo test --workspace'`.
+  'mount -t tmpfs none /tmp/.X11-unix && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace'`.
 - No push, release or publication without the owner's approval. No AI attribution in commits.
