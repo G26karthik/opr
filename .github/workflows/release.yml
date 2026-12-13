@@ -21,6 +21,9 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.0'
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   licences:
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +40,7 @@ jobs:
           path: THIRD-PARTY-LICENSES.md
 
   build:
-    needs: licences
+    needs: [ci, licences]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -86,8 +89,6 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          # The zip has to run on a Windows install without the Visual C++ runtime.
-          RUSTFLAGS: ${{ matrix.kind == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked -p opr --target "$TARGET"
       - name: Package
         shell: bash
