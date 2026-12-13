@@ -137,7 +137,7 @@ a live PipeWire source or a tone to play; they are skipped unless their environm
 test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.
 
 To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
-To regenerate the third-party licence list, install `cargo-about` 0.9.3 and run
+To regenerate the third-party licence list, install `cargo-about` 0.9.3 (with `--features cli`) and run
 `cargo about generate -c packaging/about.toml -o THIRD-PARTY-LICENSES.md packaging/third-party.hbs`.
 
 ## Architecture
