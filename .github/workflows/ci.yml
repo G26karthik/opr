@@ -33,7 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Minutes of a hosted Mac count ten times on a private repository: not on every push, but on
+        # pull requests, releases and when started by hand.
+        os: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'branch' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

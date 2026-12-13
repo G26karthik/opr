@@ -1,60 +1,72 @@
 # Records the real screen of a hosted Mac, whose image allows screen recording for the runner.
 # The recordings and pictures are kept as artifacts: look at them, a green job alone is not proof.
+# Minutes of a hosted Mac count ten times on a private repository, so it runs on one system unless asked.
 name: macOS recording
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner image
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26, macos-15-intel]
+      tests:
+        description: Run the test suite and clippy as well
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
+env:
+  # The full link-time optimisation of a release costs minutes and changes nothing that is checked here.
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_INCREMENTAL: 0
+
 jobs:
   record:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: brew install ffmpeg
-      - run: cargo build --release --locked -p opr -p opr-engine --bin opr --example session
-      - name: Devices
+      - name: Computer
         run: |
-          mkdir out
-          sw_vers
+          sw_vers; csrutil status; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
           system_profiler SPDisplaysDataType SPAudioDataType SPCameraDataType
-          target/release/examples/session --list | tee out/devices.txt
-      - name: Record with the hardware and with the software encoder
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access" || true
+      - name: Build
+        run: cargo build --release --locked -p opr -p opr-engine --bin opr --example session
+      - name: Tools
+        run: brew install -q ffmpeg
+      - name: Clippy and tests
+        if: inputs.tests && !cancelled()
         run: |
-          ffplay -v error -f lavfi "testsrc2=size=960x540:rate=30[out0];sine=frequency=440[out1]" &
-          player=$!
-          sleep 3
-          screencapture -x out/screen.png || true
-          for mode in "" --software; do
-            name=out/recording$mode.mp4
-            { echo go; sleep 12; echo stop; } | target/release/examples/session $mode --out "$name" | tee "$name.txt"
-            ffprobe -v error -count_frames -show_entries stream=codec_name,profile,width,height,nb_read_frames,duration -of json "$name" | tee "$name.json"
-            ffmpeg -v error -xerror -i "$name" -f null -
-            ffmpeg -v error -ss 5 -i "$name" -frames:v 1 -y "$name.png"
-            ffmpeg -hide_banner -i "$name" -af volumedetect -vn -f null - 2>&1 | grep -F volume | tee "$name.volume.txt" || true
-            frames=$(ffprobe -v error -select_streams v -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$name")
-            test "${frames%,}" -ge 100
-          done
-          kill "$player"
-      - name: The app opens
+          cargo test --release --workspace --locked
+          cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      - name: Record
+        if: "!cancelled()"
+        run: bash packaging/macos/check.sh out
+      - name: Bundle and first start without permissions
+        if: "!cancelled()"
         run: |
-          target/release/opr 2> out/app.txt &
-          app=$!
+          touch THIRD-PARTY-LICENSES.md
+          sh packaging/macos/bundle.sh target/release/opr 0.1.0 check out/dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/opr-dmg out/dmg/*.dmg
+          cp -R /tmp/opr-dmg/OPR.app /tmp/OPR.app
+          codesign --verify --strict --verbose=2 /tmp/OPR.app
+          open /tmp/OPR.app
           sleep 8
-          screencapture -x out/app.png || true
-          ps -o rss=,%cpu= -p "$app" | tee out/app-memory.txt
-          kill "$app"
+          screencapture -x out/bundle.png
+          pgrep -x opr
+          pkill -x opr || true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: recording-${{ matrix.os }}
+          name: recording-${{ inputs.os }}
           path: out
+          retention-days: 7

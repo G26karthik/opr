@@ -1,16 +1,18 @@
 //! Headless recorder through the real product path: `session::Recorder` with the screen and the
 //! system audio, as the application drives it. Used by crates/bench/scripts/live.py.
 //!
-//! `session [--display ID] [--camera ID] [--microphone ID] [--fps 30] [--quality compact|automatic|high]
-//! [--software] [--out session.mp4]`, or `session --list` for the IDs. Without `--display` the first display
-//! is recorded; an empty camera or microphone ID is the first device.
+//! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
+//! [--quality compact|automatic|high] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! a source the first display is recorded; an empty camera or microphone ID is the first device.
 //!
-//! Screen and audio open when a line `go` arrives on stdin; the line `stop` ends the recording. Progress
+//! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
+//! line `stop` ends the recording. Progress
 //! lines on stdout: `STARTED` (the first picture is recorded), `STOPPED <seconds>` (the file is
 //! complete, with the time `stop` took), `BACKEND <name>`.
 
 use opr_engine::{
     camera::CameraLayout,
+    frame::Rect,
     platform::{self, Quality, Source, VideoRequest},
     session::{Config, Recorder},
 };
@@ -24,7 +26,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let (mut display, mut camera, mut microphone) = (None, None, None);
+    let (mut source, mut camera, mut microphone) = (None, None, None);
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let mut args = std::env::args().skip(1);
@@ -32,7 +34,9 @@ fn run() -> Result<(), String> {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--list" => return list(),
-            "--display" => display = Some(value()?),
+            "--display" => source = Some(Source::Display(value()?)),
+            "--window" => source = Some(Source::Window(value()?.parse().map_err(|e| format!("{e}"))?)),
+            "--region" => source = Some(region(&value()?).ok_or("--region needs DISPLAY,X,Y,W,H")?),
             "--camera" => camera = Some(value()?),
             "--microphone" => microphone = Some(value()?),
             "--fps" => fps = value()?.parse().map_err(|e| format!("{e}"))?,
@@ -49,11 +53,13 @@ fn run() -> Result<(), String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    let display = match display {
-        Some(id) => id,
-        None => platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id,
+    let source = match source {
+        Some(source) => source,
+        None => {
+            Source::Display(platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id)
+        }
     };
-    let request = VideoRequest { source: Source::Display(display), quality, fps, cursor: false, software };
+    let request = VideoRequest { source, quality, fps, cursor: false, software };
     let config = Config {
         output,
         fps,
@@ -72,7 +78,14 @@ fn run() -> Result<(), String> {
     let recorder = Recorder::start(config).map_err(|e| e.to_string())?;
     println!("STARTED");
     println!("BACKEND {}", recorder.status().backend);
-    lines.find(|l| l.trim() == "stop");
+    for line in lines {
+        match line.trim() {
+            "pause" => recorder.pause(),
+            "resume" => recorder.resume(),
+            "stop" => break,
+            _ => {}
+        }
+    }
     let began = Instant::now();
     let recording = recorder.stop().map_err(|e| e.to_string())?;
     println!("STOPPED {:.3}", began.elapsed().as_secs_f64());
@@ -83,9 +96,20 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn region(text: &str) -> Option<Source> {
+    let mut parts = text.split(',');
+    let display = parts.next()?.to_owned();
+    let n: Vec<u32> = parts.map_while(|p| p.parse().ok()).collect();
+    let [x, y, w, h] = n[..] else { return None };
+    Some(Source::Region(display, Rect { x: x as i32, y: y as i32, w, h }))
+}
+
 fn list() -> Result<(), String> {
     for d in platform::displays().map_err(|e| e.to_string())? {
-        println!("display {}", d.id);
+        println!("display {} {} {:?} scale {}", d.id, d.name, d.rect, d.scale);
+    }
+    for w in platform::windows().map_err(|e| e.to_string())? {
+        println!("window {} {} / {}", w.id, w.app, w.title);
     }
     for d in platform::cameras().map_err(|e| e.to_string())? {
         println!("camera {} {}", d.id, d.name);
