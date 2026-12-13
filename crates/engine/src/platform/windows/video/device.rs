@@ -35,10 +35,11 @@ pub(super) struct Gpu {
 
 impl Gpu {
     pub fn on(adapter: &IDXGIAdapter1) -> Result<Self> {
-        let desc = unsafe { adapter.GetDesc1() }.map_err(fail("Reading the graphics adapter"))?;
+        let err = fail("Reading the graphics adapter");
+        let desc = unsafe { adapter.GetDesc1() }.map_err(&err)?;
         // VIDEO_SUPPORT lets the hardware encoder share the device.
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-        let adapter = adapter.cast::<IDXGIAdapter>().map_err(fail("Reading the graphics adapter"))?;
+        let adapter = adapter.cast::<IDXGIAdapter>().map_err(err)?;
         let (dev, ctx) = create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN, flags)?;
         Ok(Self { dev, ctx, name: wide(&desc.Description), vendor: desc.VendorId, luid: Some(desc.AdapterLuid) })
     }
@@ -71,10 +72,10 @@ fn create(
             Some(&mut ctx),
         )
     }
-    .map_err(fail)?;
+    .map_err(&fail)?;
     let (dev, ctx) = (dev.expect("set on success"), ctx.expect("set on success"));
     // The capture and the encoder use the device from their own threads.
-    let guard = dev.cast::<ID3D11Multithread>().map_err(self::fail("Creating the Direct3D device"))?;
+    let guard = dev.cast::<ID3D11Multithread>().map_err(fail)?;
     let _ = unsafe { guard.SetMultithreadProtected(true) };
     Ok((dev, ctx))
 }
@@ -89,11 +90,11 @@ pub(super) struct Output {
 
 fn outputs() -> Result<Vec<Output>> {
     let fail = fail("Listing the displays");
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(fail)?;
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(&fail)?;
     let mut found = Vec::new();
     for adapter in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
         for output in (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()) {
-            let desc = unsafe { output.GetDesc() }.map_err(self::fail("Listing the displays"))?;
+            let desc = unsafe { output.GetDesc() }.map_err(&fail)?;
             found.push(Output { adapter: adapter.clone(), monitor: desc.Monitor, name: wide(&desc.DeviceName) });
         }
     }
