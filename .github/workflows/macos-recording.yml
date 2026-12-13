@@ -42,8 +42,23 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p opr -p opr-engine --bin opr --example session --example bubble
       - name: Tools
+        timeout-minutes: 6
         run: |
-          brew install -q ffmpeg cliclick
+          if [ "$(uname -m)" = x86_64 ]; then
+            # Homebrew has no ffmpeg for Intel any more and would compile it for longer than the job may take.
+            mkdir -p /tmp/tools
+            while read -r name sum; do
+              curl -sfL -o "/tmp/$name.zip" "https://evermeet.cx/ffmpeg/$name-9.1.zip"
+              echo "$sum  /tmp/$name.zip" | shasum -a 256 -c
+              unzip -q "/tmp/$name.zip" -d /tmp/tools
+            done <<< "ffmpeg 9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a
+          ffprobe fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918
+          ffplay b5916ccd0058834e8de7f069ecb51258a57088e1a3b518909c0d2a28f1a12bca"
+            echo /tmp/tools >> "$GITHUB_PATH"
+            brew install -q cliclick
+          else
+            brew install -q ffmpeg cliclick
+          fi
           python3 -m venv /tmp/v
           /tmp/v/bin/pip install -q pillow numpy scipy
       - name: Clippy and tests
