@@ -27,6 +27,10 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 
 pub struct Scheduler {
+    /// Shortest average distance between two frames.
+    step: i64,
+    /// When the next frame is due at the full frame rate.
+    next: i64,
     base_qp: u8,
     /// QP of the newest frame.
     last_qp: u8,
@@ -54,6 +58,8 @@ impl Scheduler {
         };
         let cap = bits_per_pixel * (w * h * fps) as f64;
         Self {
+            step: 1000 * MS / fps as i64,
+            next: 0,
             base_qp,
             last_qp: base_qp,
             cap,
@@ -65,6 +71,13 @@ impl Scheduler {
             gop: 0,
             max_gop: gop_seconds * fps,
         }
+    }
+
+    /// How long from `now` no new frame is needed. A frame may come up to half a step early: content
+    /// with the same frame rate as the recording arrives with jitter, and a strict clock would then
+    /// record some of its frames twice and miss others.
+    pub fn rest(&self, now: i64) -> i64 {
+        (self.next - self.step / 2 - now).max(0)
     }
 
     /// `now` is media time. Returns `None` when the tick needs no frame.
@@ -82,6 +95,7 @@ impl Scheduler {
             return None;
         }
         self.last_frame = Some(now);
+        self.next = self.next.max(now) + self.step;
         self.gop += 1;
         if key {
             self.last_key = now;
@@ -120,6 +134,27 @@ mod tests {
             }
         }
         frames
+    }
+
+    #[test]
+    fn content_at_the_recording_rate_is_kept_whole_and_faster_content_is_thinned_evenly() {
+        // (distance of the content's frames in us, jitter in us, share of them that is recorded)
+        for (distance, jitter, share) in [(33_333, 8_000, 1.0), (16_667, 3_000, 0.5), (6_944, 500, 0.208)] {
+            let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+            let (mut recorded, mut now) = (Vec::new(), 0);
+            for i in 0..3000 {
+                let arrival = (i * distance + (i * 7919) % jitter) * 1000;
+                if arrival >= now + s.rest(now) {
+                    now = arrival;
+                    s.tick(now, true).unwrap();
+                    recorded.push(now / 1000);
+                }
+            }
+            let part = recorded.len() as f64 / 3000.0;
+            assert!((part - share).abs() < 0.01, "{distance}: {part}");
+            let gaps: Vec<_> = recorded.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(gaps.iter().all(|g| (15_000..50_000).contains(g)), "{distance}: {:?}", gaps.iter().max());
+        }
     }
 
     #[test]

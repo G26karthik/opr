@@ -1,12 +1,21 @@
 //! Audio contracts and the mixer. Everything is 48 kHz interleaved stereo f32.
 
-use crate::Result;
+use crate::{Result, platform::Quality};
 use std::collections::VecDeque;
 
 pub const RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// Sample frames per AAC packet.
 pub const AAC_FRAME: usize = 1024;
+
+/// Bits per second of the stereo sound track.
+pub fn bitrate(quality: Quality) -> u32 {
+    match quality {
+        Quality::Compact => 96_000,
+        Quality::Automatic => 128_000,
+        Quality::High => 160_000,
+    }
+}
 
 /// A running microphone or system-audio capture.
 pub trait AudioInput: Send {
@@ -21,6 +30,53 @@ pub trait AacEncoder {
     /// Takes exactly `AAC_FRAME` sample frames; emits zero or more raw AAC packets.
     fn encode(&mut self, pcm: &[f32], out: &mut Vec<Vec<u8>>) -> Result<()>;
     fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()>;
+}
+
+/// Replaces packets that hold only silence. Constant-bitrate encoders spend as much on silence as
+/// on music: 58 MB per hour while system audio is recorded and nothing plays.
+pub struct Silence {
+    /// Encoder delay in samples.
+    priming: i64,
+    /// Whether each of the newest blocks was silent; the last one has number `blocks - 1`.
+    recent: VecDeque<bool>,
+    blocks: i64,
+    packets: i64,
+}
+
+impl Silence {
+    /// A stereo AAC-LC frame without any spectrum.
+    const PACKET: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+    const REMEMBERED: usize = 64;
+
+    pub fn new(priming: u32) -> Self {
+        Self { priming: priming.into(), recent: VecDeque::new(), blocks: 0, packets: 0 }
+    }
+
+    /// Notes a block on its way into the encoder.
+    pub fn block(&mut self, pcm: &[f32]) {
+        // Half a step of the 16-bit samples that encoders take.
+        self.recent.push_back(pcm.iter().all(|s| s.abs() < 1.5e-5));
+        self.blocks += 1;
+        if self.recent.len() > Self::REMEMBERED {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Passes a packet from the encoder on, or the silent one in its place.
+    pub fn packet(&mut self, data: Vec<u8>) -> Vec<u8> {
+        let frame = AAC_FRAME as i64;
+        // The transform of packet n covers two frames; one more on each side stays untouched, so that
+        // the encoder's neighbouring windows fit together.
+        let start = (self.packets - 1) * frame - self.priming;
+        self.packets += 1;
+        let oldest = self.blocks - self.recent.len() as i64;
+        let silent = |block: i64| match usize::try_from(block - oldest) {
+            Ok(i) => self.recent.get(i).copied().unwrap_or(false),
+            Err(_) => block < 0, // before the recording
+        };
+        let mut covered = start.div_euclid(frame)..=(start + 4 * frame - 1).div_euclid(frame);
+        if covered.all(silent) { Self::PACKET.to_vec() } else { data }
+    }
 }
 
 /// Places the blocks of several sources on the media timeline and sums them.
@@ -191,9 +247,90 @@ fn limit(x: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use std::f64::consts::TAU;
+    use std::{f64::consts::TAU, io::Write, process::Command};
+
+    const CHIRP: usize = 4096;
+    const BLOCKS: usize = 48;
+    /// The first and the last stretch of the stream are where encoders lose samples.
+    const AT: [usize; 2] = [0, BLOCKS * AAC_FRAME - CHIRP];
+
+    fn chirp() -> Vec<f32> {
+        (0..CHIRP)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                0.5 * (std::f32::consts::TAU * (500.0 * t + 0.5 * 40_000.0 * t * t)).sin()
+            })
+            .collect()
+    }
+
+    /// Wraps raw AAC-LC 48 kHz stereo packets in ADTS so that ffmpeg can decode them.
+    fn adts(packets: &[Vec<u8>]) -> Vec<u8> {
+        let mut file = Vec::new();
+        for p in packets {
+            let n = p.len() + 7;
+            file.extend([0xFF, 0xF1, 0x4C, 0x80 | (n >> 11) as u8, (n >> 3) as u8, (n << 5) as u8 | 0x1F, 0xFC]);
+            file.extend(p);
+        }
+        file
+    }
+
+    /// Encodes a chirp at the start and one at the end, decodes with ffmpeg, and checks that both come
+    /// back intact, exactly `priming` samples late, and that the silence between them costs nothing.
+    pub fn check_encoder(mut encoder: Box<dyn AacEncoder>) {
+        let Some(ffmpeg) = ["C:/ffmpeg/bin/ffmpeg.exe", "ffmpeg"]
+            .into_iter()
+            .find(|f| Command::new(f).arg("-version").output().is_ok())
+        else {
+            eprintln!("skipped: no ffmpeg to decode with");
+            return;
+        };
+        let (config, priming) = encoder.config();
+        assert_eq!(config, [0x11, 0x90], "AAC-LC, 48 kHz, stereo");
+
+        let reference = chirp();
+        let mut signal = vec![0.0; BLOCKS * AAC_FRAME * CHANNELS];
+        for at in AT {
+            for (i, &x) in reference.iter().enumerate() {
+                signal[(at + i) * CHANNELS] = x;
+            }
+        }
+        let mut packets = Vec::new();
+        let mut silence = Silence::new(priming);
+        let mut done = 0;
+        let mut silent = 0;
+        for block in signal.chunks(AAC_FRAME * CHANNELS) {
+            silence.block(block);
+            encoder.encode(block, &mut packets).unwrap();
+            for packet in &mut packets[done..] {
+                *packet = silence.packet(std::mem::take(packet));
+                silent += (packet.len() == 6) as usize;
+            }
+            done = packets.len();
+        }
+        encoder.finish(&mut packets).unwrap();
+        // The silence between the chirps costs nothing, and replacing it does not harm them.
+        assert!(silent > BLOCKS - 20, "{silent}");
+        assert!(packets.len() > BLOCKS && packets.iter().all(|p| p.len() > 1 && p.len() < 1500), "{}", packets.len());
+
+        let path = std::env::temp_dir().join(format!("opr-aac-{}.aac", std::process::id()));
+        std::fs::File::create(&path).unwrap().write_all(&adts(&packets)).unwrap();
+        let decoded =
+            Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+        let left: Vec<f32> =
+            decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
+
+        let energy: f32 = reference.iter().map(|x| x * x).sum();
+        for at in AT {
+            let score = |lag: usize| -> f32 { reference.iter().zip(&left[lag..]).map(|(a, b)| a * b).sum() };
+            let lag = (at.saturating_sub(100)..at + 3000).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
+            assert_eq!(lag - at, priming as usize, "chirp at {at}");
+            assert!(score(lag) > 0.9 * energy, "chirp at {at} is damaged: {} of {energy}", score(lag));
+        }
+    }
 
     /// Media time of frame `frame`, rounded up so that `frame_at` maps it back to `frame`.
     fn ns(frame: i64) -> i64 {

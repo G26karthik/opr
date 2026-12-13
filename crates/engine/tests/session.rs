@@ -125,7 +125,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         layout: CameraLayout::default(),
         microphone: None,
         system_audio: None,
-        aac: Box::new(|| Ok(Box::new(FakeAac))),
+        aac: Box::new(|_| Ok(Box::new(FakeAac))),
     }
 }
 

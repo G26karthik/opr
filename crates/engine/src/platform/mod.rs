@@ -15,7 +15,7 @@
 //!                                                          `area` is polled for the recorded region, `changed` gets each new layout
 //! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
-//! aac_encoder() -> Result<Box<dyn AacEncoder>>             AAC-LC, 48 kHz stereo
+//! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo
 //! prioritize_thread()                                      best effort: this thread handles live media
 //! free_space(&Path) -> Option<u64>                         bytes left on the volume
 //! open(&Path) / reveal(&Path)                              the default program / the file in a file manager
