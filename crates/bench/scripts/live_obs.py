@@ -82,6 +82,9 @@ class Obs:
         (cfg / "basic" / "profiles" / self.profile).mkdir(parents=True, exist_ok=True)
         (cfg / "basic" / "scenes").mkdir(parents=True, exist_ok=True)
         (cfg / "plugin_config" / "obs-websocket").mkdir(parents=True, exist_ok=True)
+        # Left behind when a run had to be ended: OBS would ask about it in a dialog and wait.
+        for marker in (cfg / ".sentinel").glob("run_*"):
+            marker.unlink()
         folder = str(out_dir).replace("\\", "/")
         profile = cfg / "basic" / "profiles" / self.profile
         if self.profile == "default":

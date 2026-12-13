@@ -98,7 +98,7 @@ class InputAbort(Exception):
 
 
 WAITED = [0.0]  # seconds spent waiting for the owner to stop using the machine
-MAX_WAIT = 3600.0
+MAX_WAIT = 8 * 3600.0
 RESUME_IDLE = 300.0
 
 
@@ -109,7 +109,7 @@ def check_idle():
     print("owner input: pausing", flush=True)
     while lp.idle_seconds() < RESUME_IDLE:
         if WAITED[0] > MAX_WAIT:
-            raise SystemExit("stopped: waited an hour for the owner; the results so far are partial")
+            raise SystemExit("stopped: waited 8 hours for the owner; run the same command again to continue")
         time.sleep(10)
         WAITED[0] += 10
 
@@ -121,12 +121,12 @@ class Opr:
 
     audio = True
 
-    def __init__(self, software):
-        self.software = software
-        self.settings = "session example, Quality::Automatic, " + ("CPU path (Microsoft software H.264)" if software else "hardware path (Media Foundation)") + ", system audio, cursor off"
+    def __init__(self, software, quality="automatic"):
+        self.software, self.quality = software, quality
+        self.settings = f"session example, Quality::{quality.capitalize()}, " + ("CPU path (Microsoft software H.264)" if software else "hardware path (Media Foundation)") + ", system audio, cursor off"
 
     def command(self, out, fps):
-        return [SESSION, "--display", r"\\.\DISPLAY1", "--fps", str(fps), "--out", out] + (["--software"] if self.software else [])
+        return [SESSION, "--display", r"\\.\DISPLAY1", "--fps", str(fps), "--quality", self.quality, "--out", out] + (["--software"] if self.software else [])
 
     def launch(self, out, fps):
         self.proc = subprocess.Popen(self.command(out, fps), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -194,7 +194,7 @@ class Ffmpeg:
 
 
 def make_recorder(name):
-    return {"opr": lambda: Opr(False), "opr-sw": lambda: Opr(True), "ffmpeg": Ffmpeg,
+    return {"opr": lambda: Opr(False), "opr-sw": lambda: Opr(True), "opr-high": lambda: Opr(False, "high"), "ffmpeg": Ffmpeg,
             "obs-default": lambda: Obs("default", SCRATCH), "obs-quality": lambda: Obs("quality", SCRATCH)}[name]()
 
 
@@ -521,7 +521,7 @@ def plan(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "plan", "report"])
-    ap.add_argument("--recorders", default="opr,opr-sw,obs-default,obs-quality,ffmpeg")
+    ap.add_argument("--recorders", default="opr,opr-sw,opr-high,obs-default,obs-quality,ffmpeg")
     ap.add_argument("--scenes", default="all", help="comma list or 'all' (the six content scenes; avsync is separate)")
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
     ap.add_argument("--avsync-seconds", type=int, default=60)
@@ -543,6 +543,8 @@ def main():
     if total > left:
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"
+    raw = RESULTS / "live_raw.csv"  # runs that are in it are not repeated, so a stopped benchmark continues
+    done = {r["id"] for r in csv.DictReader(open(raw, newline="", encoding="utf-8"))} if raw.exists() else set()
     for n in range(max(a.reps, a.avsync)):
         rep = a.rep_start + n
         todo = [(s, a.seconds) for s in scenes if n < a.reps] + ([("avsync", a.avsync_seconds)] if n < a.avsync else [])
@@ -551,11 +553,14 @@ def main():
             for name in names[turn:] + names[:turn]:
                 if scene == "avsync" and not make_recorder(name).audio:
                     continue
-                try:
-                    r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
-                except InputAbort as e:
-                    print(f"{name} {scene} r{rep}: aborted, {e}", flush=True)
+                if f"{name}_{scene}_{a.fps}_r{rep}" in done:
                     continue
+                r = None
+                while r is None:
+                    try:
+                        r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
+                    except InputAbort as e:
+                        print(f"{name} {scene} r{rep}: repeated later, {e}", flush=True)
                 print(r["id"], r["status"], {k: r.get(k) for k in ("kbps", "frames_missing", "frames_duplicated", "ssim_edge", "cpu_core_pct", "finalise_s", "start_delay_s", "av_med_ms", "error")}, flush=True)
     report()
 
