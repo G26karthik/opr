@@ -20,9 +20,6 @@ strip = true
 [profile.release.package.opr]
 opt-level = "s"
 
-[profile.release.package.slint]
-opt-level = "s"
-
 [profile.release.package.i-slint-core]
 opt-level = "s"
 
@@ -30,10 +27,4 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.i-slint-backend-winit]
-opt-level = "s"
-
-[profile.release.package.i-slint-backend-selector]
-opt-level = "s"
-
-[profile.release.package.i-slint-common]
 opt-level = "s"
