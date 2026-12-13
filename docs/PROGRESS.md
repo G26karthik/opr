@@ -10,21 +10,18 @@ Resume here. Update after every step.
 - Linux: the application records X11 under Xvfb (AppImage 10.2 MB); Wayland portal and V4L2 compiled only. macOS: type-checked
   and linted only, never run.
 - Application: complete on Windows. Packaging, CI and release workflows written, never run on GitHub.
-- Benchmark tooling (crates/bench, scripts/live.py) incl. OBS 33.0.3 and ffmpeg; results/live_raw.csv holds a first full matrix
-  of 2026-12-13, taken before the pacing and silence changes.
+- Benchmark tooling (crates/bench, scripts/live.py) incl. OBS 33.0.3 and ffmpeg.
+- Simplification pass (the "Bunite" skill of the brief is not installed, so an audit plus two line-by-line reviews took its place):
+  source lines without blanks and comments 17589 -> 17538, tests 4191 -> 4168, although 30 lines of benchmark tooling were added;
+  opr.exe 11.56 -> 11.59 MB (three profile entries that saved under 0.1% removed). Most of the code had been written compactly, so little was left.
+- Release files in dist/ (not committed): Windows zip 5.9 MB, Linux AppImage 10.3 MB, both started and recorded with.
 
 ## Running
-| Branch | Content |
-|---|---|
-| wt/simpengine | simplification pass over crates/engine |
-| wt/simpapp | simplification pass over crates/app, packaging, CI, bench/src |
-
-Before the pass (main at a53c1a9): 17589 source and 4191 test lines without blanks and comments (Rust, Slint, Python, YAML), 274
-crates in the Windows tree, opr.exe 11.56 MB.
+Final live benchmark on wt/livebench (`live.py run --seconds 15 --reps 3 --avsync 2 --budget-min 90`, CARGO_TARGET_DIR and
+LIVE_WORK set). It waits until the owner is away for 5 minutes, repeats interrupted runs and continues where it stopped.
 
 ## Next
-1. Merge both. 2. Repeat the live matrix on the final build (owner must be away, ~25 min of screen time; CARGO_TARGET_DIR and
-LIVE_WORK must be set), write docs/BENCHMARKS.md and the README table. 3. Final release build, portable zip, checksums.
+1. Write docs/BENCHMARKS.md and the README table from results/live.md. 2. Rebuild dist/ if code changed, SHA256SUMS.
 
 ## Conventions
 - Build outside OneDrive: `CARGO_TARGET_DIR=~/.cache/opr-target/<name>`; at most 4 jobs, the owner uses this computer.
