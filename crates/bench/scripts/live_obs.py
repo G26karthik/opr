@@ -71,9 +71,9 @@ class Socket:
 class Obs:
     audio = True
 
-    def __init__(self, profile, scratch):
-        self.profile, self.root = profile, Path(scratch) / "obs"
-        self.settings = SETTINGS[profile]
+    def __init__(self, profile, scratch, tray=True):
+        self.profile, self.root, self.tray = profile, Path(scratch) / "obs", tray
+        self.settings = SETTINGS[profile] if tray else SETTINGS[profile].replace("minimised to tray", "its window and preview open")
         self.events = []
 
     # -- configuration ------------------------------------------------------
@@ -99,8 +99,8 @@ class Obs:
         (cfg / "plugin_config" / "obs-websocket" / "config.json").write_text(json.dumps(
             {"alerts_enabled": False, "auth_required": False, "first_load": False, "server_enabled": True, "server_port": PORT, "server_password": ""}))
         user = ("[General]\nFirstRun=true\nConfirmOnExit=false\nEnableAutoUpdates=false\nCheckForUpdates=false\nHotkeyFocusType=NeverDisableHotkeys\n"
-                "[BasicWindow]\nSysTrayEnabled=true\nSysTrayWhenStarted=true\nShowStatusBar=false\n"
-                "[Basic]\nProfile=%s\nProfileDir=%s\nSceneCollection=livebench\nSceneCollectionFile=livebench\nConfigOnNewProfile=false\n" % (self.profile, self.profile))
+                "[BasicWindow]\nSysTrayEnabled=true\nSysTrayWhenStarted=%s\nShowStatusBar=false\n"
+                "[Basic]\nProfile=%s\nProfileDir=%s\nSceneCollection=livebench\nSceneCollectionFile=livebench\nConfigOnNewProfile=false\n" % (str(self.tray).lower(), self.profile, self.profile))
         for name in ("user.ini", "global.ini"):
             (cfg / name).write_text(user)
 
@@ -123,7 +123,7 @@ class Obs:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.prepare(self.out_dir, fps)
         exe = self.root / "bin" / "64bit" / "obs64.exe"
-        self.proc = subprocess.Popen([str(exe), "--minimize-to-tray", "--disable-shutdown-check", "--disable-updater", "--profile", self.profile,
+        self.proc = subprocess.Popen([str(exe), *(["--minimize-to-tray"] if self.tray else []), "--disable-shutdown-check", "--disable-updater", "--profile", self.profile,
                                       "--collection", "livebench"], cwd=exe.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.time() + 90
         while True:

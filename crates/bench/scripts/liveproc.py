@@ -24,6 +24,20 @@ def idle_seconds():
     return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
+def press_record(pid):
+    """Sends the application the message of its record shortcut, Ctrl+Alt+R."""
+    hotkey = 9 << 16 | 36  # the identifier global-hotkey gives it: the modifiers Ctrl and Alt, and KeyR
+    u32.FindWindowExW.restype = wt.HWND
+    u32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    window, owner = None, wt.DWORD()
+    while window := u32.FindWindowExW(None, window, "global_hotkey_app", None):
+        u32.GetWindowThreadProcessId(wt.HWND(window), ctypes.byref(owner))
+        if owner.value == pid:
+            u32.PostMessageW(wt.HWND(window), 0x312, hotkey, ord("R") << 16 | 3)  # WM_HOTKEY
+            return
+    raise RuntimeError("the application has no shortcut window")
+
+
 def monitor_interface(device=r"\\.\DISPLAY1"):
     """Device interface path of the monitor on a display: the id OBS wants for a Display Capture."""
     class DD(ctypes.Structure):

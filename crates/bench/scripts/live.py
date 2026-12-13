@@ -153,6 +153,61 @@ class Opr:
             self.proc.kill()
 
 
+class OprApp:
+    """The application as people use it: its own window, hidden while it records, and the toolbar on the screen.
+    The shortcut arrives as the message Windows sends for it, because real key presses would count as owner input."""
+
+    audio = True
+
+    def __init__(self, quality):
+        self.quality = quality
+        self.settings = f"the application (opr.exe) with its toolbar on screen, {quality}, system audio, cursor off, countdown off"
+
+    def launch(self, out, fps):
+        self.dir = Path(out).parent / "opr"
+        self.dir.mkdir()
+        self.config = self.dir / "settings.json"
+        self.config.write_text(json.dumps({"countdown": False, "cursor": False, "quality": self.quality, "fps": fps, "folder": str(self.dir)}))
+        self.proc = subprocess.Popen([TARGET / "opr.exe"], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
+        time.sleep(4)
+        if self.proc.poll() is not None:
+            raise RuntimeError("opr.exe ended at once: is OPR already open?")
+
+    def wait(self, ready, seconds, what):
+        end = time.perf_counter() + seconds
+        while not ready():
+            if time.perf_counter() > end:
+                raise RuntimeError(f"OPR did not {what}")
+            time.sleep(0.01)
+
+    def file(self):
+        return next(iter(self.dir.glob("*.mp4")), None)
+
+    def active(self):
+        try:
+            return json.loads(self.config.read_text())["active"]
+        except (OSError, ValueError, KeyError):
+            return True  # being replaced at this moment
+
+    def go(self, sampler):
+        sampler.root = self.proc.pid
+        lp.press_record(self.proc.pid)
+        self.wait(lambda: (f := self.file()) and f.stat().st_size > 1000, 40, "start")
+
+    def stop(self):
+        lp.press_record(self.proc.pid)
+        self.wait(lambda: self.active() is None, 60, "finish the file")
+        return True
+
+    def close(self):
+        if getattr(self, "proc", None) and self.proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid)], capture_output=True)  # WM_CLOSE
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
 class Ffmpeg:
     """ddagrab + h264_amf, video only: ffmpeg has no loopback capture, so there is no audio to sync."""
 
@@ -195,7 +250,9 @@ class Ffmpeg:
 
 def make_recorder(name):
     return {"opr": lambda: Opr(False), "opr-sw": lambda: Opr(True), "opr-high": lambda: Opr(False, "high"), "ffmpeg": Ffmpeg,
-            "obs-default": lambda: Obs("default", SCRATCH), "obs-quality": lambda: Obs("quality", SCRATCH)}[name]()
+            "obs-default": lambda: Obs("default", SCRATCH), "obs-quality": lambda: Obs("quality", SCRATCH),
+            "obs-quality-open": lambda: Obs("quality", SCRATCH, tray=False),
+            "app": lambda: OprApp("Automatic"), "app-high": lambda: OprApp("High"), "app-compact": lambda: OprApp("Compact")}[name]()
 
 
 # ---------------------------------------------------------------- analysis
@@ -521,7 +578,7 @@ def plan(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "plan", "report"])
-    ap.add_argument("--recorders", default="opr,opr-sw,opr-high,obs-default,obs-quality,ffmpeg")
+    ap.add_argument("--recorders", default="app,app-high,opr-sw,obs-default,obs-quality,obs-quality-open,ffmpeg")
     ap.add_argument("--scenes", default="all", help="comma list or 'all' (the six content scenes; avsync is separate)")
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
     ap.add_argument("--avsync-seconds", type=int, default=60)
