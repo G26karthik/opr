@@ -12,12 +12,14 @@ fn usage() -> ! {
     eprintln!(
         "opr-bench: synthetic screen-content generator and metrics
 
-  opr-bench gen <scene> <w> <h> <fps> <seconds> [--pix nv12|bgra|i420] [--range limited|full] [--seed N] [--threads N]
-        raw frames to stdout (pipe into ffmpeg -f rawvideo -pix_fmt <pix> -s WxH -r FPS -i -)
+  opr-bench gen <scene> <w> <h> <fps> <seconds> [--pix nv12|bgra|i420] [--range limited|full] [--seed N] [--threads N] [--marker]
+        raw frames to stdout (pipe into ffmpeg -f rawvideo -pix_fmt <pix> -s WxH -r FPS -i -); --marker draws the frame
+        number as the live player does
   opr-bench speed <scene> <w> <h> [--frames N]
         render + NV12 convert cost per frame (real-time check)
-  opr-bench metric <scene> <w> <h> <fps> <seconds> [--seed N] [--range limited|full] [--per-frame file.csv]
-        reads decoded NV12 frames on stdin, compares with the regenerated reference, prints one JSON line
+  opr-bench metric <scene> <w> <h> <fps> <seconds> [--seed N] [--range limited|full] [--per-frame file.csv] [--marker] [--pts file]
+        reads decoded NV12 frames on stdin, compares with the regenerated reference, prints one JSON line;
+        with --pts (one time in ns per decoded frame) a frame stays on screen until the next one, as a viewer sees it
   opr-bench plan <scene> <w> <h> <fps> <seconds> --qp-motion A --qp-refine B [--hold-ms 200] [--min-area 0.0..1.0] [--qp-first Q] [--zones] [--out file]
         per-frame QP plan for the static-refinement experiment: qpfile lines, or an x264 --zones string (+ stats on stderr)
   opr-bench dirty <scene> <w> <h> <fps> <seconds>
@@ -79,6 +81,23 @@ impl Args {
     }
 }
 
+/// Which frames differ from their predecessor, and the number the live player draws into each: the latest of those up to it.
+fn timeline(scene: &Scene, fps: f64, n: u64) -> (Vec<bool>, Vec<u16>) {
+    let changed: Vec<bool> = (0..n).map(|f| !scene.dirty(f, fps).is_empty()).collect();
+    let mut version = 0;
+    let numbers = changed
+        .iter()
+        .enumerate()
+        .map(|(f, &c)| {
+            if c {
+                version = f as u16;
+            }
+            version
+        })
+        .collect();
+    (changed, numbers)
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() {
@@ -113,10 +132,14 @@ fn cmd_gen(a: &Args) {
     let n = (fps * secs).round() as u64;
     let mut bgra = vec![0u8; w * h * 4];
     let mut out = vec![0u8; frame_size(pix, w, h)];
+    let numbers = a.flags.contains_key("marker").then(|| timeline(&scene, fps, n).1);
     let stdout = std::io::stdout();
     let mut so = std::io::BufWriter::with_capacity(1 << 22, stdout.lock());
     for f in 0..n {
         scene.render(f, fps, &mut bgra, w * 4);
+        if let Some(numbers) = &numbers {
+            opr_bench::marker::draw(&mut bgra, w * 4, numbers[f as usize]);
+        }
         let buf: &[u8] = if pix == Pix::Bgra {
             &bgra
         } else {
@@ -176,26 +199,46 @@ fn cmd_metric(a: &Args) {
     let n = (fps * secs).round() as u64;
     let fsz = frame_size(Pix::Nv12, w, h);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
+    let (changed, numbers) = timeline(&scene, fps, n);
+    let numbers = a.flags.contains_key("marker").then_some(numbers);
+    // Time of every decoded frame in ns. Without it frame k is the picture of tick k.
+    let pts: Option<Vec<i64>> = a.flags.get("pts").map(|p| {
+        std::fs::read_to_string(p).unwrap().lines().map(|l| l.trim().parse().expect("a time in ns")).collect()
+    });
+    let shown = |k: u64| match &pts {
+        None => Some(k as usize),
+        Some(p) => p.partition_point(|&t| t <= (k as f64 * 1e9 / fps) as i64).checked_sub(1),
+    };
     let mut stdin = std::io::stdin().lock();
+    let (mut loaded, mut current) = (0usize, None);
     let mut all: Vec<metrics::FrameMetrics> = vec![];
+    let mut decoded = vec![]; // decoded frame shown at each tick
     let mut f = 0u64;
     'outer: while f < n {
-        let mut batch: Vec<Vec<u8>> = vec![];
-        for _ in 0..threads {
-            if f + batch.len() as u64 >= n {
+        let mut batch: Vec<std::sync::Arc<Vec<u8>>> = vec![];
+        let mut eof = false;
+        while batch.len() < threads && f + (batch.len() as u64) < n {
+            let Some(want) = shown(f + batch.len() as u64) else {
+                eof = true;
                 break;
-            }
-            let mut buf = vec![0u8; fsz];
-            if stdin.read_exact(&mut buf).is_err() {
-                if batch.is_empty() {
-                    break 'outer;
+            };
+            while loaded <= want {
+                let mut buf = vec![0u8; fsz];
+                if stdin.read_exact(&mut buf).is_err() {
+                    eof = true;
+                    break;
                 }
+                current = Some(std::sync::Arc::new(buf));
+                loaded += 1;
+            }
+            if loaded <= want {
                 break;
             }
-            batch.push(buf);
+            batch.push(current.clone().unwrap());
+            decoded.push(want);
         }
         if batch.is_empty() {
-            break;
+            break 'outer;
         }
         let base = f;
         let res: Vec<metrics::FrameMetrics> = std::thread::scope(|s| {
@@ -203,11 +246,14 @@ fn cmd_metric(a: &Args) {
                 .iter()
                 .enumerate()
                 .map(|(i, dec)| {
-                    let scene = &scene;
+                    let (scene, numbers) = (&scene, &numbers);
                     s.spawn(move || {
                         let mut bgra = vec![0u8; w * h * 4];
                         let mut yuv = vec![0u8; fsz];
                         scene.render(base + i as u64, fps, &mut bgra, w * 4);
+                        if let Some(numbers) = numbers {
+                            opr_bench::marker::draw(&mut bgra, w * 4, numbers[(base as usize) + i]);
+                        }
                         bgra_to_yuv(&bgra, w * 4, w, h, range, false, &mut yuv);
                         metrics::frame_metrics(&yuv, dec, w, h)
                     })
@@ -217,11 +263,20 @@ fn cmd_metric(a: &Args) {
         });
         f += res.len() as u64;
         all.extend(res);
+        if eof {
+            break;
+        }
     }
     if let Some(p) = a.flags.get("per-frame") {
-        let mut s = String::from("frame,psnr_y,psnr_edge,ssim_edge,gms_edge,psnr_uv_edge\n");
+        // since_ms: time since the picture last changed, shown: index of the decoded frame on screen.
+        let mut s = String::from("frame,psnr_y,psnr_edge,ssim_edge,gms_edge,psnr_uv_edge,since_ms,shown\n");
+        let mut last = 0;
         for (i, m) in all.iter().enumerate() {
-            s += &format!("{i},{:.3},{:.3},{:.5},{:.5},{:.3}\n", m.psnr_y, m.psnr_edge, m.ssim_edge, m.gms_edge, m.psnr_uv_edge);
+            if changed[i] {
+                last = i;
+            }
+            let since = ((i - last) as f64 * 1000.0 / fps).round();
+            s += &format!("{i},{:.3},{:.3},{:.5},{:.5},{:.3},{since},{}\n", m.psnr_y, m.psnr_edge, m.ssim_edge, m.gms_edge, m.psnr_uv_edge, decoded[i]);
         }
         std::fs::write(p, s).unwrap();
     }
