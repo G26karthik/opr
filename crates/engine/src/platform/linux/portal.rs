@@ -15,13 +15,14 @@ use ashpd::desktop::{
 };
 use pipewire::{self as pw, spa, stream::StreamState};
 use spa::{
+    buffer::meta::{MetaRegion, MetaVideoCrop},
     param::{
         ParamType,
         format::{FormatProperties, MediaSubtype, MediaType},
         video::{VideoFormat, VideoInfoRaw},
     },
-    pod::{Pod, Value, serialize::PodSerializer},
-    utils::{Direction, Fraction, Rectangle, SpaTypes},
+    pod::{Object, Pod, Property, Value, serialize::PodSerializer},
+    utils::{Direction, Fraction, Id, Rectangle, SpaTypes},
 };
 use std::{
     io::Cursor,
@@ -64,8 +65,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Shows the portal dialog and waits for it; the screen size is known once PipeWire has settled
-    /// the format.
+    /// Shows the portal dialog and waits for it. The first picture tells the size: only it says
+    /// which part of the buffer a shared window fills.
     pub fn open(request: &VideoRequest) -> Result<Self> {
         let region = match &request.source {
             Source::Display(_) => None,
@@ -86,7 +87,7 @@ impl Capture {
         let size = match negotiated.recv_timeout(NEGOTIATION) {
             Ok(Ok(size)) => size,
             Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(Error::platform("Starting screen sharing", "PipeWire sent no picture format")),
+            Err(_) => return Err(Error::platform("Starting screen sharing", "PipeWire sent no picture")),
         };
         Ok(Self {
             latest,
@@ -179,7 +180,7 @@ struct Work {
     region: Option<Rect>,
     fps: u32,
     latest: Arc<Mutex<Latest>>,
-    /// Told the picture size once the format is settled, or why there will be none.
+    /// Told the size of the first picture, or why there is none.
     ready: Sender<Result<(u32, u32)>>,
 }
 
@@ -208,8 +209,17 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
         move |()| main_loop.quit()
     });
 
-    let (region, latest, ready) = (work.region, work.latest, work.ready);
-    let (changed, ending) = (ready.clone(), main_loop.clone());
+    let (region, latest, mut ready) = (work.region, work.latest, Some(work.ready));
+    let ending = main_loop.clone();
+    // Without this the compositor keeps the part that a shared window fills to itself.
+    let crop_meta = pod(Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoCrop))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(size_of::<MetaRegion>() as i32)),
+        ],
+    })?;
     let _listener = stream
         // The user data is the picture size, once the compositor has settled the format.
         .add_local_listener_with_user_data((0, 0))
@@ -219,7 +229,7 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
                 ending.quit();
             }
         })
-        .param_changed(move |_, negotiated, id, param| {
+        .param_changed(move |stream, negotiated, id, param| {
             let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) else { return };
             let mut info = VideoInfoRaw::new();
             if info.parse(param).is_err() {
@@ -227,29 +237,39 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             }
             let Rectangle { width, height } = info.size();
             *negotiated = (width, height);
-            let visible = region.map_or(Some(Rect { x: 0, y: 0, w: width, h: height }), |r| crop(r, (width, height)));
-            let _ = changed.send(visible.map(|r| (r.w, r.h)).ok_or(Error::SourceClosed));
+            if let Some(meta) = Pod::from_bytes(&crop_meta) {
+                let _ = stream.update_params(&mut [meta]); // refused: whole buffers are recorded
+            }
         })
         .process(move |stream, negotiated| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            let filled = buffer.find_meta::<MetaVideoCrop>().map(MetaVideoCrop::meta_region).filter(|m| m.is_valid());
+            let filled = filled.map(|m| (m.position(), m.size()));
             let Some(data) = buffer.datas_mut().first_mut() else { return };
             let (offset, size, stride) = (data.chunk().offset() as usize, data.chunk().size(), data.chunk().stride());
             let Some(bytes) = data.data().filter(|_| size > 0) else { return };
             let (w, h) = *negotiated;
             let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-            let area = region.map_or(Some(Rect { x: 0, y: 0, w, h }), |r| crop(r, (w, h)));
+            let filled = filled.map(|(at, size)| Rect { x: at.x, y: at.y, w: size.width, h: size.height });
+            let Some(area) = visible((w, h), filled, region) else {
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(Err(Error::SourceClosed));
+                }
+                return;
+            };
             let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(area) = area
-                && copy_rows(&bytes[offset.min(bytes.len())..], stride, area, &mut latest.bgra)
-            {
+            if copy_rows(&bytes[offset.min(bytes.len())..], stride, area, &mut latest.bgra) {
                 latest.size = (area.w, area.h);
                 latest.number += 1;
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(Ok(latest.size));
+                }
             }
         })
         .register()?;
 
     let formats = [VideoFormat::BGRx, VideoFormat::BGRA];
-    let object = spa::pod::object!(
+    let format = pod(spa::pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
@@ -273,21 +293,25 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             Fraction { num: 0, denom: 1 },
             Fraction { num: 1000, denom: 1 }
         ),
-    );
-    let bytes = PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object))
-        .map_err(|_| pw::Error::CreationFailed)?
-        .0
-        .into_inner();
-    let mut params = [Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?];
+    ))?;
+    let mut params = [Pod::from_bytes(&format).ok_or(pw::Error::CreationFailed)?];
     let flags = pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS;
     stream.connect(Direction::Input, Some(work.node), flags, &mut params)?;
     main_loop.run();
     Ok(())
 }
 
-/// The part of the requested region that lies inside a picture of `size`.
-fn crop(region: Rect, size: (u32, u32)) -> Option<Rect> {
-    region.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })
+fn pod(object: Object) -> std::result::Result<Vec<u8>, pw::Error> {
+    let written = PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object));
+    Ok(written.map_err(|_| pw::Error::CreationFailed)?.0.into_inner())
+}
+
+/// The part of a buffer of `size` to record: `filled` is where a shared window is, `region` what
+/// the user asked for.
+fn visible(size: (u32, u32), filled: Option<Rect>, region: Option<Rect>) -> Option<Rect> {
+    let whole = Rect { x: 0, y: 0, w: size.0, h: size.1 };
+    let filled = filled.map_or(Some(whole), |r| r.intersect(whole))?;
+    region.map_or(Some(filled), |r| r.intersect(filled))
 }
 
 /// Copies `area` out of a picture with `stride` bytes per row into `out`, tightly packed. False
@@ -344,12 +368,17 @@ mod tests {
     }
 
     #[test]
-    fn a_region_is_cropped_to_the_picture() {
-        let r = |x, y, w, h| Rect { x, y, w, h };
-        assert_eq!(crop(r(100, 50, 200, 100), (1920, 1080)), Some(r(100, 50, 200, 100)));
-        assert_eq!(crop(r(1800, 1000, 200, 200), (1920, 1080)), Some(r(1800, 1000, 120, 80)));
-        assert_eq!(crop(r(-10, -10, 30, 30), (1920, 1080)), Some(r(0, 0, 20, 20)));
-        assert_eq!(crop(r(2000, 0, 10, 10), (1920, 1080)), None);
+    fn only_the_shared_window_and_the_region_are_recorded() {
+        let r = |x, y, w, h| Some(Rect { x, y, w, h });
+        let visible = |filled, region| visible((1920, 1080), filled, region);
+        assert_eq!(visible(None, None), r(0, 0, 1920, 1080));
+        assert_eq!(visible(None, r(100, 50, 200, 100)), r(100, 50, 200, 100));
+        assert_eq!(visible(None, r(1800, 1000, 200, 200)), r(1800, 1000, 120, 80));
+        assert_eq!(visible(None, r(-10, -10, 30, 30)), r(0, 0, 20, 20));
+        assert_eq!(visible(None, r(2000, 0, 10, 10)), None);
+        // GNOME puts a shared window into the corner of a buffer as large as the screen.
+        assert_eq!(visible(r(0, 0, 974, 589), None), r(0, 0, 974, 589));
+        assert_eq!(visible(r(0, 0, 974, 589), r(900, 0, 200, 600)), r(900, 0, 74, 589));
     }
 
     #[test]
