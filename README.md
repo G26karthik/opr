@@ -157,7 +157,8 @@ widget in an About screen of the application, or the Slint attribution badge on 
 ## Codec patents
 
 On Windows and macOS OPR uses the H.264 encoder of the operating system (Media Foundation and VideoToolbox),
-so the encoder licence is the system vendor's. On Linux OPR uses OpenH264, compiled from source. Cisco's
-patent licence for OpenH264 covers only the binary that Cisco distributes; a build compiled from source is not
-covered by it, so this project does not distribute Linux builds yet. Anyone who distributes a Linux build should take legal
-advice on H.264 patents. This is not legal advice.
+so the encoder licence is the system vendor's. On Linux OPR uses a hardware encoder (VA-API or NVENC) when
+there is one, otherwise the OpenH264 library at run time: the system's copy, or Cisco's binary, which OPR downloads
+only when you ask and which Cisco's patent licence covers. The Linux binary contains no H.264 or AAC encoder; it
+records sound as Opus through the system's libopus. Linux builds are not published yet. Anyone who distributes a
+Linux build should take legal advice on H.264 patents. This is not legal advice.
