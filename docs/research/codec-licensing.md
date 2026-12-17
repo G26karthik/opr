@@ -1,0 +1,55 @@
+# Codec licensing for OPR (H.264 + AAC in MP4)
+
+Not legal advice. Research notes from public pages, checked 2026-12-17. Get a lawyer's opinion before relying on any of this.
+Items marked (unverified) come from background knowledge, not a page fetched in this session.
+
+## 1. H.264 / AVC (Via LA, formerly MPEG LA)
+- Fee schedule (PC software products): units 1-100,000 per year free (one legal entity per affiliated group); 100,001-5,000,000 at $0.20; above 5,000,000 at $0.10; enterprise cap $9.75M per year. https://www.via-la.com/licensing-2/avc-h-264/
+- The thresholds count units shipped, not price. A product given away free is still a unit; the free tier is a volume allowance, not a "free software" exemption. (Reading of the schedule, not a quote.)
+- End users may use licensed encoders/decoders without remuneration for personal use. Same page. Internet video free to viewers is not charged (Wikipedia, citing the 2010 announcement): https://en.wikipedia.org/wiki/Advanced_Video_Coding
+- Via LA announced a new streaming scheme in Feb 2026 for new licensees (same Wikipedia page). Not about encoders, but terms are in flux; re-check.
+- Patent expiry: no single date. Wikipedia notes a US pool patent granted in 2016 that runs "at least until November 2030". The licensor's Attachment 1 patent list (linked from the Via LA page) gives per-country dates; I did not pull it. EU/US full expiry is therefore not before about 2030 on current evidence.
+- Practical reading: an OSS project distributing its own H.264 encoder binary under 100,000 units per year per entity pays nothing only if it takes a licence (the free tier still needs a licence agreement) (unverified); without one, it is unlicensed but under the threshold. Ask counsel.
+
+## 2. Cisco OpenH264 binary offer
+- Cisco pays the Via LA royalties for binaries it builds and hosts, "at no cost to you", under conditions: https://www.openh264.org/BINARY_LICENSE.txt
+  - the binary is separately downloaded to the end user's device (not bundled with third-party software before download);
+  - the end user can enable, disable or re-enable it;
+  - the text "OpenH264 Video Codec provided by Cisco Systems, Inc." is shown where users control it;
+  - the licence text is reproduced in the app's EULA / licence info.
+- Building OpenH264 from source (what OPR does on Linux today) is BSD for copyright, but the patent royalties are then the builder's problem; Cisco's cover applies only to its own binaries. https://en.wikipedia.org/wiki/Advanced_Video_Coding
+- Rust crate `openh264`: features are `source` (default, compiles bundled source) and `libloading` ("You'll need to provide Cisco's prebuilt library"). https://docs.rs/crate/openh264/latest/features and https://github.com/ralfbiedert/openh264-rs/blob/master/README.md
+- The crate does NOT download the library. OPR must fetch it from ciscobinary.openh264.org itself (version/URL per the Cisco release list; the downloaded file is bz2 and needs the right per-platform name), verify it, store it in a user dir, and load it via libloading. The crate has a loader from a path (`OpenH264API::from_blob_path`, unverified: not on the README). Ship a toggle in settings to satisfy "user can disable".
+- Notice that this keeps the Cisco cover only if the app does not bundle the binary in the release artifact.
+
+## 3. AAC-LC
+- Via LA AAC programme: no free-unit allowance; fees from the first unit, tiered $0.98 (units 1-500,000) down to $0.10; multichannel counts 1.5; one-time fee $15,000 ($1,000 for small entities). No fees for distributing AAC bitstreams. https://www.via-la.com/licensing-2/aac/
+- The page warns that open-source/shareware implementations "may require patent licenses". Same page.
+- Expiry: Wikipedia says the last baseline AAC patent expires in 2028 and the last covering extensions in 2031 (not split by country). https://en.wikipedia.org/wiki/Advanced_Audio_Coding
+- Implication: the pure-Rust chelys-aac encoder avoids code licensing (copyright) but not patents. OS-provided AAC encoders (Media Foundation, Apple AudioToolbox) are covered by the OS vendor on Windows/macOS. On Linux, no OS AAC encoder exists, so AAC is the bigger open exposure than H.264 for the Linux build.
+
+## 4. Alternative: AV1 + Opus in MP4
+- AV1 patent licence: AOMedia Patent License 1.0, royalty-free, irrevocable, with defensive termination. https://aomedia.org/license/patent-license/
+- Third-party claims exist: Sisvel formed an AV1 pool (2019/2020); EU antitrust probe closed May 2023 with no action. https://en.wikipedia.org/wiki/AV1 So "royalty-free" is not "no one asserts".
+- Opus is royalty-free (IETF RFC 6716, licences from Xiph/Broadcom/Microsoft) (unverified). Opus in MP4 is standardised, but player support is weaker than AAC (unverified).
+- Hardware AV1 encode: AMD RDNA 3+, NVIDIA RTX 40+, Intel Arc / Xe2+. Apple: decode only (A17 Pro, M3+), no encode listed. https://en.wikipedia.org/wiki/AV1 So no hardware path on macOS or older GPUs.
+- Software speed: rav1e has speeds 0-10 "exhaustive to near real-time", no real-time numbers published. https://github.com/xiph/rav1e/blob/master/README.md SVT-AV1 real-time presets on cheap CPUs: not verified (its GitLab docs page was archived). Needs a benchmark on target machines before committing.
+- Playback: browsers Firefox 67+ / Chrome 70+ (Wikipedia). Windows: AV1 Video Extension built in since 11 22H2; older needs Store add-on. macOS: hardware decode only on M3/A17 Pro and later; QuickTime support not confirmed. WhatsApp/Discord: not verified (Discord help page returned 403). Assume that H.264/AAC MP4 plays everywhere and AV1/Opus does not.
+
+## 5. What others do
+- Firefox downloads OpenH264 from Cisco at run time (Gecko Media Plugin), user-disableable (unverified; Mozilla wiki blocked the fetch).
+- OBS: official Linux builds are Flatpak and Ubuntu (https://github.com/obsproject/obs-studio/wiki/Install-Instructions). Codec specifics not verified here. OBS uses x264 (GPL), NVENC/VA-API and FFmpeg's native AAC; it ships no patent licence and leaves patent compliance to users (unverified).
+- Flatpak/Freedesktop runtimes offer an OpenH264 extension fed from Cisco's binary (unverified). Fedora ships Cisco's binary via a separate repo (unverified).
+- FFmpeg's legal page: patent compliance is the user's responsibility. (Per Wikipedia AAC page.) Fedora enabled FFmpeg's native AAC in Jan 2023 (same page).
+- Kdenlive, GNOME/KDE recorders: not checked; they generally use system GStreamer/FFmpeg and so push licensing to the distro (unverified).
+
+## Options for the owner
+| Option | Cost / risk | Effort | Compat |
+|---|---|---|---|
+| A. Keep source-built OpenH264 + chelys-aac on Linux | Unlicensed patent exposure for AAC (no free tier) and H.264 (below 100k units, no Cisco cover); most OSS ships this | none | best |
+| B. Linux: runtime-download Cisco OpenH264 (libloading) + user toggle; hardware encoders from system | H.264 covered by Cisco; AAC still open | medium (downloader, UI, notice) | best |
+| B2. As B, but Linux AAC only through system encoder (GStreamer/FFmpeg from distro) or drop audio-in-MP4 on Linux | removes the AAC exposure from OPR's binary | medium | good |
+| C. Linux default AV1 + Opus (MP4 or WebM) | royalty-free, AOM licence; Sisvel claims exist | high (speed on cheap CPUs unproven) | weaker (older Mac, social uploads unverified) |
+| D. Take a Via LA licence | free tier for H.264 volume; AAC $1,000 + per-unit | paperwork | n/a |
+
+Suggested path (judgement, not measured): B now, keep Windows/macOS on OS encoders, and ask counsel about AAC on Linux; benchmark AV1 as an optional output.

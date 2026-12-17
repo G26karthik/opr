@@ -74,6 +74,25 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 - Older-Linux (glibc) work remains blocked as before: `/var/tmp/opr-jammy` (418 MB) has no
   PipeWire headers, and 22.04 headers are too old for the pipewire bindings — that is why it stopped.
 
+## Session 2026-12-17
+- Recovered: Muse's uncommitted VA-API work, publication docs and tester checklist were intact and are
+  committed as 0d08bbc (only `cargo fmt` added). The `cpu` worktree holds uncommitted trace code
+  (OPR_TRACE / OPR_INTERVAL); its sweep was never run.
+- Actions this month: OPR used about 24 Linux-ARM and 10 Windows-ARM minutes; net charge $0. Macs stay off
+  push builds.
+- Running in parallel, each in its own worktree under ~/.cache/opr-wt: `nvenc` (Linux NVENC, verified
+  on the RTX 4060 through WSL), `ci` (failure history, caching, efficiency), `glibc` (Linux binary for
+  glibc ≤ 2.35), plus codec-licensing research (docs/research/codec-licensing.md).
+- Done: Linux NVENC (`linux/nvenc.rs`, nv-codec-headers n11.1.5.3, layouts pinned by a C sizeof test).
+  Encoded for real on the RTX 4060 through WSL at 640x360 and 1920x1080; ffmpeg decodes the 30-frame
+  clip (luma PSNR ≈ 49 dB), slice QP follows the scheduler, IDR on demand. Order: VA-API → NVENC → OpenH264.
+  Not run on a native Linux NVIDIA driver yet.
+- Done: CI history classified (every failure of 2026-12-13 fixed since; run on 0d08bbc green); job
+  timeouts, cache written only from main, docs-only pushes skip the build (main has no required checks).
+- Codec research: docs/research/codec-licensing.md. Hardware paths (VA-API, NVENC) use the system's
+  licensed drivers; the open questions remain the bundled OpenH264 and AAC on Linux (owner decision).
+- Deferred until those builds end: the `OPR_INTERVAL` sweep, because builds would skew CPU numbers.
+
 ## Next
 1. Decisions of the owner: code signing (Windows) and an Apple developer certificate, H.264 patents for the Linux build, when to
    publish.
