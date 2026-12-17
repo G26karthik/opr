@@ -319,6 +319,7 @@ export component Settings inherits VerticalLayout {
             Heading { text: "About"; }
             AboutSlint { preferred-height: 110px; }
             Text { color: Theme.ink; text: "OPR " + State.version; font-weight: 650; accessible-role: text; }
+            if State.encoder != "": Text { text: "Last recording: " + State.encoder; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts and no watermark. It uses the network only when you ask it to download the H.264 encoder on Linux."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
             Text { text: "Made with Slint (Slint Royalty-free licence 2.0), Instrument Sans (SIL Open Font License 1.1) and open-source Rust crates. THIRD-PARTY-LICENSES.md in the download lists all of them with their licences."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             Rectangle { height: 16px; }

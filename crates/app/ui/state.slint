@@ -16,6 +16,8 @@ export global State {
     in-out property <bool> h264-on;
     in property <bool> h264-busy;
     in property <string> h264-licence;
+    /// Settings, About: the capture and encoder of the last recording, with why a hardware encoder was not used.
+    in property <string> encoder;
     /// The system's dialog chooses what to record (Wayland): there are no window and area choices.
     in property <bool> portal;
 

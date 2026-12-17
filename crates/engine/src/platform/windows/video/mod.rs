@@ -56,11 +56,15 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         || cpu::SoftMft::open(size, request.fps),
     );
     let capture = capture?;
-    let encoder = encoder.map_err(|e| match failure {
+    let encoder = encoder.map_err(|e| match &failure {
         Some(gpu) => Error::platform("Opening the video path", format!("{gpu}; {e}")),
         None => e,
     })?;
-    Ok(Box::new(SoftwarePath::new(capture, encoder, size.0, size.1)))
+    let path = SoftwarePath::new(capture, encoder, size.0, size.1);
+    Ok(Box::new(match failure {
+        Some(gpu) => path.because(gpu.to_string()),
+        None => path,
+    }))
 }
 
 /// Runs two independent steps of opening at once.
