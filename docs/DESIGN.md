@@ -93,6 +93,8 @@ Read 2026-12-12; only what a page states is listed, pixel values of the products
 - iOS and Android camera apps, Apple HIG and Material target sizes: not verified from a source; minimum targets used here are 40 px (header), 44 to 52 px (dock), checked on screen at 100 to 200 %.
 - Slint 1.19: custom fonts are registered with `import "x.ttf"`, weights are numeric 100 to 900 ([fonts](https://docs.slint.dev/latest/docs/slint/guide/development/fonts/)); a window-activated callback exists only through the winit accessor (`WindowEvent::Focused`, feature `unstable-winit-030`); `element.ensure-visible()` scrolls a Flickable to a focused control; a PopupWindow is clipped to its window and cannot be conditional itself; the software renderer has no rotation, scaling or layer opacity ([renderers](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backends_and_renderers/)). The design avoids all of those.
 
+Competitor capabilities, gaps and a ranked list of what to build next: [research/competitors.md](research/competitors.md) (2026-12-18). It carries an evidence label on every cell; where docs were silent the cell says "?", not "no".
+
 ## Decisions made while building
 - The stage shows the camera inside the application; the floating bubble (`Preview`) exists only from the countdown to the end of a recording, because then the application window is hidden.
 - The 3 s countdown number sits in the shutter ring of the floating bar, not in the main window, which is already hidden.

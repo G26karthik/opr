@@ -1,5 +1,69 @@
 # OPR competitor survey
 
+Compared 2026-12-18 from public docs, READMEs and release pages. Nothing here was installed or run by us.
+
+**Evidence labels.** V = verified by us (OPR only: README.md, DESIGN.md, our tests). C = competitor documentation or source, read by us, including vendor claims. M = measured by a third party. A = assumption or inference. "?" = the pages read are silent; it does not mean the product lacks the feature. We found no M-grade data for any product, so no cell carries M. A cell with no label is from the same source as the cell to its left in that row.
+
+## Capability matrix
+
+| Capability | OPR | OBS 33 | ObsLite | GPU Screen Recorder | Cap | Recordly | Screen Studio | CleanShot X | Camtasia | Bandicam |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Max resolution / fps | 1080p30 benchmarked; max not measured (V) | configurable (A) | native, 60 default (C) | 4K60 AV1 shown, 144 fps in example (C) | export 4K60 (C) | ? | export 4K60 (C) | 4K (C) | record 4K60 (C) | 4K, up to 480 fps (C) |
+| HDR | no (V) | HEVC/AV1 10-bit PQ since 28.0 (C) | ? | HEVC/AV1 HDR (C) | ? | ? | ? | ? | ? | ? |
+| Codecs | H.264 + AAC in MP4; Opus on Linux (V) | many; MKV, MP4 (C) | H.264 + AAC, MP4 only (C) | H.264, HEVC, AV1, VP8/9 (C) | H.264 via ffmpeg (C) | MP4, GIF export (C) | MP4, GIF (C) | MP4, GIF (C) | ? | H.264, HEVC; MP4, AVI (C) |
+| Quality presets / size target | Automatic, Compact, High; no size target (V) | bitrate, CRF/CQP, presets (C) | presets (C) | very high, ultra, CBR (C) | Balanced, Ultra, bits per pixel (C) | quality, resolution presets (C) | export presets, no bitrate listed (C) | ? | ? | ? |
+| Camera shapes | round, other fixed, own SVG/PNG, border; drag and resize live (V) | ? | one webcam, shape ? (C) | webcam, shape ? (C) | round, square, full (C) | circle, rounded rectangle (C) | 5 layouts, shape ? (C) | bubble, shape ? (C) | own track, shape ? (C) | size, position, border (C) |
+| Cursor / click / keystroke effects | no (V) | ? | ? | ? | ? | click ripple, cursor smoothing (C) | click effects, shortcut display (C) | click highlight, keys (C) | cursor effects (C) | click, cursor highlight (C) |
+| Auto-zoom | no (V) | ? | ? | ? | zoom (C) | yes (C) | yes (C) | yes (C) | ? | Smart Zoom (C) |
+| Annotations | no (V) | ? | ? | ? | ? | yes (C) | ? | markup (C) | yes (C) | draw while recording (C) |
+| Noise suppression | no (V) | RNNoise, Speex, NVIDIA (A) | RNNoise (C) | external tools (C) | ? | ? | on-device (C) | ? | one-click (C) | ? |
+| Separate audio tracks | no (A) | multiple (C) | ? | multiple (A, third-party article) | ? | mic, system on own tracks (C) | ? | ? | yes (C) | separate WAV (C) |
+| Replay buffer | no (V) | yes (A) | yes (C) | yes (C) | ? | ? | ? | ? | ? | ? |
+| Trim / GIF / clipboard | copy file to clipboard; no trim, no GIF (V) | no editor (A) | none (C) | none (C) | trim, zoom (C) | trim, speed, GIF (C) | trim, GIF (C) | trim, GIF (C) | full editor (C) | trim (C) |
+| Captions | no (V) | ? | ? | ? | yes (C) | local captions (C) | transcript editing (C) | ? | closed captions (C) | ? |
+| CLI / hotkeys | global shortcuts, none on Wayland; no CLI (V) | CLI flags (A) | global hotkeys (C) | CLI, IPC socket (C) | ? | custom shortcuts (C) | one start/stop shortcut (C) | URL scheme with record-screen (C) | ? | scheduled start/stop, SDK (C) |
+| Crash-safe recording | killed app leaves a playable file: tested on Linux and macOS; Windows not listed in README (V) | MKV survives; Hybrid MP4 fragmented; open finalize bugs (C) | fragmented MP4, repaired at next start (C) | needs FFmpeg 8.1+ (C) | Instant mode fragmented; freeze issue #2606 (C) | ? | ? | ? | recovery (A, search snippet) | ? |
+| Linux | X11, Wayland tested in VMs; AppImage from v0.1.1 (V) | yes (C) | Flatpak (C) | X11, Wayland (C) | crates present (C) | yes (C) | no, macOS only (C) | no, macOS only (C) | not listed (C) | not listed (C) |
+| Install size | 6.4 MB Windows x64 zip, 6.5 MB macOS arm64 dmg, v0.1.0 (V) | 185 MB Windows (C) | 3.3 MB MSI (C) | ? | ? (no GitHub assets) | 222 MB Windows (C) | ? | ? | ? | ? |
+| Price / account / telemetry | free; no account; no network use (V) | free, GPL-2.0 (C) | free, MIT; update check against GitHub (C) | free, GPL-3.0; telemetry ? | AGPL; commercial use paid; sign-in step (C) | AGPL; free for personal use; sharing needs sign-in (C) | $9 to $29 a month; analytics on by default (C) | $35 once; cloud optional (C) | subscription; sign-in (C) | about $33 once (C) |
+
+## Where competitors outperform OPR
+
+- Post-production: auto-zoom, cursor and click effects, annotations, captions and editors in Recordly, Cap, Screen Studio, CleanShot X, Camtasia (C).
+- Hardware ceilings: HEVC, AV1, HDR and 120 fps or more in OBS, GPU Screen Recorder, Bandicam (C). OPR is H.264 only.
+- Audio: separate tracks and noise suppression in OBS, Camtasia, Recordly, ObsLite (C).
+- Replay buffer and CLI in GPU Screen Recorder and ObsLite (C).
+- Size: ObsLite's Windows MSI is 3.3 MB (C); OPR v0.1.0's Windows x64 zip is 6.4 MB (V).
+- Camera: Cap and Recordly document shapes too, so OPR's shapes are not unique; background removal exists in Camtasia, Bandicam, Screen Studio (C).
+- Where OPR does well: no account, no network, measured small files (README benchmarks, one laptop), Linux and Wayland coverage that the commercial tools do not list (A: no commercial tool found with Linux support; Cap and Kap not fully checked).
+
+## Next for OPR
+
+Merged from both reports' top-10 lists. The order is our judgement (A): value per engineering cost.
+
+1. Prove crash recovery on Windows (kill the app mid-recording, check the file plays), then say so in the README. Other tools show open finalize bugs (OBS #13374, #14169, #14320; OpenScreen #1726).
+2. Size and fps choices: a target size or bitrate, 60 fps, later 120 fps.
+3. Separate tracks for mic and system sound.
+4. Click highlight and keystroke overlay.
+5. Mic noise suppression (RNNoise class).
+6. CLI: start, stop, output path, duration.
+7. Camera extras: shadow, mirror, corner snap; background blur later.
+8. Trim and GIF export next to the existing copy-to-clipboard.
+9. Replay buffer.
+10. Auto-zoom from cursor and click data (largest cost).
+
+Later, high cost: HEVC or AV1 on the hardware path, then HDR. Left out on purpose: cloud links and AI features, which conflict with DESIGN.md requirement 1.
+
+## Sources
+
+OBS: https://obsproject.com/kb/system-requirements, https://obsproject.com/kb/standard-recording-output-guide, https://obsproject.com/kb/hybrid-mp4, https://github.com/obsproject/obs-studio/releases/tag/30.2.0
+Open source: https://git.dec05eba.com/gpu-screen-recorder/about/, https://github.com/25Dark25/ObsLite, https://github.com/CapSoftware/Cap, https://cap.so/pricing, https://github.com/webadderallorg/Recordly, https://github.com/getopenscreen/openscreen, https://github.com/michaelshimeles/rec-rs, https://cadre.cam, https://github.com/SeaDve/Kooha, https://github.com/ShareX/ShareX, https://github.com/alyssaxuu/screenity, https://www.maartenbaert.be/simplescreenrecorder
+Commercial: https://screen.studio/, https://screen.studio/pricing, https://screen.studio/privacy, https://www.techsmith.com/camtasia/features, https://www.techsmith.com/camtasia/system-requirements, https://www.techsmith.com/snagit/features/, https://cleanshot.com/, https://cleanshot.com/pricing, https://cleanshot.com/docs-api, https://www.bandicam.com/, https://www.bandicam.com/game-recorder/, https://www.bandicam.com/mac/, https://www.telestream.net/screenflow/overview.htm, https://www.focusee.ai/guide/record-video.htm, https://tella.com/, https://tella.com/pricing, https://www.descript.com/screen-recorder, https://www.nvidia.com/en-us/software/nvidia-app/, https://support.medal.tv/support/solutions/articles/48001159618
+Loom: https://support.atlassian.com/loom/docs/loom-video-encoding-settings-by-platform/, https://www.atlassian.com/software/loom/pricing
+Built in: https://support.apple.com/guide/mac-help/take-screenshots-or-screen-recordings-mh26782/mac, https://support.microsoft.com/en-us/windows/use-snipping-tool-to-capture-screenshots-00246869-1843-655f-f220-97299b865f6b
+
+## Open-source survey from repo data (2026-12-12)
+
 Snapshot 2026-12-12 (GitHub API). Stars and dates from `gh api repos/...`. Asset sizes are GitHub release assets as listed by the API. "Source" = read in the repo tree at HEAD; "claim" = repo description or README; "unverified" = not checked.
 
 ## 1. Main table
