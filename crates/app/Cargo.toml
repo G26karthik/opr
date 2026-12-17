@@ -17,7 +17,7 @@ global-hotkey = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Videos and configuration folders of every OS.
-dirs = "6"
+dirs = "7"
 # Native folder and file pickers.
 rfd = "0.18"
 # Local time for file names.
