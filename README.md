@@ -76,7 +76,7 @@ Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not wit
 - Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
-- Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 plays in VLC, mpv, browsers and Android, but some chat and upload sites may not accept it.
+- Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 decoded in Windows Media Foundation, Edge and macOS AVFoundation when tested (2026-12), and plays in VLC, mpv and Android; the published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account). Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
   With the software encoder, a virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
 - Wayland asks for the screen again each time OPR starts; the permission is not stored.

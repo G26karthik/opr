@@ -153,15 +153,20 @@ fn unpack(packed: &[u8], build: &Build) -> Result<Vec<u8>> {
 /// A minimal HTTP/1.0 GET (the server then neither chunks nor keeps the connection). No redirects, no
 /// TLS: the caller checks the body against a pinned hash. `len` is the expected size, and the cap.
 fn get(host: &str, path: &str, len: usize) -> Result<Vec<u8>> {
-    let timeout = Duration::from_secs(20);
-    let addr = (host, 80).to_socket_addrs()?.next().ok_or_else(|| Error::Unsupported(format!("{host} not found")))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    write!(stream, "GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: OPR\r\n\r\n")?;
-    let mut reply = Vec::new();
-    stream.take(len as u64 + 4096).read_to_end(&mut reply)?;
     let fail = |why: String| Error::platform("Downloading OpenH264", why);
+    let timeout = Duration::from_secs(20);
+    // Network errors are reported as such, not as a video file that could not be written.
+    let mut reply = (|| {
+        let addr = (host, 80).to_socket_addrs()?.next().ok_or(std::io::ErrorKind::NotFound)?;
+        let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: OPR\r\n\r\n")?;
+        let mut reply = Vec::new();
+        stream.take(len as u64 + 4096).read_to_end(&mut reply)?;
+        Ok(reply)
+    })()
+    .map_err(|e: std::io::Error| fail(format!("{host}: {e}")))?;
     let end =
         reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| fail("no answer from the server".into()))?;
     let head = String::from_utf8_lossy(&reply[..end]);
@@ -202,6 +207,14 @@ mod tests {
         // The packed file is right but unpacks to something else than what was pinned.
         let other = Build { sha256: "00", ..BUILD_HELLO };
         assert!(unpack(&HELLO, &other).is_err());
+    }
+
+    /// A download that cannot start says so (it is not "the video file could not be written").
+    #[test]
+    fn an_unreachable_server_is_a_download_error() {
+        // `.invalid` never resolves (RFC 6761), online or not.
+        let e = get("opr-test.invalid", "/x", 1).unwrap_err();
+        assert!(matches!(e, Error::Platform { context: "Downloading OpenH264", .. }), "{e}");
     }
 
     #[test]
