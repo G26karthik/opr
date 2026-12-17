@@ -135,9 +135,7 @@ jobs:
               APPIMAGETOOL="$PWD/appimagetool" sh packaging/linux/build-appimage.sh "$bin" "$version" "$ARCH" dist
               ;;
           esac
-      # Linux is built and checked but not published until its codec question is settled (docs/PUBLISHING.md).
-      - if: matrix.kind != 'linux'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
