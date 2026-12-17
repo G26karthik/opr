@@ -124,6 +124,49 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 - Flaky tests fixed at the cause: session tests wait for frames in the new file instead of fixed sleeps (macOS 2/40 → 0/40,
   Linux Xvfb 1/40 → 0/40 in CI loops); X11 tests run one X client at a time (WSL 9/60 → 0/100).
 
+## Session 2026-12-18 (Windows validation on the laptop)
+Laptop: Ryzen, 1920x1080 at 144 Hz, HP camera, AMD mic array, RTX 4060 plus AMD iGPU. Release exe built from the branch `windows-validation`.
+No physical mouse, keyboard or device was touched; no device was disabled or unplugged.
+
+Bug found and fixed: every recording leaked about 4 handles (idle handles after 10 recordings with camera and mic: 604, 608,
+612, 610, 616, 620, 624, 628, 632, 637). One of them is an `\Device\MMCSS` handle per capture thread: `prioritize_thread`
+never called `AvRevertMmThreadCharacteristics`. It now reverts when the thread ends (regression test
+`crates/engine/tests/handles.rs`: 40 threads left 40 handles before the fix, 0 after). After the fix the File handles no longer grow.
+Left: ALPC Port handles still grow by about 1.8 per recording (12 recordings); source not found, not caused by `prioritize_thread`,
+private memory is flat, so it is slow (about 2 per recording). Next step: diff the ALPC ports by owner (COM, MF, WASAPI).
+
+Physical (measured on this laptop, real display, camera, mic, GPU):
+- 60 Hz panel: the display was switched to 1920x1080 at 60 Hz without CDS_UPDATEREGISTRY (modes offered: 60 and 144 Hz only)
+  and restored in a `finally` block (verified 144 Hz afterwards). 10 s moving pattern, hardware path: 30 fps gave 333 frames,
+  0 duplicated, longest gap 34 ms; 60 fps gave 664 frames (60.1 fps), 1 duplicated, longest gap 27 ms. Both decode in ffmpeg,
+  stop took 0.02-0.04 s, CPU 0.11 / 0.21 s per second.
+- 10 recordings of 8 s in one app session (camera and mic on): all decode, 242 frames each, longest gap 41 ms, stop 0.03-0.05 s,
+  working set flat at 118-134 MB, private bytes flat at 84-91 MB, 15-16 threads. 30 recordings of 3 s without devices: all files
+  present, private bytes flat at about 78 MB.
+- Camera bubble dragged, resized (wheel), enlarged and restored while recording (messages posted to the window, not the real
+  mouse): 25 s, 760 frames, decodes, bubble in the video matches the window within about 4 px, longest pts gap 49 ms, camera live.
+  After enlarge and restore only the size is restored, not the centre (moved 16 px). The saved layout lags a drag by about 0.4 s.
+- Limits (hardware path, 10 s, 30 fps, every run 333 frames, 0 duplicated, decodes, stop 0.02-0.03 s): no limit peak commit
+  98.7 MB; commit cap 300 MB peak 100 MB; cap 150 MB peak 98 MB; 2 CPUs and 1 CPU peak 99-101 MB, CPU use 0.11-0.14 s per second.
+  (Affinity itself was not read back.) The app needs about 98 MB of commit: at caps of 70 and 90 MB it starts, and dies when
+  recording starts (exit 0xC0000409, no file, no message). Documented, not fixed.
+- Software path (`session --software`, 1080p, 30 fps): unlimited 302 frames, 2 duplicated, CPU 1.74 s per second; 2 CPUs
+  238 frames (23.6 fps), 66 duplicated; 1 CPU 183 frames (18.1 fps), 122 duplicated; 300 MB cap 301 frames, 4 duplicated;
+  150 MB cap: clean error "Could not initialize H.264 encoder (0x8007000E)", exit 1, no file. All finished files decode.
+  Peak memory figures of these runs are not consistent between runs; treat them as rough.
+
+Simulated or read from the code (not physical):
+- Camera or microphone unplugged: the engine tests `an_unplugged_camera_disappears_from_the_picture_and_returns`,
+  `a_lost_microphone_becomes_silence_and_returns`, `a_lost_camera_hides_the_picture_and_comes_back_by_itself` use a fake source that
+  fails. New: `a_microphone_that_stays_lost_does_not_stop_the_file_from_ending_cleanly` (reopened every second, stop under 2 s,
+  audio and video equal the recorded time within 0.2 s). It passed at once: no bug. Real unplugging is unverified; a hung
+  Media Foundation open while closing the camera could block the stop (not tested).
+- Hardware encoder failure: `open_video` tries the GPU path (including a real test frame) and falls back to Media Foundation's CPU
+  encoder with no message when it fails for any reason except a closed source or permission denied. The CPU path is covered
+  by 11 `video::tests`, and a driver reset mid-recording by session tests (warning in the toolbar, continues in `name (2).mp4`).
+  Not covered: the decision branch itself (no way to force a GPU failure), and the app never shows which encoder it uses.
+  A real failing GPU driver is unverified.
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
 2. v0.1.1 with Linux downloads: branch `release-0.1.1`; release build, artifact checks and the owner's go-ahead to publish

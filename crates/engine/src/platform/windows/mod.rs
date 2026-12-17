@@ -20,14 +20,20 @@ pub use sources::{displays, screenshot, source_rect, windows};
 pub use video::open_video;
 
 use std::{
+    cell::RefCell,
     path::Path,
     sync::{Once, OnceLock},
 };
 use windows::{
     Win32::{
+        Foundation::HANDLE,
         Media::MediaFoundation::{MF_VERSION, MFShutdown, MFStartup},
         Storage::FileSystem::GetDiskFreeSpaceExW,
-        System::{Com::CoIncrementMTAUsage, Performance::*, Threading::AvSetMmThreadCharacteristicsW},
+        System::{
+            Com::CoIncrementMTAUsage,
+            Performance::*,
+            Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW},
+        },
     },
     core::{HSTRING, w},
 };
@@ -76,9 +82,19 @@ fn pack(high: u32, low: u32) -> u64 {
 }
 
 /// Registers the thread with the multimedia scheduler, so that a busy computer does not stall it.
+/// The scheduler holds a handle until the registration is reverted, which happens when the thread ends.
 pub fn prioritize_thread() {
+    struct Registration(HANDLE);
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+        }
+    }
+    thread_local!(static REGISTERED: RefCell<Option<Registration>> = const { RefCell::new(None) });
     let mut task = 0;
-    let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Capture"), &mut task) };
+    if let Ok(handle) = unsafe { AvSetMmThreadCharacteristicsW(w!("Capture"), &mut task) } {
+        REGISTERED.with(|r| *r.borrow_mut() = Some(Registration(handle)));
+    }
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {

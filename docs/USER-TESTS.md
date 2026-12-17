@@ -51,6 +51,9 @@ The file:           plays / does not play / no file; its size; picture and sound
 Again?              every time / sometimes / once
 ```
 
+Checked on the maintainer's laptop on 2026-12-18 (see docs/PROGRESS.md): a 1 and 2 CPU limit and 10 s recordings (row 9, partly), and
+simulated devices that vanish (row 11, not a real unplug). No row counts as verified.
+
 Notes that save a round trip:
 
 - Do not attach a recording that shows anything private. A screen recording of a plain desktop,

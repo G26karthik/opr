@@ -431,6 +431,33 @@ fn a_lost_microphone_becomes_silence_and_returns() {
 }
 
 #[test]
+fn a_microphone_that_stays_lost_does_not_stop_the_file_from_ending_cleanly() {
+    let path = output("stays_lost");
+    let opened = Arc::new(AtomicU32::new(0));
+    let counter = opened.clone();
+    // The first open works and fails after 10 blocks; every later open fails too.
+    let microphone: Option<opr_engine::session::OpenAudio> =
+        Some(Box::new(move || match counter.fetch_add(1, Relaxed) {
+            0 => Ok(Box::new(Tone { next: platform::now(), blocks: 10 })),
+            _ => Err(Error::DeviceLost("microphone")),
+        }));
+    let recorder =
+        Recorder::start(Config { microphone, ..config(&path, Box::new(|| Ok(Box::new(replay())))) }).unwrap();
+    sleep(Duration::from_millis(2500));
+    assert!(opened.load(Relaxed) >= 2, "the lost microphone was retried");
+    let duration = recorder.status().duration.as_secs_f64();
+    let stopped = Instant::now();
+    recorder.stop().unwrap();
+    assert!(stopped.elapsed() < Duration::from_secs(2), "stopping does not wait for the microphone");
+    if let Some(audio) = probe(&path, "a") {
+        assert!(close(audio.0, duration, 0.2), "silence fills the gap: {audio:?} {duration}");
+    }
+    if let Some(video) = probe(&path, "v") {
+        assert!(close(video.0, duration, 0.2), "{video:?} {duration}");
+    }
+}
+
+#[test]
 fn devices_that_cannot_open_fail_the_start_without_leaving_a_file() {
     let path = output("denied");
     let microphone: Option<opr_engine::session::OpenAudio> =
