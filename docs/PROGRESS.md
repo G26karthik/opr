@@ -94,7 +94,12 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 - Done: Linux release linked against glibc 2.35 with cargo-zigbuild; CI fails if any symbol needs more.
   Loads and starts in an Ubuntu 22.04 root (jammy libs, PipeWire 0.3.48); recording there not tested.
   docs/research/linux-glibc.md.
-- Deferred until those builds end: the `OPR_INTERVAL` sweep, because builds would skew CPU numbers.
+- Done: duplicated frames on the software path traced to WGC's minimum update interval. Live bench, `opr-sw`,
+  `rapidmotion`, 30 fps, 144 Hz panel, 2 runs of 15 s per value (duplicated / missing / CPU % of a core):
+  80% of a frame (old) 41,41 / 41,44 / 212,201; 50% 5,4 / 8,6 / 208,195; 10% 0,0 / 1,1 / 215,221;
+  100% 5,3 / 30,30 / 189,171. Default now 10% (capture.rs); costs about 5% more CPU, for ~40 more real frames.
+  Raw results: `~/.cache/opr-wt/cpu/bench-out/interval/`. The `cpu` worktree's trace code is no longer needed.
+  Not measured: hardware encoder paths, 60 Hz panels, values below 10%.
 
 ## Next
 1. Decisions of the owner: code signing (Windows) and an Apple developer certificate, H.264 patents for the Linux build, when to

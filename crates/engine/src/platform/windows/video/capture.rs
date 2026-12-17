@@ -161,7 +161,9 @@ impl Capture {
         }
         if has("MinUpdateInterval") {
             // The default delivers every third refresh of a 144 Hz panel: 48 pictures per second.
-            let interval = 800 * 10_000 / i64::from(fps.max(1));
+            // A tenth of a frame, not 80%: at 80% WGC skipped ~41 of 446 frames on fast motion
+            // (live bench 2026-12-17), at 10% none.
+            let interval = 100 * 10_000 / i64::from(fps.max(1));
             session.SetMinUpdateInterval(TimeSpan { duration: interval }).map_err(&err)?;
         }
         let closed = Arc::new(AtomicBool::new(false));
