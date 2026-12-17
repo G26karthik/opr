@@ -7,7 +7,10 @@ use opr_engine::{
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
 };
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{collections::BTreeMap, sync::Mutex, thread, time::Duration};
+
+/// The tests count this process's handles, so one test's child process or threads must not land in another's count.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -34,6 +37,7 @@ fn handles() -> u32 {
 
 #[test]
 fn threads_that_prioritize_themselves_leave_no_handle_behind() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // The first registrations also start the scheduler's own connection.
     thread::spawn(opr_engine::platform::prioritize_thread).join().unwrap();
     let before = handles();
@@ -112,6 +116,7 @@ fn record_a_moment() {
 #[test]
 #[ignore = "records the screen and the system sound 55 times"]
 fn recordings_leave_at_most_one_alpc_port_each() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // The Windows capture API opens one ALPC port per capture item and keeps it until the process
     // ends (measured: 150 recordings, 150 ports; creating the item alone does the same). Anything
     // beyond that is ours. The first recordings also load the drivers, with their own ports.
@@ -132,6 +137,7 @@ fn recordings_leave_at_most_one_alpc_port_each() {
 /// cannot leave a job, so the check runs in a child that limits itself.
 #[test]
 fn starting_without_memory_is_an_error_not_a_crash() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     const LIMIT_PROCESS_MEMORY: u32 = 0x100;
     if std::env::var_os("OPR_TEST_LOW_MEMORY").is_none() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
