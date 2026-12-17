@@ -1,7 +1,7 @@
 # Publishing OPR: checks, codec terms and the public beta
 
 Status on 2026-12-18: the repository is public; v0.1.0 is published as a pre-release with the Windows and
-macOS files only. From v0.1.1 the release also carries the Linux AppImages (owner decision, section 4).
+macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed a draft) (owner decision, section 4).
 
 ## Direction (owner, 2026-12-14)
 
@@ -44,7 +44,7 @@ The engine uses only encoders it does not ship, except on Linux:
 |---|---|---|---|
 | Windows x64 / ARM64 | Media Foundation (OS) | No | Yes |
 | macOS x64 / ARM64 | VideoToolbox (OS) | No | Yes |
-| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Yes, from v0.1.1 |
+| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Yes, from v0.1.2 |
 
 Linux audio is Opus through the system libopus (no AAC encoder). Cisco's binary is downloaded by OPR only after the
 user agrees, checked against a pinned SHA-256, and can be turned off in Settings; the notice "OpenH264 Video Codec

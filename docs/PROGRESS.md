@@ -167,10 +167,16 @@ Simulated or read from the code (not physical):
   Not covered: the decision branch itself (no way to force a GPU failure), and the app never shows which encoder it uses.
   A real failing GPU driver is unverified.
 
+## Session 2026-12-18 (production pass, v0.1.2)
+- Whole-codebase audit with one owner per area; coverage, before and after figures and what was left: docs/research/audit-2026-12.md.
+- Fixed: ALPC port per capture-support check, abort when memory runs out at recording start (now an error message), bubble
+  restore position, partial OpenH264 file on a failed install. The encoder fallback reason is shown in Settings, About.
+- opr.exe 11.25 to 10.61 MB. New real-recording tests check that quality, resolution, frame rate and sound bitrate reach the file.
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. v0.1.1 with Linux downloads: branch `release-0.1.1`; release build, artifact checks and the owner's go-ahead to publish
-   are left (PUBLISHING.md section 6).
+2. v0.1.2 (replaces the unpublished v0.1.1 draft, which stays as it is): tag, draft release, artifact checks, then the owner's
+   go-ahead to publish (PUBLISHING.md section 6).
 
 3. The "Never verified" list, on real computers.
 
