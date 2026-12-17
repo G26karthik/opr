@@ -282,6 +282,15 @@ fn a_slow_encoder_skips_frames_and_keeps_time() {
     }
 }
 
+/// Waits for what a test needs instead of for a time: a loaded machine takes longer, and a recording
+/// stopped before the new file has a picture leaves no new file.
+fn wait_for(done: impl Fn() -> bool) {
+    let begin = Instant::now();
+    while !done() && begin.elapsed() < Duration::from_secs(30) {
+        sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn a_driver_reset_continues_in_a_second_file() {
     let path = output("reset");
@@ -292,7 +301,7 @@ fn a_driver_reset_continues_in_a_second_file() {
         Ok(Box::new(Replay { fail_after, ..replay() }) as _)
     };
     let recorder = Recorder::start(Config { microphone: tone(u32::MAX), ..config(&path, Box::new(video)) }).unwrap();
-    sleep(Duration::from_millis(1500));
+    wait_for(|| opened.load(Relaxed) >= 2 && recorder.status().frames >= 20); // 15, the reset, and 5 more
     let duration = recorder.status().duration.as_secs_f64();
     let recording = recorder.stop().unwrap();
     assert_eq!(opened.load(Relaxed), 2);
@@ -325,7 +334,7 @@ fn a_driver_that_fails_again_before_its_first_picture_leaves_no_empty_file() {
         };
         let recorder =
             Recorder::start(Config { microphone: tone(u32::MAX), ..config(&path, Box::new(video)) }).unwrap();
-        sleep(Duration::from_millis(2200));
+        wait_for(|| opened.load(Relaxed) >= 4 && recorder.status().frames >= first as u64 + 5);
         let recording = recorder.stop().expect("what was recorded is saved");
         let second = path.with_file_name("out (2).mp4");
         let expected = if first == 0 { vec![path.clone()] } else { vec![path.clone(), second] };

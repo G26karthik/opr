@@ -6,7 +6,11 @@ use crate::{
     platform::{Quality, Source, VideoRequest},
     video::CpuCapture,
 };
-use std::{thread::sleep, time::Duration};
+use std::{
+    sync::{Mutex, MutexGuard},
+    thread::sleep,
+    time::Duration,
+};
 use x11rb::{
     COPY_DEPTH_FROM_PARENT,
     protocol::{
@@ -18,20 +22,26 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-/// A minimal X client that draws solid colours.
+/// One client at a time: the tests share a server, and what one draws, moves or lists is damage, a
+/// window or a client-list entry in the pictures and lists of the others.
+static ALONE: Mutex<()> = Mutex::new(());
+
+/// A minimal X client that draws solid colours; it holds the server until it is dropped.
 pub struct Client {
     conn: RustConnection,
     root: u32,
     gc: u32,
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl Client {
     pub fn connect() -> Option<Self> {
         std::env::var_os("DISPLAY")?;
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let (conn, root) = connect().expect("DISPLAY is set, so an X server answers");
         let gc = conn.generate_id().unwrap();
         conn.create_gc(gc, root, &CreateGCAux::new()).unwrap();
-        Some(Self { conn, root, gc })
+        Some(Self { conn, root, gc, _alone })
     }
 
     /// A mapped window filled with `rgb`. Without a window manager the client list is kept here.
@@ -323,4 +333,25 @@ fn a_copied_file_can_be_pasted_as_a_uri_by_other_programs() {
     // The clipboard keeps the answer for the next program, too.
     assert!(x.paste("text/uri-list").is_some());
     std::fs::remove_file(file).unwrap();
+}
+
+/// The tests share one X server, and each keeps the client list on the root window: read, add, write.
+/// Clients that ran together overwrote each other's entries, and drew into each other's captures.
+#[test]
+fn clients_that_run_together_do_not_hide_each_others_windows() {
+    let threads: Vec<_> = (0..6)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let Some(x) = Client::connect() else { return };
+                for k in 0..20 {
+                    let id = x.window(&format!("OPR together {n} {k}"), rect(1100, 100, 50, 50), RED);
+                    assert!(windows().unwrap().iter().any(|w| w.id == u64::from(id)), "{n} {k}: window not listed");
+                    x.destroy(id);
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
 }
