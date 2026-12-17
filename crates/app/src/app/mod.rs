@@ -20,7 +20,7 @@ use crate::{
 };
 use opr_engine::{
     frame::Image,
-    platform::{Display, Quality, Source},
+    platform::{Display, Quality, Resolution, Source},
 };
 use slint::{
     ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
@@ -33,7 +33,40 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 /// The choices in the order the window shows them.
 const SOURCES: [SourceKind; 3] = [SourceKind::Screen, SourceKind::Window, SourceKind::Area];
-const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Compact, Quality::High];
+const RESOLUTIONS: [Resolution; 6] = [
+    Resolution::Automatic,
+    Resolution::Native,
+    Resolution::P2160,
+    Resolution::P1440,
+    Resolution::P1080,
+    Resolution::P720,
+];
+
+/// The position of a quality in the window's list; Custom is last.
+fn quality_index(quality: Quality) -> i32 {
+    match quality {
+        Quality::Automatic => 0,
+        Quality::Compact => 1,
+        Quality::High => 2,
+        Quality::Maximum => 3,
+        Quality::Custom(_) => 4,
+    }
+}
+
+fn quality_at(index: i32, strength: u8) -> Quality {
+    match index {
+        1 => Quality::Compact,
+        2 => Quality::High,
+        3 => Quality::Maximum,
+        4 => Quality::Custom(strength),
+        _ => Quality::Automatic,
+    }
+}
+
+/// Automatic, then the bitrates the sound encoders of every platform accept.
+fn audio_at(index: i32) -> Option<u32> {
+    usize::try_from(index - 1).ok().and_then(|i| opr_engine::audio::BITRATES.get(i)).copied()
+}
 
 pub struct App {
     ui: MainWindow,
@@ -227,6 +260,28 @@ impl App {
         }
     }
 
+    /// The quality, size, frame rate and sound choices.
+    fn push_recording(&self, s: &Settings) {
+        let st = self.state();
+        st.set_quality(quality_index(s.quality));
+        if let Quality::Custom(strength) = s.quality {
+            st.set_strength(f32::from(strength));
+        }
+        st.set_resolution(RESOLUTIONS.iter().position(|r| *r == s.resolution).unwrap_or(0) as i32);
+        st.set_fps(s.fps as i32);
+        st.set_audio(
+            s.audio_bitrate
+                .and_then(|b| opr_engine::audio::BITRATES.iter().position(|x| *x == b))
+                .map_or(0, |i| i as i32 + 1),
+        );
+    }
+
+    fn restore_recording_defaults(&self) {
+        self.update(|s| s.restore_recording_defaults());
+        let s = self.settings.borrow().clone();
+        self.push_recording(&s);
+    }
+
     /// Shows the stored settings in the window.
     fn push_all(self: &Rc<Self>) {
         let st = self.state();
@@ -235,8 +290,7 @@ impl App {
         st.set_camera_on(s.camera_on);
         st.set_mic_on(s.microphone_on);
         st.set_system_on(s.system_audio);
-        st.set_quality(QUALITIES.iter().position(|q| *q == s.quality).unwrap_or(0) as i32);
-        st.set_fps(s.fps as i32);
+        self.push_recording(&s);
         st.set_folder(self.folder().display().to_string().into());
         st.set_folder_short(files::short_path(&self.folder()).into());
         st.set_cursor(s.cursor);
@@ -284,6 +338,8 @@ impl App {
         st.on_open_folder(move || app.open_folder());
         let app = self.clone();
         st.on_choose_folder(move || app.choose_folder());
+        let app = self.clone();
+        st.on_restore_defaults(move || app.restore_recording_defaults());
         let app = self.clone();
         st.on_dismiss_notice(move || app.notice(""));
         let app = self.clone();
@@ -339,11 +395,19 @@ impl App {
                 let corner = shapes::CORNERS[st.get_corner().clamp(0, 3) as usize];
                 self.restyle(|l| shapes::place(l, corner));
             }
-            Field::Quality => {
-                let quality = QUALITIES[st.get_quality().clamp(0, 2) as usize];
+            Field::Quality | Field::Strength => {
+                let quality = quality_at(st.get_quality(), st.get_strength().round().clamp(0.0, 100.0) as u8);
                 self.update(|s| s.quality = quality);
             }
-            Field::Fps => self.update(|s| s.fps = if st.get_fps() == 60 { 60 } else { 30 }),
+            Field::Resolution => {
+                let resolution = RESOLUTIONS[st.get_resolution().clamp(0, RESOLUTIONS.len() as i32 - 1) as usize];
+                self.update(|s| s.resolution = resolution);
+            }
+            Field::Audio => self.update(|s| s.audio_bitrate = audio_at(st.get_audio())),
+            Field::Fps => {
+                let fps = u32::try_from(st.get_fps()).ok().filter(|f| settings::FRAME_RATES.contains(f)).unwrap_or(30);
+                self.update(|s| s.fps = fps);
+            }
             Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
             Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),

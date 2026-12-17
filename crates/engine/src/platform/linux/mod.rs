@@ -156,7 +156,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         (Screen::X11(Box::new(c)), size)
     };
     if !request.software {
-        let (w, h) = output_size(size, request.quality, false);
+        let (w, h) = output_size(size, request.quality, request.resolution, false);
         if let Ok(encoder) = vaapi::VaApi::new(w, h, request.fps) {
             return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
         }
@@ -164,7 +164,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
             return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
         }
     }
-    let (w, h) = output_size(size, request.quality, true);
+    let (w, h) = output_size(size, request.quality, request.resolution, true);
     // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
@@ -208,6 +208,7 @@ mod tests {
         let request = VideoRequest {
             source: Source::Region(display.id, at),
             quality: Quality::Automatic,
+            resolution: Default::default(),
             fps: 30,
             cursor: false,
             software: true,

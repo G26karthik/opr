@@ -304,11 +304,19 @@ impl App {
             // A microphone unplugged since the list was read is replaced by the default one, and the user is told.
             let microphone = present(&s.microphone).to_owned();
             let replaced = s.microphone_on && microphone != s.microphone;
-            let request = VideoRequest { source, quality: s.quality, fps: s.fps, cursor: s.cursor, software: false };
+            let request = VideoRequest {
+                source,
+                quality: s.quality,
+                resolution: s.resolution,
+                fps: s.fps,
+                cursor: s.cursor,
+                software: false,
+            };
             let config = Config {
                 output,
                 fps: s.fps,
                 quality: s.quality,
+                audio_bitrate: s.audio_bitrate,
                 countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
                 video: Box::new(move || platform::open_video(&request)),
                 camera,

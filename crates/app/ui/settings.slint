@@ -151,32 +151,74 @@ export component Settings inherits VerticalLayout {
             x: 0px;
             width: parent.width - 14px;
             spacing: 0px;
-            Heading { text: "Recording"; }
+            Heading { text: "Recording and quality"; }
             VerticalLayout {
                 spacing: 8px;
                 padding-bottom: 8px;
                 Text { color: Theme.ink; text: "Quality"; accessible-role: none; }
                 Tabs {
                     label: "Quality";
-                    model: ["Automatic", "Compact", "High quality"];
+                    model: ["Automatic", "Compact", "High", "Maximum", "Custom"];
                     current <=> State.quality;
                     selected => { State.edited(Field.quality); }
                 }
-                Text { text: ["Sharp and smooth; adapts to this computer.", "Smaller files, easy to send by mail or chat.", "Largest files, finest detail."][State.quality]; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+                Text { text: ["Sharp and smooth; adapts to this computer.", "Smaller files, easy to send by mail or chat.", "Fine detail; larger files.", "Finest detail at the full size of the screen. Not lossless; files are the largest.", "You choose how strongly the picture is compressed."][State.quality]; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+            }
+            if State.quality == 4: Row {
+                label: "Compression strength";
+                help: "0 keeps the most detail, 100 compresses the most. The size depends on the content.";
+                Slider {
+                    width: 170px;
+                    label: "Compression strength";
+                    minimum: 0;
+                    maximum: 100;
+                    step: 5;
+                    value <=> State.strength;
+                    cross-axis-self-alignment: center;
+                    changed => { State.edited(Field.strength); }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                padding-bottom: 8px;
+                Text { color: Theme.ink; text: "Resolution"; accessible-role: none; }
+                Tabs {
+                    label: "Resolution";
+                    model: ["Automatic", "Native", "2160p", "1440p", "1080p", "720p"];
+                    current <=> State.resolution;
+                    selected => { State.edited(Field.resolution); }
+                }
+                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side the picture is reduced to fit the encoder. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
             }
             Row {
                 label: "Frames per second";
-                help: "30 suits talks; 60 is smoother for games.";
+                help: "30 suits talks; 60 is smoother for games. 120 is not offered.";
                 Tabs {
-                    width: 110px;
+                    width: 150px;
                     label: "Frames per second";
-                    model: ["30", "60"];
-                    current: State.fps == 60 ? 1 : 0;
+                    model: ["24", "30", "60"];
+                    current: State.fps == 60 ? 2 : State.fps == 24 ? 0 : 1;
                     selected(i) => {
-                        State.fps = i == 1 ? 60 : 30;
+                        State.fps = [24, 30, 60][i];
                         State.edited(Field.fps);
                     }
                 }
+            }
+            Row {
+                label: "Sound quality";
+                help: "Kilobits per second. Automatic follows the quality.";
+                Tabs {
+                    width: 230px;
+                    label: "Sound quality";
+                    model: ["Auto", "96", "128", "160", "192"];
+                    current <=> State.audio;
+                    selected => { State.edited(Field.audio); }
+                }
+            }
+            Row {
+                label: "Restore defaults";
+                help: "Quality, resolution, frame rate and sound only.";
+                Button { text: "Restore"; cross-axis-self-alignment: center; clicked => { State.restore-defaults(); } }
             }
             Row {
                 label: "Save to";

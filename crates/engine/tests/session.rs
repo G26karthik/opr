@@ -168,6 +168,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         output: output.to_owned(),
         fps: 30,
         quality: Quality::Automatic,
+        audio_bitrate: None,
         countdown: Duration::ZERO,
         video,
         camera: None,
@@ -250,7 +251,7 @@ fn opus_sound_is_20_ms_packets_in_step_with_the_video() {
 #[test]
 fn a_missing_audio_codec_leaves_a_recording_without_sound_and_says_so() {
     let path = output("nocodec");
-    let aac = Box::new(|_: Quality| Err(Error::Unsupported("Opus: no libopus.so.0".into())));
+    let aac = Box::new(|_: u32| Err(Error::Unsupported("Opus: no libopus.so.0".into())));
     let recorder = Recorder::start(Config {
         microphone: tone(u32::MAX),
         aac,

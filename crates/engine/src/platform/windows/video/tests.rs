@@ -177,7 +177,7 @@ impl Drop for TestWindow {
 }
 
 fn request(source: Source, software: bool) -> VideoRequest {
-    VideoRequest { source, quality: Quality::High, fps: 30, cursor: false, software }
+    VideoRequest { source, quality: Quality::High, resolution: Default::default(), fps: 30, cursor: false, software }
 }
 
 struct Recording {

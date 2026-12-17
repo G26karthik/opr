@@ -1,7 +1,7 @@
 export enum Page { home, settings, result, draw }
 
 // Names the control that changed; the application reads its value from State.
-export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, fps, cursor, countdown, mirror, border, border-color, zoom, corner }
+export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, strength, resolution, audio, fps, cursor, countdown, mirror, border, border-color, zoom, corner }
 
 // Which device list the user is about to look at, so that it can be refreshed.
 export enum List { displays, windows, cameras, microphones }
@@ -55,7 +55,10 @@ export global State {
     // Settings
     in-out property <length> settings-scroll;
     in-out property <int> corner;
-    in-out property <int> fps;
+    in-out property <float> strength: 50;
+    in-out property <int> resolution;
+    in-out property <int> audio;
+    in-out property <int> fps: 30;
     in property <string> folder;
     /// The last two folders of the path, which fits the row; `folder` is the accessible description.
     in property <string> folder-short;
@@ -90,6 +93,7 @@ export global State {
     callback change-area();
     callback open-folder();
     callback choose-folder();
+callback restore-defaults();
     callback pick-shape(int);
     callback bubble-moved(float, float);
     callback bubble-scrolled(float);

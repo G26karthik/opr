@@ -3,22 +3,31 @@
 use crate::{
     Result,
     frame::{FrameView, Layer, Nv12, PixelFormat},
-    platform::Quality,
+    platform::{Quality, Resolution},
 };
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-/// Output size for a source: never enlarged, capped by quality, even in both dimensions.
-pub fn output_size(source: (u32, u32), quality: Quality, software: bool) -> (u32, u32) {
+/// Output size for a source: never enlarged, capped by the resolution choice (Automatic: by quality),
+/// at most 4096 on the long side, even in both dimensions.
+pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution, software: bool) -> (u32, u32) {
     // Lines, for a landscape picture; the long side may be up to twice that (21:9 and wider fit).
-    let cap = match quality {
-        Quality::Compact => 1080,
-        Quality::Automatic if software => 1080,
-        Quality::Automatic => 1440,
-        Quality::High => 2160,
-    } as f32;
+    let cap = match resolution {
+        Resolution::Automatic => match quality {
+            Quality::Compact => 1080.0,
+            Quality::Automatic if software => 1080.0,
+            Quality::Automatic => 1440.0,
+            Quality::High | Quality::Custom(_) => 2160.0,
+            Quality::Maximum => f32::INFINITY,
+        },
+        Resolution::Native => f32::INFINITY,
+        Resolution::P2160 => 2160.0,
+        Resolution::P1440 => 1440.0,
+        Resolution::P1080 => 1080.0,
+        Resolution::P720 => 720.0,
+    };
     let (short, long) = (source.0.min(source.1) as f32, source.0.max(source.1) as f32);
     // Hardware H.264 encoders stop at 4096 pixels.
     let scale = (cap / short).min((cap * 2.0).min(4096.0) / long).min(1.0);
@@ -164,13 +173,33 @@ mod tests {
     #[test]
     fn output_is_even_capped_and_never_enlarged() {
         use Quality::*;
-        assert_eq!(output_size((1920, 1080), Automatic, false), (1920, 1080));
-        assert_eq!(output_size((1001, 701), High, false), (1002, 702)); // half rounds away from zero
-        assert_eq!(output_size((3840, 2160), Automatic, false), (2560, 1440));
-        assert_eq!(output_size((3840, 2160), Automatic, true), (1920, 1080));
-        assert_eq!(output_size((3840, 2160), High, false), (3840, 2160));
-        assert_eq!(output_size((1080, 1920), Compact, false), (1080, 1920));
-        assert_eq!(output_size((5120, 1440), High, false), (4096, 1152));
-        assert_eq!(output_size((1, 1), High, false), (2, 2));
+        let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft);
+        assert_eq!(size((1920, 1080), Automatic, false), (1920, 1080));
+        assert_eq!(size((1001, 701), High, false), (1002, 702)); // half rounds away from zero
+        assert_eq!(size((3840, 2160), Automatic, false), (2560, 1440));
+        assert_eq!(size((3840, 2160), Automatic, true), (1920, 1080));
+        assert_eq!(size((3840, 2160), High, false), (3840, 2160));
+        assert_eq!(size((1080, 1920), Compact, false), (1080, 1920));
+        assert_eq!(size((5120, 1440), High, false), (4096, 1152));
+        assert_eq!(size((1, 1), High, false), (2, 2));
+        assert_eq!(size((3840, 2160), Custom(50), false), (3840, 2160));
+    }
+
+    #[test]
+    fn the_resolution_choice_overrides_the_quality_but_never_enlarges() {
+        let size = |s, q, r| output_size(s, q, r, false);
+        // A fixed choice applies to every quality, Compact and Maximum included.
+        assert_eq!(size((3840, 2160), Quality::Compact, Resolution::P2160), (3840, 2160));
+        assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::P720), (1280, 720));
+        assert_eq!(size((3840, 2160), Quality::Automatic, Resolution::Native), (3840, 2160));
+        // Larger than the source: the source's size, whatever the choice.
+        for r in [Resolution::Native, Resolution::P2160, Resolution::P1440, Resolution::P1080] {
+            assert_eq!(size((1280, 720), Quality::Maximum, r), (1280, 720), "{r:?}");
+        }
+        assert_eq!(size((1920, 1080), Quality::Compact, Resolution::P2160), (1920, 1080));
+        // Maximum is the source's size; only the 4096 limit of the encoders reduces it, keeping the shape.
+        assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::Automatic), (3840, 2160));
+        assert_eq!(size((7680, 4320), Quality::Maximum, Resolution::Native), (4096, 2304));
+        assert_eq!(size((1080, 1920), Quality::Maximum, Resolution::Native), (1080, 1920));
     }
 }

@@ -1,9 +1,10 @@
 //! What the user chose, kept as JSON in the configuration folder.
 
 use opr_engine::{
+    audio,
     camera::{Border, CameraLayout},
     frame::Rect,
-    platform::{Quality, Source},
+    platform::{Quality, Resolution, Source},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,7 +72,12 @@ pub struct Settings {
     pub microphone: String,
     pub system_audio: bool,
     pub quality: Quality,
+    /// Never larger than the source; see `Resolution`.
+    pub resolution: Resolution,
+    /// One of `FRAME_RATES`.
     pub fps: u32,
+    /// Bits per second of the sound; `None` follows the quality.
+    pub audio_bitrate: Option<u32>,
     pub folder: Option<PathBuf>,
     pub cursor: bool,
     pub countdown: bool,
@@ -97,7 +103,9 @@ impl Default for Settings {
             microphone: String::new(),
             system_audio: true,
             quality: Quality::Automatic,
+            resolution: Resolution::Automatic,
             fps: 30,
+            audio_bitrate: None,
             folder: None,
             cursor: true,
             countdown: true,
@@ -111,6 +119,9 @@ impl Default for Settings {
 }
 
 const BORDER_WIDTH: f32 = 0.03;
+
+/// 120 is not offered: it has not been measured as sustained, and 4K at 120 is beyond H.264 levels.
+pub const FRAME_RATES: [u32; 3] = [24, 30, 60];
 
 impl Settings {
     /// Reads `dir/settings.json`. A missing file gives the defaults; so does every field that is
@@ -129,7 +140,13 @@ impl Settings {
             }
         }
         let mut settings: Self = serde_json::from_value(Value::Object(merged)).unwrap_or_default();
-        settings.fps = if settings.fps == 60 { 60 } else { 30 };
+        if !FRAME_RATES.contains(&settings.fps) {
+            settings.fps = 30;
+        }
+        settings.audio_bitrate = settings.audio_bitrate.filter(|b| audio::BITRATES.contains(b));
+        if let Quality::Custom(strength) = settings.quality {
+            settings.quality = Quality::Custom(strength.min(100));
+        }
         // Hiding the camera is a moment in a recording, not a preference.
         settings.layout.visible = true;
         settings
@@ -141,6 +158,13 @@ impl Settings {
         let temp = dir.join(format!("{FILE}.tmp"));
         fs::write(&temp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
         fs::rename(temp, dir.join(FILE))
+    }
+
+    /// Puts quality, size, frame rate and sound back to their defaults and leaves the rest alone.
+    pub fn restore_recording_defaults(&mut self) {
+        let d = Self::default();
+        (self.quality, self.resolution, self.fps, self.audio_bitrate) =
+            (d.quality, d.resolution, d.fps, d.audio_bitrate);
     }
 
     pub fn border(&mut self, on: bool) {
@@ -213,6 +237,30 @@ mod tests {
         assert_eq!(Settings::load(&dir), Settings::default());
         fs::write(dir.join("settings.json"), r#"{"fps": 144}"#).unwrap();
         assert_eq!(Settings::load(&dir).fps, 30);
+        fs::write(dir.join("settings.json"), r#"{"fps": 120, "audio_bitrate": 100, "quality": {"Custom": 250}}"#)
+            .unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!((s.fps, s.audio_bitrate, s.quality), (30, None, Quality::Custom(100)));
+    }
+
+    #[test]
+    fn the_recording_choices_round_trip_and_old_files_get_defaults() {
+        let dir = temp("recording");
+        let chosen = Settings {
+            quality: Quality::Custom(40),
+            resolution: Resolution::P1080,
+            fps: 24,
+            audio_bitrate: Some(192_000),
+            ..Default::default()
+        };
+        chosen.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), chosen);
+        fs::write(dir.join("settings.json"), r#"{"fps": 60, "quality": "High"}"#).unwrap();
+        let old = Settings::load(&dir);
+        assert_eq!((old.resolution, old.audio_bitrate, old.quality), (Resolution::Automatic, None, Quality::High));
+        let mut s = Settings { microphone: "usb".into(), ..chosen };
+        s.restore_recording_defaults();
+        assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });
     }
 
     #[test]

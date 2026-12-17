@@ -167,7 +167,14 @@ fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
 }
 
 fn request(source: Source, cursor: bool) -> VideoRequest {
-    VideoRequest { source, quality: Quality::Automatic, fps: 30, cursor, software: true }
+    VideoRequest {
+        source,
+        quality: Quality::Automatic,
+        resolution: Default::default(),
+        fps: 30,
+        cursor,
+        software: true,
+    }
 }
 
 fn open(source: Source, cursor: bool) -> Capture {

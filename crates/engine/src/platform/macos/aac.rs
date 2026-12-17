@@ -2,8 +2,7 @@
 
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE, bitrate},
-    platform::Quality,
+    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE},
 };
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty, AudioConverterNew,
@@ -27,7 +26,7 @@ const PACKET_BYTES: usize = 4096;
 /// tell the converter that the stream ends, and it would flush its tail early.
 const OUT_OF_DATA: i32 = 0x6e6f_6d72;
 
-pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
+pub fn aac_encoder(bitrate: u32) -> Result<Box<dyn AacEncoder>> {
     let fail = |what: &str, status: i32| Error::platform("Starting the AAC encoder", format!("{what}: error {status}"));
     let bytes = CHANNELS as u32 * 4;
     let pcm = AudioStreamBasicDescription {
@@ -65,7 +64,7 @@ pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
     let mut encoder = Encoder { converter, priming: 0, packet: vec![0; PACKET_BYTES] };
     // SAFETY: as above.
     unsafe {
-        let rate = bitrate(quality);
+        let rate = bitrate;
         let status = AudioConverterSetProperty(
             converter,
             kAudioConverterEncodeBitRate,
@@ -207,6 +206,6 @@ mod tests {
 
     #[test]
     fn sound_survives_the_encoder() {
-        crate::audio::tests::check_encoder(aac_encoder(Quality::Automatic).expect("macOS ships the AAC encoder"));
+        crate::audio::tests::check_encoder(aac_encoder(128_000).expect("macOS ships the AAC encoder"));
     }
 }

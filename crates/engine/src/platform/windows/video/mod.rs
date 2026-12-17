@@ -43,14 +43,14 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let source = crop.map_or(full, |c| (c.w, c.h));
     let mut failure = None;
     if let Some(gpu) = gpu {
-        let size = output_size(source, request.quality, false);
+        let size = output_size(source, request.quality, request.resolution, false);
         match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request)) {
             Ok(pipeline) => return Ok(Box::new(pipeline)),
             Err(e @ (Error::SourceClosed | Error::PermissionDenied(_))) => return Err(e),
             Err(e) => failure = Some(e),
         }
     }
-    let size = output_size(source, request.quality, true);
+    let size = output_size(source, request.quality, request.resolution, true);
     let (capture, encoder) = both(
         || cpu::WgcCpu::open(target, item, crop, request.cursor, request.fps),
         || cpu::SoftMft::open(size, request.fps),

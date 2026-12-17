@@ -3,8 +3,7 @@
 
 use crate::{
     Error, Result,
-    audio::{AacEncoder, CHANNELS, Codec, OPUS_FRAME, RATE, bitrate, opus_config},
-    platform::Quality,
+    audio::{AacEncoder, CHANNELS, Codec, OPUS_FRAME, RATE, opus_config},
 };
 use std::ffi::{c_int, c_void};
 
@@ -37,7 +36,7 @@ fn library() -> Result<libloading::Library> {
     unsafe { libloading::Library::new("libopus.so.0") }.map_err(|_| unsupported("no libopus.so.0"))
 }
 
-pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
+pub fn aac_encoder(bitrate: u32) -> Result<Box<dyn AacEncoder>> {
     let lib = library()?;
     // SAFETY: the signatures are those of opus.h; the library is kept in the struct.
     unsafe {
@@ -52,7 +51,7 @@ pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
         }
         let mut this = Opus { _lib: lib, enc, encode, destroy, lookahead: 0, finished: false };
         let mut lookahead: c_int = 0;
-        let set = ctl(enc, SET_BITRATE, bitrate(quality) as c_int);
+        let set = ctl(enc, SET_BITRATE, bitrate as c_int);
         let get = ctl(enc, GET_LOOKAHEAD, &mut lookahead as *mut c_int);
         if set != 0 || get != 0 || lookahead < 0 {
             return Err(Error::platform("Starting the Opus encoder", format!("libopus error {set} {get}")));
@@ -130,7 +129,7 @@ mod tests {
 
     #[test]
     fn sound_survives_the_encoder() {
-        let Ok(encoder) = aac_encoder(Quality::Automatic) else {
+        let Ok(encoder) = aac_encoder(128_000) else {
             eprintln!("skipped: no libopus");
             return;
         };

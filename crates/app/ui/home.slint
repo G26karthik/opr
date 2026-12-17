@@ -241,11 +241,11 @@ export component Home inherits VerticalLayout {
         }
         DockCell {
             glyph: Glyph.quality;
-            label: ["Auto", "Compact", "High"][State.quality];
+            label: ["Auto", "Compact", "High", "Max", "Custom"][State.quality];
             name: "Quality";
             menu: true;
             toggles: false;
-            items: ["Automatic", "Compact", "High quality"];
+            items: ["Automatic", "Compact", "High quality", "Maximum", "Custom"];
             current: State.quality;
             chosen(i) => {
                 State.quality = i;

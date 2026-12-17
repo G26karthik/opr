@@ -41,7 +41,7 @@ const WRITER_QUEUE: usize = 256;
 
 pub type OpenVideo = Box<dyn Fn() -> Result<Box<dyn VideoPath>> + Send>;
 pub type OpenAudio = Box<dyn Fn() -> Result<Box<dyn AudioInput>> + Send>;
-pub type OpenAac = Box<dyn FnOnce(Quality) -> Result<Box<dyn AacEncoder>> + Send>;
+pub type OpenAac = Box<dyn FnOnce(u32) -> Result<Box<dyn AacEncoder>> + Send>;
 
 /// Everything a recording needs. Devices come as factories, because each is opened on the thread
 /// that uses it and is reopened there after a failure.
@@ -49,6 +49,8 @@ pub struct Config {
     pub output: PathBuf,
     pub fps: u32,
     pub quality: Quality,
+    /// Sound bitrate in bits per second; `None` follows the quality. See [`audio::bitrate`].
+    pub audio_bitrate: Option<u32>,
     /// Recording begins this long after `start` is called; devices open in the meantime.
     pub countdown: Duration,
     pub video: OpenVideo,
@@ -137,8 +139,21 @@ pub struct Recording {
 impl Recorder {
     /// Returns once the first picture is recorded, or with the reason why that is impossible.
     pub fn start(config: Config) -> Result<Self> {
-        let Config { output, fps, quality, countdown, video, camera, layout, microphone, system_audio, aac, cancel } =
-            config;
+        let Config {
+            output,
+            fps,
+            quality,
+            audio_bitrate,
+            countdown,
+            video,
+            camera,
+            layout,
+            microphone,
+            system_audio,
+            aac,
+            cancel,
+        } = config;
+        let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
@@ -147,7 +162,7 @@ impl Recorder {
         let audio = has_audio.then(|| {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
-            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, quality, &packets, ready));
+            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, bitrate, &packets, ready));
             opened
         });
         let (ready, opened) = sync_channel(1);
@@ -263,7 +278,7 @@ fn record_audio(
     microphone: Option<OpenAudio>,
     system_audio: Option<OpenAudio>,
     aac: OpenAac,
-    quality: Quality,
+    bitrate: u32,
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
@@ -278,7 +293,7 @@ fn record_audio(
                 let input = open().inspect_err(|e| shared.warn(e)).ok();
                 sources.push(Source { input, open, microphone: false, retry_at: 0 });
             }
-            aac(quality)
+            aac(bitrate)
         })();
         match opened {
             Ok(encoder) => encoder,

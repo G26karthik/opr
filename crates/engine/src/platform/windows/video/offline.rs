@@ -3,7 +3,7 @@
 //! and its times are written out. Driven by crates/bench/scripts/offline.py, which also measures.
 //!
 //! OPR_OFFLINE_OUT is the path prefix of the output files (.h264, .pts, .csv), OPR_OFFLINE_ENCODER is
-//! `amd`, `nvidia` or `soft`, OPR_OFFLINE_QUALITY is `compact`, `automatic` or `high`.
+//! `amd`, `nvidia` or `soft`, OPR_OFFLINE_QUALITY is `compact`, `automatic`, `high` or `maximum`.
 
 use super::*;
 use crate::{
@@ -120,6 +120,7 @@ fn offline() {
         "compact" => Quality::Compact,
         "automatic" => Quality::Automatic,
         "high" => Quality::High,
+        "maximum" => Quality::Maximum,
         other => panic!("quality {other}"),
     };
     let pending = Pending::default();

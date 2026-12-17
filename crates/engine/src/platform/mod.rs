@@ -130,12 +130,58 @@ pub enum Quality {
     Automatic,
     Compact,
     High,
+    /// A fixed low quantiser at the source's size (up to 4096 pixels). No bitrate cap and no quality
+    /// drop in heavy motion; unchanged frames are still not encoded. Lossy, not lossless.
+    Maximum,
+    /// A fixed quantiser from a compression strength in percent, see [`Quality::custom_qp`]; no caps either.
+    Custom(u8),
+}
+
+impl Quality {
+    /// The quantiser of Maximum, and of Custom at 0 %: the finest step the Windows quality table was measured at.
+    pub const FINEST_QP: u8 = 16;
+    /// The quantiser of Custom at 100 %: the coarsest step that table was measured at is 41, this stays under it.
+    pub const COARSEST_QP: u8 = 40;
+
+    /// Quantiser for a compression strength, linear from 0 % (`FINEST_QP`, 16) to 100 % (`COARSEST_QP`, 40):
+    /// `16 + round(strength * 24 / 100)`. Every 6 steps double the quantiser step. A higher strength
+    /// usually gives a smaller file at the cost of detail, but the size also depends on the content:
+    /// no size is promised.
+    pub fn custom_qp(strength: u8) -> u8 {
+        Self::FINEST_QP
+            + ((u32::from(strength.min(100)) * u32::from(Self::COARSEST_QP - Self::FINEST_QP) + 50) / 100) as u8
+    }
+
+    /// The fixed quantiser of the presets that do not adapt to motion.
+    pub fn fixed_qp(self) -> Option<u8> {
+        match self {
+            Quality::Maximum => Some(Self::FINEST_QP),
+            Quality::Custom(strength) => Some(Self::custom_qp(strength)),
+            _ => None,
+        }
+    }
+}
+
+/// How large the picture is recorded. A choice larger than the source records at the source's size:
+/// nothing is ever enlarged. Above 4096 pixels on the long side hardware H.264 encoders stop, so the
+/// picture is reduced to fit, keeping its shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    /// Follows the quality.
+    #[default]
+    Automatic,
+    Native,
+    P2160,
+    P1440,
+    P1080,
+    P720,
 }
 
 #[derive(Clone, Debug)]
 pub struct VideoRequest {
     pub source: Source,
     pub quality: Quality,
+    pub resolution: Resolution,
     pub fps: u32,
     pub cursor: bool,
     /// Skips the GPU, for diagnosis and for drivers that misbehave.

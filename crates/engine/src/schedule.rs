@@ -10,6 +10,9 @@
 //! there is time to read it. After light change this would only cost bytes (measured:
 //! docs/research/compression.md), so it does not happen.
 //!
+//! Maximum and Custom do none of this: their quantiser is fixed (`Quality::fixed_qp`), so neither the cap nor
+//! motion lowers the quality. They still skip unchanged frames, which loses nothing.
+//!
 //! The quantiser is chosen here rather than by the encoder: hardware encoders differ widely in
 //! how they treat bitrate targets, but all of them honour a QP per frame.
 
@@ -36,6 +39,8 @@ pub struct Scheduler {
     /// When the next frame is due at the full frame rate.
     next: i64,
     base_qp: u8,
+    /// Whether sustained heavy change may raise the quantiser; false for a fixed quantiser.
+    adaptive: bool,
     /// QP of the newest frame.
     last_qp: u8,
     /// Bits per second that may be exceeded only briefly.
@@ -64,12 +69,15 @@ impl Scheduler {
             Quality::Compact => (32, 0.05, 20, 0.0),
             Quality::Automatic => (24, 0.1, 10, 4.0),
             Quality::High => (24, 0.2, 5, 0.0),
+            // The cap is never used (not adaptive); the key frame distance is High's.
+            Quality::Maximum | Quality::Custom(_) => (quality.fixed_qp().unwrap_or(24), 0.2, 5, 0.0),
         };
         let cap = bits_per_pixel * (w * h * fps) as f64;
         Self {
             step: 1000 * MS / fps as i64,
             next: 0,
             base_qp,
+            adaptive: quality.fixed_qp().is_none(),
             last_qp: base_qp,
             cap,
             debt: 0.0,
@@ -116,7 +124,7 @@ impl Scheduler {
         }
         // Every further third of a second at a limit costs one step.
         let steps = |debt: f64, limit: f64| (debt / limit - BURST).max(0.0) * 3.0;
-        let penalty = if settled {
+        let penalty = if settled || !self.adaptive {
             0.0
         } else {
             steps(self.debt, self.cap).min(MAX_PENALTY) + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
@@ -245,5 +253,33 @@ mod tests {
             let frames = run(quality, 20, |_| true, |_, _| 1e6 / 30.0);
             assert!(frames.iter().all(|f| f.1.qp == qp), "{quality:?}");
         }
+    }
+
+    #[test]
+    fn maximum_and_custom_keep_their_quantiser_in_the_heaviest_motion() {
+        // Video at ten times what the High cap allows, every tick, for a minute.
+        let heavy = |s: &Scheduler, _: FrameHint| 10.0 * s.cap / 30.0;
+        for (quality, qp) in
+            [(Quality::Maximum, 16), (Quality::Custom(0), 16), (Quality::Custom(50), 28), (Quality::Custom(100), 40)]
+        {
+            let frames = run(quality, 60, |_| true, heavy);
+            assert_eq!(frames.len(), 1800, "{quality:?}: no frame is dropped");
+            assert!(frames.iter().all(|f| f.1.qp == qp), "{quality:?}");
+        }
+        // Automatic on the same content does give up quality.
+        assert!(run(Quality::Automatic, 60, |_| true, heavy).iter().any(|f| f.1.qp > 24));
+        // Unchanged frames are still skipped: one repeat per second.
+        let frames = run(Quality::Maximum, 60, |now| now == 0, |_, _| 1000.0);
+        assert!((58..=60).contains(&frames.len()), "{}", frames.len());
+    }
+
+    #[test]
+    fn custom_strength_maps_linearly_onto_the_quantiser_range() {
+        let qps: Vec<_> = (0..=100).map(Quality::custom_qp).collect();
+        assert_eq!((qps[0], qps[50], qps[100]), (16, 28, 40));
+        assert!(qps.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 1), "monotonic, no jumps");
+        assert_eq!(Quality::custom_qp(255), 40, "clamped");
+        assert_eq!(Quality::Maximum.fixed_qp(), Some(16));
+        assert_eq!(Quality::High.fixed_qp(), None);
     }
 }

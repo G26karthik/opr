@@ -170,6 +170,7 @@ mod driver {
             let request = VideoRequest {
                 source: Source::Display(display.id),
                 quality: Quality::Automatic,
+                resolution: Default::default(),
                 fps: 30,
                 cursor: false,
                 software: false,
@@ -178,6 +179,7 @@ mod driver {
                 output: self.out.clone().into(),
                 fps: 30,
                 quality: Quality::Automatic,
+                audio_bitrate: None,
                 countdown: Default::default(),
                 video: Box::new(move || platform::open_video(&request)),
                 camera: Some(camera.clone()),

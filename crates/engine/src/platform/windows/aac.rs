@@ -3,8 +3,7 @@
 use super::MediaFoundation;
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE, bitrate},
-    platform::Quality,
+    audio::{AAC_FRAME, AacEncoder, CHANNELS, RATE},
 };
 use std::mem::ManuallyDrop;
 use windows::Win32::{
@@ -18,7 +17,7 @@ const USER_DATA_HEADER: usize = 12;
 /// test confirms against an ffmpeg decode.
 const PRIMING: u32 = AAC_FRAME as u32;
 
-pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
+pub fn aac_encoder(bitrate: u32) -> Result<Box<dyn AacEncoder>> {
     // On Windows N editions the codec is missing until the Media Feature Pack is installed.
     let missing = |e: windows::core::Error| {
         Error::Unsupported(format!("the Windows AAC encoder is missing (install the Media Feature Pack): {e}"))
@@ -29,7 +28,7 @@ pub fn aac_encoder(quality: Quality) -> Result<Box<dyn AacEncoder>> {
 
     let output = unsafe { MFCreateMediaType() }.map_err(fail)?;
     unsafe {
-        set_audio(&output, MFAudioFormat_AAC, bitrate(quality) / 8, 1)?;
+        set_audio(&output, MFAudioFormat_AAC, bitrate / 8, 1)?;
         output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).map_err(fail)?; // raw, no ADTS header
         output.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29).map_err(fail)?;
         mft.SetOutputType(0, &output, 0).map_err(fail)?;
@@ -165,6 +164,6 @@ mod tests {
 
     #[test]
     fn sound_survives_the_encoder() {
-        crate::audio::tests::check_encoder(aac_encoder(Quality::Automatic).expect("Windows 11 ships the AAC encoder"));
+        crate::audio::tests::check_encoder(aac_encoder(128_000).expect("Windows 11 ships the AAC encoder"));
     }
 }

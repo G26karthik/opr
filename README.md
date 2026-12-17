@@ -68,6 +68,23 @@ Features in the code: record a display, a window or an area; a camera picture in
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
 Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
 
+### Quality, resolution, frame rate and sound
+
+Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only these four.
+
+- **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
+  quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;
+  unchanged frames are still skipped. It is not lossless, and its files are the largest.
+- **Custom** has a "compression strength" from 0 to 100%. It maps linearly onto the H.264 quantiser: quantiser = 16 + round(strength x 24 / 100),
+  so 0% is 16, 50% is 28 and 100% is 40. A higher number is a stronger compression and a coarser picture. No file size is promised: it depends on the content.
+  On Windows without per-frame quantiser control, the encoder's own quality scale is used instead, and below 16 it gives no finer picture.
+- **Resolution:** Automatic (follows the quality), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
+  smaller, OPR records at the screen's size. The hardware encoders stop at 4096 pixels on the long side, so a larger picture is reduced to fit.
+- **Frames per second:** 24, 30 or 60. 120 is not offered because it has not been measured as sustained on any computer here, and 4K at 120 is beyond H.264 levels.
+  The file has a variable frame rate: still screens are not encoded again.
+- **Sound quality:** Automatic (follows the quality: 96, 128, 160 or 192 kbit/s) or one of 96, 128, 160 and 192 kbit/s, which every platform's encoder takes.
+- **Lossless** is not offered. See [docs/research/lossless.md](docs/research/lossless.md).
+
 ## Known limitations
 
 - Builds are unsigned. Windows and macOS show the first-launch warnings described above.

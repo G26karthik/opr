@@ -2,7 +2,8 @@
 //! system audio, as the application drives it. Used by crates/bench/scripts/live.py.
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
-//! [--quality compact|automatic|high] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
+//! [--audio-kbps 96|128|160|192] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
 //! a source the first display is recorded; an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
@@ -13,7 +14,7 @@
 use opr_engine::{
     camera::CameraLayout,
     frame::Rect,
-    platform::{self, Quality, Source, VideoRequest},
+    platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
 };
 use std::{io::BufRead, path::PathBuf, time::Instant};
@@ -29,6 +30,7 @@ fn run() -> Result<(), String> {
     let (mut source, mut camera, mut microphone) = (None, None, None);
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
+    let (mut resolution, mut audio_bitrate) = (Resolution::Automatic, None);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -45,9 +47,26 @@ fn run() -> Result<(), String> {
                     "compact" => Quality::Compact,
                     "automatic" => Quality::Automatic,
                     "high" => Quality::High,
-                    other => return Err(format!("unknown quality {other}")),
+                    "maximum" => Quality::Maximum,
+                    // custom50: compression strength 50 %
+                    other => match other.strip_prefix("custom").and_then(|n| n.parse().ok()) {
+                        Some(strength) => Quality::Custom(strength),
+                        None => return Err(format!("unknown quality {other}")),
+                    },
                 }
             }
+            "--resolution" => {
+                resolution = match value()?.as_str() {
+                    "automatic" => Resolution::Automatic,
+                    "native" => Resolution::Native,
+                    "2160" => Resolution::P2160,
+                    "1440" => Resolution::P1440,
+                    "1080" => Resolution::P1080,
+                    "720" => Resolution::P720,
+                    other => return Err(format!("unknown resolution {other}")),
+                }
+            }
+            "--audio-kbps" => audio_bitrate = Some(value()?.parse::<u32>().map_err(|e| format!("{e}"))? * 1000),
             "--out" => output = value()?.into(),
             "--software" => software = true,
             other => return Err(format!("unknown argument {other}")),
@@ -59,11 +78,12 @@ fn run() -> Result<(), String> {
             Source::Display(platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id)
         }
     };
-    let request = VideoRequest { source, quality, fps, cursor: false, software };
+    let request = VideoRequest { source, quality, resolution, fps, cursor: false, software };
     let config = Config {
         output,
         fps,
         quality,
+        audio_bitrate,
         countdown: Default::default(),
         video: Box::new(move || platform::open_video(&request)),
         camera: camera.map(|id| platform::open_camera(&id)).transpose().map_err(|e| e.to_string())?,

@@ -37,12 +37,20 @@ pub fn opus_config(channels: u8, pre_skip: u16, rate: u32) -> Vec<u8> {
     o
 }
 
-/// Bits per second of the stereo sound track.
-pub fn bitrate(quality: Quality) -> u32 {
-    match quality {
-        Quality::Compact => 96_000,
-        Quality::Automatic => 128_000,
-        Quality::High => 160_000,
+/// The explicit sound bitrates, bits per second for the stereo track. The Windows AAC encoder takes exactly
+/// 96, 128, 160 and 192 kbit/s (12000 to 24000 bytes per second in steps of 4000); the macOS AAC and the Opus encoders take all of them.
+pub const BITRATES: [u32; 4] = [96_000, 128_000, 160_000, 192_000];
+
+/// Bits per second of the stereo sound track: `explicit` snapped to the nearest of [`BITRATES`], or what the quality follows.
+pub fn bitrate(quality: Quality, explicit: Option<u32>) -> u32 {
+    match explicit {
+        Some(bps) => *BITRATES.iter().min_by_key(|b| b.abs_diff(bps)).unwrap(),
+        None => match quality {
+            Quality::Compact => 96_000,
+            Quality::Automatic | Quality::Custom(_) => 128_000,
+            Quality::High => 160_000,
+            Quality::Maximum => 192_000,
+        },
     }
 }
 
@@ -290,6 +298,16 @@ fn limit(x: f32) -> f32 {
 pub mod tests {
     use super::*;
     use std::{f64::consts::TAU, io::Write, process::Command};
+
+    #[test]
+    fn explicit_bitrates_snap_to_what_every_encoder_takes_and_quality_is_the_default() {
+        assert_eq!(bitrate(Quality::Automatic, None), 128_000);
+        assert_eq!(bitrate(Quality::Maximum, None), 192_000);
+        assert_eq!(bitrate(Quality::Compact, Some(192_000)), 192_000);
+        assert_eq!(bitrate(Quality::High, Some(100_000)), 96_000);
+        assert_eq!(bitrate(Quality::High, Some(1_000_000)), 192_000);
+        assert!(BITRATES.iter().all(|b| b % 32_000 == 0), "whole 4000 bytes per second steps for the Windows encoder");
+    }
 
     const CHIRP: usize = 4096;
     const BLOCKS: usize = 48;
