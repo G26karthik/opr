@@ -23,6 +23,7 @@ const SUCCESS: i32 = 0;
 const INVALID_ID: u32 = 0xffff_ffff;
 const PROFILE_H264_HIGH: i32 = 7;
 const ENTRYPOINT_ENC_SLICE: i32 = 6;
+const ENTRYPOINT_ENC_SLICE_LP: i32 = 8; // low-power: the only H.264 encoder on some Intel GPUs
 const RT_FORMAT_YUV420: u32 = 0x0000_0001;
 const RC_CQP: u32 = 0x0000_0010;
 const ATTRIB_RT_FORMAT: i32 = 0;
@@ -289,15 +290,46 @@ pub struct VaApi {
     w: u32,
     h: u32,
     fps: u32,
+    /// Frames since the last IDR.
     frame: u32,
+    /// idr_pic_id of the next IDR; consecutive IDRs must differ.
+    idr: u16,
     /// Surface holding the previous frame, the only reference (screen content, no B-frames).
     reference: Option<u32>,
 }
 
 impl VaApi {
+    /// Tries each render node in turn: on a machine with two GPUs the first node may have no
+    /// H.264 encoder (a decode-only or display-only driver) while the second does.
     pub fn new(w: u32, h: u32, fps: u32) -> Result<Self> {
+        let mut first = None;
+        for n in 128..136 {
+            let Ok(node) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{n}")) else { continue };
+            match Self::open(node, w, h, fps) {
+                Ok(this) => return Ok(this),
+                Err(e) => {
+                    first.get_or_insert(match e {
+                        Error::Unsupported(_) => e,
+                        e => unsupported(&e.to_string()),
+                    });
+                }
+            }
+        }
+        Err(first.unwrap_or_else(|| unsupported("no DRM render node")))
+    }
+
+    fn open(node: File, w: u32, h: u32, fps: u32) -> Result<Self> {
         let api = load()?;
-        let (node, display) = open_display(&api)?;
+        // SAFETY: the descriptor stays open as long as the display, which this struct owns.
+        let display = unsafe { (api.get_display_drm)(node.as_raw_fd()) };
+        if display.is_null() {
+            return Err(unsupported("libva refused the render node"));
+        }
+        let (mut major, mut minor) = (0, 0);
+        if unsafe { (api.initialize)(display, &mut major, &mut minor) } != SUCCESS {
+            unsafe { (api.terminate)(display) };
+            return Err(unsupported("no VA driver for the render node"));
+        }
         let mut this = Self {
             api,
             display,
@@ -311,6 +343,7 @@ impl VaApi {
             h,
             fps: fps.max(1),
             frame: 0,
+            idr: 0,
             reference: None,
         };
         this.setup().and_then(|()| this.probe())?;
@@ -330,43 +363,37 @@ impl VaApi {
             unsafe { (api.query_entrypoints)(dpy, PROFILE_H264_HIGH, entries.as_mut_ptr(), &mut count) },
             "Querying VA entry points",
         )?;
-        if !entries[..count.max(0) as usize].contains(&ENTRYPOINT_ENC_SLICE) {
-            return Err(unsupported("no slice-level H.264 encoding"));
-        }
-        let mut attribs =
-            [ConfigAttrib { kind: ATTRIB_RT_FORMAT, value: 0 }, ConfigAttrib { kind: ATTRIB_RATE_CONTROL, value: 0 }];
-        check(
-            unsafe { (api.get_attributes)(dpy, PROFILE_H264_HIGH, ENTRYPOINT_ENC_SLICE, attribs.as_mut_ptr(), 2) },
-            "Querying VA attributes",
-        )?;
-        if attribs[0].value & RT_FORMAT_YUV420 == 0 || attribs[1].value & RC_CQP == 0 {
-            return Err(unsupported("no YUV420 surfaces or no constant-QP rate control"));
-        }
+        let entry = pick_entrypoint(&entries[..count.clamp(0, 16) as usize], |entry| {
+            let mut attribs = [
+                ConfigAttrib { kind: ATTRIB_RT_FORMAT, value: 0 },
+                ConfigAttrib { kind: ATTRIB_RATE_CONTROL, value: 0 },
+            ];
+            let status = unsafe { (api.get_attributes)(dpy, PROFILE_H264_HIGH, entry, attribs.as_mut_ptr(), 2) };
+            status == SUCCESS && attribs[0].value & RT_FORMAT_YUV420 != 0 && attribs[1].value & RC_CQP != 0
+        })
+        .ok_or_else(|| unsupported("no H.264 encoder with YUV420 surfaces and constant-QP rate control"))?;
         let vendor = unsafe { (api.vendor)(dpy) };
         if !vendor.is_null() {
             self.vendor = unsafe { CStr::from_ptr(vendor) }.to_string_lossy().into_owned();
         }
-        attribs[1].value = RC_CQP;
+        let mut attribs = [
+            ConfigAttrib { kind: ATTRIB_RT_FORMAT, value: RT_FORMAT_YUV420 },
+            ConfigAttrib { kind: ATTRIB_RATE_CONTROL, value: RC_CQP },
+        ];
         check(
             unsafe {
-                (api.create_config)(
-                    dpy,
-                    PROFILE_H264_HIGH,
-                    ENTRYPOINT_ENC_SLICE,
-                    attribs.as_mut_ptr(),
-                    2,
-                    &mut self.config,
-                )
+                (api.create_config)(dpy, PROFILE_H264_HIGH, entry, attribs.as_mut_ptr(), 2, &mut self.config)
             },
             "Creating the VA config",
         )?;
+        let (cw, ch) = coded_size(self.w, self.h);
         check(
             unsafe {
                 (api.create_surfaces)(
                     dpy,
                     RT_FORMAT_YUV420,
-                    self.w,
-                    self.h,
+                    cw,
+                    ch,
                     self.surfaces.as_mut_ptr(),
                     2,
                     std::ptr::null_mut(),
@@ -380,8 +407,8 @@ impl VaApi {
                 (api.create_context)(
                     dpy,
                     self.config,
-                    self.w as c_int,
-                    self.h as c_int,
+                    cw as c_int,
+                    ch as c_int,
                     0,
                     self.surfaces.as_mut_ptr(),
                     2,
@@ -391,7 +418,7 @@ impl VaApi {
             "Creating the VA context",
         )?;
         // One coded buffer, reused: screen content at low QP can exceed the source size.
-        let bytes = ((self.w as usize * self.h as usize * 2).max(1 << 21)) as u32;
+        let bytes = ((cw as usize * ch as usize * 2).max(1 << 21)) as u32;
         check(
             unsafe {
                 (api.create_buffer)(dpy, self.context, BUF_CODED, bytes, 1, std::ptr::null_mut(), &mut self.coded)
@@ -413,8 +440,7 @@ impl VaApi {
         let ok = packets.len() == 1
             && packets[0].key
             && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3;
-        self.frame = 0;
-        self.reference = None;
+        (self.frame, self.idr, self.reference) = (0, 0, None);
         if ok { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
     }
 
@@ -429,46 +455,36 @@ impl VaApi {
 
     fn upload(&self, surface: u32, frame: &Nv12) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
+        let (w, h) = (self.w as usize, self.h as usize);
+        let (cw, ch) = coded_size(self.w, self.h);
         let mut format = ImageFormat { fourcc: FOURCC_NV12, ..ImageFormat::default() };
         // SAFETY: `image` is fully written by vaCreateImage; its layout is size-tested.
         let mut image: Image = unsafe { std::mem::zeroed() };
         check(
-            unsafe { (api.create_image)(dpy, &mut format, self.w as c_int, self.h as c_int, &mut image) },
+            unsafe { (api.create_image)(dpy, &mut format, cw as c_int, ch as c_int, &mut image) },
             "Creating a VA image",
         )?;
         let done = (|| {
             let mut ptr: *mut c_void = std::ptr::null_mut();
             check(unsafe { (api.map_buffer)(dpy, image.buf, &mut ptr) }, "Mapping a VA image")?;
             let copied = (|| {
-                let base = ptr as *mut u8;
-                let (w, h) = (self.w as usize, self.h as usize);
-                let luma = w * h;
-                // SAFETY: the mapped image holds data_size bytes; planes are copied row by row
-                // within pitch*height, checked against data_size.
-                unsafe {
-                    let pitch = image.pitches[0] as usize;
-                    if image.offsets[0] as usize + pitch * h > image.data_size as usize {
-                        return Err(Error::platform("Uploading a picture", "VA image luma plane too small"));
+                // SAFETY: the mapped image holds data_size bytes until it is unmapped below.
+                let mem = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+                let (luma, chroma) = frame.data.split_at(w * h);
+                let planes = [(luma, 0, ch as usize, 1), (chroma, 1, ch as usize / 2, 2)];
+                for (src, plane, rows, unit) in planes {
+                    let (offset, pitch) = (image.offsets[plane] as usize, image.pitches[plane] as usize);
+                    if pitch < cw as usize || offset + pitch * rows > mem.len() {
+                        return Err(Error::platform("Uploading a picture", "VA image plane too small"));
                     }
-                    for row in 0..h {
-                        let dst = base.add(image.offsets[0] as usize + row * pitch);
-                        std::ptr::copy_nonoverlapping(frame.data[row * w..].as_ptr(), dst, w);
-                    }
-                    let pitch = image.pitches[1] as usize;
-                    if image.offsets[1] as usize + pitch * (h / 2) > image.data_size as usize {
-                        return Err(Error::platform("Uploading a picture", "VA image chroma plane too small"));
-                    }
-                    for row in 0..h / 2 {
-                        let dst = base.add(image.offsets[1] as usize + row * pitch);
-                        std::ptr::copy_nonoverlapping(frame.data[luma + row * w..].as_ptr(), dst, w);
-                    }
+                    copy_plane(&mut mem[offset..offset + pitch * rows], pitch, src, w, cw as usize, unit);
                 }
                 Ok(())
             })();
             check(unsafe { (api.unmap_buffer)(dpy, image.buf) }, "Unmapping a VA image")?;
             copied?;
             check(
-                unsafe { (api.put_image)(dpy, surface, image.image_id, 0, 0, self.w, self.h, 0, 0, self.w, self.h) },
+                unsafe { (api.put_image)(dpy, surface, image.image_id, 0, 0, cw, ch, 0, 0, cw, ch) },
                 "Uploading a picture",
             )
         })();
@@ -501,20 +517,24 @@ impl VaApi {
     }
 }
 
-fn open_display(api: &Api) -> Result<(File, Display)> {
-    for n in 128..136 {
-        let Ok(node) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{n}")) else { continue };
-        let display = unsafe { (api.get_display_drm)(node.as_raw_fd()) };
-        if display.is_null() {
-            continue;
+/// Prefers the full encoder, then the low-power one, among the entry points `usable` accepts.
+fn pick_entrypoint(entries: &[i32], mut usable: impl FnMut(i32) -> bool) -> Option<i32> {
+    [ENTRYPOINT_ENC_SLICE, ENTRYPOINT_ENC_SLICE_LP].into_iter().filter(|e| entries.contains(e)).find(|&e| usable(e))
+}
+
+/// Copies one plane into a mapped image with rows of `pitch` bytes (`dst` is exactly the plane).
+/// The image is the coded size, larger than `src` when the picture is not a whole number of
+/// macroblocks; the margin repeats the last pixel (`unit` bytes) and row, so the deblocking
+/// filter does not mix noise into the visible edge.
+fn copy_plane(dst: &mut [u8], pitch: usize, src: &[u8], src_w: usize, dst_w: usize, unit: usize) {
+    let rows = src.len() / src_w;
+    for (y, row) in dst.chunks_exact_mut(pitch).enumerate() {
+        let src_row = &src[y.min(rows - 1) * src_w..][..src_w];
+        row[..src_w].copy_from_slice(src_row);
+        for x in (src_w..dst_w).step_by(unit) {
+            row[x..x + unit].copy_from_slice(&src_row[src_w - unit..]);
         }
-        let (mut major, mut minor) = (0, 0);
-        if unsafe { (api.initialize)(display, &mut major, &mut minor) } == SUCCESS {
-            return Ok((node, display));
-        }
-        unsafe { (api.terminate)(display) };
     }
-    Err(unsupported("no DRM render node with a VA driver"))
 }
 
 fn nal_types(data: &[u8]) -> Vec<u8> {
@@ -534,81 +554,124 @@ fn nal_types(data: &[u8]) -> Vec<u8> {
     types
 }
 
+/// The coded size: whole macroblocks. The SPS crops it back to the requested size.
+fn coded_size(w: u32, h: u32) -> (u32, u32) {
+    (w.next_multiple_of(16), h.next_multiple_of(16))
+}
+
+/// Everything the parameter buffers of one frame depend on.
+#[derive(Clone, Copy)]
+struct Plan {
+    w: u32,
+    h: u32,
+    fps: u32,
+    /// Frames since the last IDR (0 for the IDR itself).
+    n: u32,
+    idr_id: u16,
+    key: bool,
+    qp: u8,
+    surface: u32,
+    reference: Option<u32>,
+    coded: u32,
+}
+
+/// Sequence, picture and slice parameters for progressive High-profile CQP encoding. Pure, so the
+/// numbering and size rules are tested without a driver.
+fn params(p: Plan) -> (SequenceParam, PictureParam, SliceParam) {
+    let (w, h, key) = (p.w, p.h, p.key);
+    // An IDR restarts frame numbering and picture order and references nothing (H.264 8.2.1).
+    let (n, reference) = if key { (0, None) } else { (p.n, p.reference) };
+    let (cw, ch) = coded_size(w, h);
+    // frame_idx is the frame_num of a short-term picture, so it wraps like frame_num does.
+    let current = PictureH264 {
+        picture_id: p.surface,
+        frame_idx: n % 16,
+        flags: PIC_SHORT_TERM_REF,
+        top_order: (n * 2) as i32,
+        bottom_order: (n * 2) as i32,
+        ..PictureH264::default()
+    };
+    let reference = reference.map(|id| PictureH264 {
+        picture_id: id,
+        frame_idx: n.saturating_sub(1) % 16,
+        flags: PIC_SHORT_TERM_REF,
+        top_order: (n.saturating_sub(1) * 2) as i32,
+        bottom_order: (n.saturating_sub(1) * 2) as i32,
+        ..PictureH264::default()
+    });
+    // SAFETY: every parameter struct is zero-initialised, then the fields the header documents
+    // for progressive High-profile CQP encoding; sizes are pinned by the test below.
+    let (sequence, mut picture, mut slice) = unsafe {
+        let mut sequence: SequenceParam = std::mem::zeroed();
+        let mut picture: PictureParam = std::mem::zeroed();
+        let mut slice: SliceParam = std::mem::zeroed();
+        sequence.level_idc = if w * h * p.fps > 1920 * 1088 * 30 { 51 } else { 41 };
+        sequence.intra_period = p.fps * 60;
+        sequence.intra_idr_period = p.fps * 60;
+        sequence.ip_period = 1;
+        sequence.max_num_ref_frames = 1;
+        sequence.width_mbs = (cw / 16) as u16;
+        sequence.height_mbs = (ch / 16) as u16;
+        if (cw, ch) != (w, h) {
+            // Crop units are 2 pixels for 4:2:0 frame coding; right and bottom only.
+            sequence.cropping_flag = 1;
+            sequence.crop[1] = (cw - w) / 2;
+            sequence.crop[3] = (ch - h) / 2;
+        }
+        // chroma 4:2:0 (bits 0-1), frame-only (bit 2), direct 8x8 (bit 5); the log2 fields
+        // stay 0, so frame numbers and picture order counts wrap at 16.
+        sequence.seq_fields = 1 | (1 << 2) | (1 << 5);
+        sequence.time_scale = p.fps * 2;
+        sequence.num_units_in_tick = 1;
+        sequence.vui_flag = 1;
+        sequence.vui_fields = 1 << 1; // timing info only
+        picture.current = current;
+        picture.coded_buf = p.coded;
+        picture.frame_num = (n % 16) as u16;
+        picture.pic_init_qp = p.qp;
+        // IDR (bit 0), reference (bits 1-2), CABAC (bit 3), 8x8 transform (bit 8),
+        // deblocking control present (bit 9).
+        picture.pic_fields = (key as u32) | (1 << 1) | (1 << 3) | (1 << 8) | (1 << 9);
+        slice.num_macroblocks = (cw / 16) * (ch / 16);
+        slice.slice_type = if key { 2 } else { 0 };
+        slice.idr_pic_id = p.idr_id;
+        slice.poc_lsb = ((n % 8) * 2) as u16;
+        slice.slice_qp_delta = 0;
+        (sequence, picture, slice)
+    };
+    // Zeroed picture ids would name a real surface: mark every unused slot invalid.
+    picture.references = [PictureH264::default(); 16];
+    slice.list0 = [PictureH264::default(); 32];
+    slice.list1 = [PictureH264::default(); 32];
+    if let Some(r) = reference {
+        picture.references[0] = r;
+        slice.list0[0] = r;
+    }
+    (sequence, picture, slice)
+}
+
 impl Nv12Encoder for VaApi {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        if (frame.w, frame.h) != (self.w, self.h) || frame.data.len() != (self.w * self.h * 3 / 2) as usize {
+            return Err(Error::platform("Encoding a picture", "the picture size changed"));
+        }
         let (api, dpy) = (&self.api, self.display);
-        let surface = self.surfaces[(self.frame % 2) as usize];
+        let key = hint.key || self.reference.is_none();
+        // The two surfaces alternate within a GOP; an IDR references nothing, so it may take either.
+        let surface = self.surfaces[(if key { 0 } else { self.frame % 2 }) as usize];
         self.upload(surface, frame)?;
-        let key = hint.key || self.frame == 0;
-        let current = PictureH264 {
-            picture_id: surface,
-            frame_idx: self.frame,
-            flags: PIC_SHORT_TERM_REF,
-            top_order: (self.frame * 2) as i32,
-            bottom_order: (self.frame * 2) as i32,
-            ..PictureH264::default()
-        };
-        let reference = self.reference.map(|id| PictureH264 {
-            picture_id: id,
-            frame_idx: self.frame - 1,
-            flags: PIC_SHORT_TERM_REF,
-            top_order: ((self.frame - 1) * 2) as i32,
-            bottom_order: ((self.frame - 1) * 2) as i32,
-            ..PictureH264::default()
+        let (mut sequence, mut picture, mut slice) = params(Plan {
+            w: self.w,
+            h: self.h,
+            fps: self.fps,
+            n: self.frame,
+            idr_id: self.idr,
+            key,
+            qp: hint.qp,
+            surface,
+            reference: self.reference,
+            coded: self.coded,
         });
-        // SAFETY: every parameter struct is zero-initialised, then the fields the header documents
-        // for progressive High-profile CQP encoding; sizes are pinned by the test below.
-        let (mut sequence, mut picture, mut slice) = unsafe {
-            let mut sequence: SequenceParam = std::mem::zeroed();
-            let mut picture: PictureParam = std::mem::zeroed();
-            let mut slice: SliceParam = std::mem::zeroed();
-            sequence.level_idc = if self.w * self.h * self.fps > 1920 * 1088 * 30 { 51 } else { 41 };
-            sequence.intra_period = self.fps * 60;
-            sequence.intra_idr_period = self.fps * 60;
-            sequence.ip_period = 1;
-            sequence.max_num_ref_frames = 1;
-            sequence.width_mbs = (self.w / 16) as u16;
-            sequence.height_mbs = (self.h / 16) as u16;
-            // chroma 4:2:0 (bits 0-1), frame-only (bit 2), direct 8x8 (bit 5); the log2 fields
-            // stay 0, so frame numbers and picture order counts wrap at 16.
-            sequence.seq_fields = 1 | (1 << 2) | (1 << 5);
-            sequence.time_scale = self.fps * 2;
-            sequence.num_units_in_tick = 1;
-            sequence.vui_flag = 1;
-            sequence.vui_fields = 1 << 1; // timing info only
-            picture.current = current;
-            picture.coded_buf = self.coded;
-            picture.frame_num = (self.frame % 16) as u16;
-            picture.pic_init_qp = hint.qp;
-            // IDR (bit 0), reference (bits 1-2), CABAC (bit 3), 8x8 transform (bit 8),
-            // deblocking control present (bit 9).
-            picture.pic_fields = (key as u32) | (1 << 1) | (1 << 3) | (1 << 8) | (1 << 9);
-            if let Some(r) = reference {
-                picture.references[0] = r;
-            } else {
-                picture.references = [PictureH264::default(); 16];
-            }
-            slice.num_macroblocks = (self.w / 16) * (self.h / 16);
-            slice.slice_type = if key { 2 } else { 0 };
-            slice.idr_pic_id = (self.frame % 65536) as u16;
-            slice.poc_lsb = ((self.frame * 2) % 16) as u16;
-            slice.slice_qp_delta = 0;
-            if let Some(r) = reference {
-                slice.list0[0] = r;
-            }
-            (sequence, picture, slice)
-        };
-        // picture.references initially holds INVALID_ID pictures from zeroed memory? zeroed means
-        // picture_id 0, which names a real surface; mark the unused slots invalid explicitly.
-        for slot in &mut picture.references[if reference.is_some() { 1 } else { 0 }..] {
-            *slot = PictureH264::default();
-        }
-        for slot in &mut slice.list0[if reference.is_some() { 1 } else { 0 }..] {
-            *slot = PictureH264::default();
-        }
-        for slot in &mut slice.list1 {
-            *slot = PictureH264::default();
-        }
         let seq_buf = self.buffer(BUF_SEQUENCE, (&raw mut sequence).cast(), size_of::<SequenceParam>() as u32)?;
         let pic_buf = self.buffer(BUF_PICTURE, (&raw mut picture).cast(), size_of::<PictureParam>() as u32)?;
         let slice_buf = self.buffer(BUF_SLICE, (&raw mut slice).cast(), size_of::<SliceParam>() as u32)?;
@@ -631,7 +694,11 @@ impl Nv12Encoder for VaApi {
         rendered?;
         self.collect(pts, key, sink)?;
         self.reference = Some(surface);
-        self.frame += 1;
+        if key {
+            (self.frame, self.idr) = (1, self.idr.wrapping_add(1));
+        } else {
+            self.frame += 1;
+        }
         Ok(())
     }
 
@@ -694,6 +761,70 @@ mod tests {
         assert_eq!(size_of::<Image>(), 120);
         assert_eq!(size_of::<ImageFormat>(), 48);
         assert_eq!(size_of::<ConfigAttrib>(), 8);
+    }
+
+    fn plan(w: u32, h: u32, n: u32, key: bool) -> Plan {
+        Plan { w, h, fps: 30, n, idr_id: 3, key, qp: 26, surface: 7, reference: Some(9), coded: 5 }
+    }
+
+    #[test]
+    fn a_key_frame_restarts_numbering_and_references_nothing() {
+        // A forced key frame in the middle of a recording is an IDR: frame_num 0, POC 0, no reference.
+        let (_, pic, slice) = params(plan(640, 360, 21, true));
+        assert_eq!((pic.frame_num, pic.current.frame_idx, pic.current.top_order), (0, 0, 0));
+        assert_eq!(slice.poc_lsb, 0);
+        assert_eq!(slice.idr_pic_id, 3);
+        assert_eq!(slice.slice_type, 2);
+        assert_eq!(pic.references[0].picture_id, INVALID_ID);
+        assert_eq!(slice.list0[0].picture_id, INVALID_ID);
+        // The next frame is the first P frame after it.
+        let (_, pic, slice) = params(plan(640, 360, 1, false));
+        assert_eq!((pic.frame_num, slice.poc_lsb, slice.slice_type), (1, 2, 0));
+        assert_eq!((pic.references[0].picture_id, pic.references[0].frame_idx), (9, 0));
+    }
+
+    #[test]
+    fn frame_numbers_wrap_with_the_reference_following() {
+        let (_, pic, slice) = params(plan(640, 360, 17, false));
+        assert_eq!((pic.frame_num, pic.current.frame_idx, pic.references[0].frame_idx), (1, 1, 0));
+        assert_eq!(slice.poc_lsb, 2);
+    }
+
+    #[test]
+    fn sizes_off_the_macroblock_grid_are_rounded_up_and_cropped() {
+        for ((w, h), (mbs_w, mbs_h, right, bottom)) in
+            [((1920, 1080), (120, 68, 0, 4)), ((1366, 768), (86, 48, 5, 0)), ((640, 360), (40, 23, 0, 4)), ((320, 192), (20, 12, 0, 0))]
+        {
+            let (seq, _, slice) = params(plan(w, h, 0, true));
+            assert_eq!((seq.width_mbs, seq.height_mbs), (mbs_w, mbs_h), "{w}x{h}");
+            assert_eq!(slice.num_macroblocks, u32::from(mbs_w) * u32::from(mbs_h), "{w}x{h}");
+            assert_eq!(seq.cropping_flag, u8::from(right + bottom > 0), "{w}x{h}");
+            assert_eq!((seq.crop[0], seq.crop[1], seq.crop[2], seq.crop[3]), (0, right, 0, bottom), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_low_power_entry_point_is_used_when_it_is_the_only_one() {
+        assert_eq!(pick_entrypoint(&[6, 8], |_| true), Some(6));
+        assert_eq!(pick_entrypoint(&[1, 8, 7], |_| true), Some(8));
+        assert_eq!(pick_entrypoint(&[6, 8], |e| e == 8), Some(8));
+        assert_eq!(pick_entrypoint(&[1, 2, 7], |_| true), None);
+        assert_eq!(pick_entrypoint(&[], |_| true), None);
+    }
+
+    #[test]
+    fn the_coded_margin_repeats_the_last_pixel_and_row() {
+        // Luma 4x2 into a 6x4 plane with a pitch of 8 (two bytes of padding stay untouched).
+        let mut dst = [0u8; 8 * 4];
+        copy_plane(&mut dst, 8, &[1, 2, 3, 4, 5, 6, 7, 8], 4, 6, 1);
+        assert_eq!(dst[..8], [1, 2, 3, 4, 4, 4, 0, 0]);
+        assert_eq!(dst[8..16], [5, 6, 7, 8, 8, 8, 0, 0]);
+        assert_eq!(dst[16..24], dst[8..16]);
+        assert_eq!(dst[24..], dst[8..16]);
+        // Interleaved chroma repeats the whole U,V pair.
+        let mut dst = [0u8; 8];
+        copy_plane(&mut dst, 8, &[1, 2, 3, 4], 4, 8, 2);
+        assert_eq!(dst, [1, 2, 3, 4, 3, 4, 3, 4]);
     }
 
     #[test]
