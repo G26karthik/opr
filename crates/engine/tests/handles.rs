@@ -14,6 +14,10 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn GetProcessHandleCount(process: isize, count: *mut u32) -> i32;
     fn GetCurrentProcessId() -> u32;
+    fn CreateJobObjectW(attributes: *const u8, name: *const u16) -> isize;
+    fn SetInformationJobObject(job: isize, class: u32, info: *const u8, len: u32) -> i32;
+    fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+    fn K32GetProcessMemoryInfo(process: isize, counters: *mut u8, len: u32) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -121,4 +125,52 @@ fn recordings_leave_at_most_one_alpc_port_each() {
     let ports = |kinds: &BTreeMap<String, u32>| kinds.get("ALPC Port").copied().unwrap_or(0);
     let (before, after) = (ports(&before), ports(&by_type()));
     assert!(after <= before + 50, "50 recordings left {} ports open", after - before);
+}
+
+/// Below about 98 MB of free commit the allocator fails inside threads and drivers, and the process
+/// used to die with exit code 0xC0000409 and no message. Starting must report it instead. A process
+/// cannot leave a job, so the check runs in a child that limits itself.
+#[test]
+fn starting_without_memory_is_an_error_not_a_crash() {
+    const LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    if std::env::var_os("OPR_TEST_LOW_MEMORY").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "starting_without_memory_is_an_error_not_a_crash", "--nocapture"])
+            .env("OPR_TEST_LOW_MEMORY", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    // PROCESS_MEMORY_COUNTERS_EX: PrivateUsage is the commit charge, at byte 72.
+    let mut counters = [0u8; 80];
+    assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), 80) }, 0);
+    let used = usize::from_ne_bytes(counters[72..80].try_into().unwrap());
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION: LimitFlags at byte 16, ProcessMemoryLimit at byte 112.
+    let mut limits = [0u8; 144];
+    limits[16..20].copy_from_slice(&LIMIT_PROCESS_MEMORY.to_ne_bytes());
+    limits[112..120].copy_from_slice(&(used + (32 << 20)).to_ne_bytes());
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        const EXTENDED_LIMITS: u32 = 9;
+        assert_ne!(SetInformationJobObject(job, EXTENDED_LIMITS, limits.as_ptr(), 144), 0);
+        assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+    }
+    let error = Recorder::start(Config {
+        output: std::env::temp_dir().join("opr-no-memory.mp4"),
+        fps: 30,
+        quality: Quality::Automatic,
+        audio_bitrate: None,
+        countdown: Default::default(),
+        video: Box::new(|| unreachable!("the memory check comes first")),
+        camera: None,
+        layout: CameraLayout::default(),
+        microphone: None,
+        system_audio: None,
+        aac: Box::new(platform::aac_encoder),
+        cancel: Default::default(),
+    })
+    .err()
+    .expect("no memory left");
+    assert!(error.to_string().contains("not enough memory"), "{error}");
 }
