@@ -1,7 +1,7 @@
 //! Linux: X11 (XShm, XDamage, XFixes) or the xdg-desktop-portal ScreenCast with PipeWire for the
-//! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API, NVENC or OpenH264 and chelys-aac for encoding.
+//! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API, NVENC or OpenH264 (all loaded at run time) and Opus for encoding.
 
-mod aac;
+mod opus;
 mod audio;
 mod camera;
 mod nvenc;
@@ -9,7 +9,7 @@ mod portal;
 mod vaapi;
 mod x11;
 
-pub use aac::aac_encoder;
+pub use opus::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use x11::copy_file;
@@ -148,6 +148,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         }
     }
     let (w, h) = output_size(size, request.quality, true);
+    // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
 }

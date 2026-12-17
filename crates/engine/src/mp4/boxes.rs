@@ -300,17 +300,28 @@ pub fn avc1(w: u16, h: u16, avcc: &[u8]) -> Vec<u8> {
 }
 
 pub fn mp4a(rate: u32, channels: u16, config: &[u8]) -> Vec<u8> {
-    let mut o = Vec::new();
-    bx(&mut o, b"mp4a", |o| {
-        put(o, &[0, 1, 0, 0]);
-        o.extend_from_slice(&channels.to_be_bytes());
-        o.extend_from_slice(&16u16.to_be_bytes());
-        put(o, &[0, rate.min(0xffff) << 16]);
+    audio_entry(b"mp4a", rate, channels, |o| {
         full(o, b"esds", 0, |o| {
             let decoder = [&[0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &descriptor(5, config)].concat();
             let es = [&[0, 0, 0][..], &descriptor(4, &decoder), &descriptor(6, &[2])].concat();
             o.extend(descriptor(3, &es));
         });
+    })
+}
+
+/// `config` is the body of the `dOps` box.
+pub fn opus(rate: u32, channels: u16, config: &[u8]) -> Vec<u8> {
+    audio_entry(b"Opus", rate, channels, |o| bx(o, b"dOps", |o| o.extend_from_slice(config)))
+}
+
+fn audio_entry(kind: &[u8; 4], rate: u32, channels: u16, config: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut o = Vec::new();
+    bx(&mut o, kind, |o| {
+        put(o, &[0, 1, 0, 0]);
+        o.extend_from_slice(&channels.to_be_bytes());
+        o.extend_from_slice(&16u16.to_be_bytes());
+        put(o, &[0, rate.min(0xffff) << 16]);
+        config(o);
     });
     o
 }

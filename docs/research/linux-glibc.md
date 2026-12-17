@@ -34,6 +34,7 @@ Needed for capture:
 - Wayland or X11 session with the usual desktop libraries (libwayland-client, libxkbcommon, libX11/libxcb, libGL/libEGL).
 
 Optional: libva2 plus the driver for the GPU (mesa-va-drivers, intel-media-va-driver, ...) for hardware H.264;
-without it the built-in OpenH264 is used. libdbus-1-3 (present on every desktop).
+without it OpenH264 is used: a system `libopenh264.so.8`, or Cisco's copy that OPR downloads once when the user agrees (no library is built in).
+libopus0 (`libopus.so.0`, on nearly every desktop) gives the recording sound; without it the recording has no sound. libdbus-1-3 (present on every desktop).
 
 AppImage itself needs FUSE 2 (libfuse2; on Ubuntu 22.04+ `libfuse2`/`libfuse2t64`), or run with `--appimage-extract-and-run`.

@@ -3,6 +3,7 @@
 
 mod area;
 mod devices;
+mod h264;
 mod look;
 mod meter;
 mod record;
@@ -204,6 +205,7 @@ impl App {
     }
 
     fn notice(&self, text: &str) {
+        self.state().set_offer_h264(false);
         self.state().set_notice(text.into());
     }
 
@@ -289,6 +291,7 @@ impl App {
         let app = self.clone();
         st.on_bubble_scrolled(move |n| app.bubble_scrolled(n));
         self.wire_look();
+        self.wire_h264();
         self.wire_result();
         self.wire_toolbar();
     }

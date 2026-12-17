@@ -1,13 +1,14 @@
-//! Software H.264 through Cisco's OpenH264: the encoder of last resort for machines whose hardware
-//! encoder is missing or misbehaves.
+//! Software H.264 through Cisco's OpenH264, loaded at run time (see `h264lib`): the encoder of last resort
+//! for machines whose hardware encoder is missing or misbehaves.
 
+use super::h264lib;
 use crate::{
     Error, Result,
     frame::Nv12,
     video::{FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use ::openh264::{
-    OpenH264API, Timestamp,
+    Timestamp,
     encoder::{Complexity, Encoder, EncoderConfig, FrameRate, FrameType, Profile, RateControlMode, UsageType},
     formats::YUVSource,
 };
@@ -37,7 +38,7 @@ impl OpenH264 {
             // Both are unsupported for screen content and only produce a warning.
             .adaptive_quantization(false)
             .background_detection(false);
-        let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(fail)?;
+        let mut encoder = Encoder::with_api_config(h264lib::load()?, config).map_err(fail)?;
         // The encoder initialises itself with the first picture and refuses parameter changes before
         // that, so a blank picture of the final size goes in first; its packet is dropped.
         let blank = Nv12::new(w, h);

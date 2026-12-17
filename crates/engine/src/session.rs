@@ -6,7 +6,7 @@
 
 use crate::{
     Error, Result,
-    audio::{AAC_FRAME, AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
+    audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
     camera::{CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
@@ -282,6 +282,13 @@ fn record_audio(
         })();
         match opened {
             Ok(encoder) => encoder,
+            // A missing codec library (Linux) is no reason to lose the video: say so and record without sound.
+            Err(e @ Error::Unsupported(_)) => {
+                shared.warn(&Error::platform("Recording sound", format!("{e}. The recording has no sound.")));
+                let _ = packets.send(Packet::AudioEnd);
+                let _ = ready.send(Ok(()));
+                return;
+            }
             Err(e) => {
                 let _ = ready.send(Err(e));
                 return;
@@ -290,13 +297,15 @@ fn record_audio(
     };
     platform::prioritize_thread();
     let (config, priming) = encoder.config();
-    let _ = packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming }));
+    let codec = encoder.codec();
+    let frame = codec.frame();
+    let _ = packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec }));
     let _ = ready.send(Ok(()));
 
     let mut mixer = Mixer::new(sources.len());
-    let mut block = [0.0; AAC_FRAME * CHANNELS];
+    let mut block = vec![0.0; frame * CHANNELS];
     let mut encoded = Vec::new();
-    let mut silence = Silence::new(priming);
+    let mut silence = Silence::new(priming, codec);
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
@@ -307,7 +316,7 @@ fn record_audio(
             source.read(shared, |media_time, samples| mixer.push(i, media_time, samples));
         }
         // At the end, one more packet covers the last incomplete one.
-        let margin = if stopping { AAC_FRAME as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
+        let margin = if stopping { frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
         let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
         while mixer.pull(until, &mut block) {
             silence.block(&block);
@@ -638,7 +647,7 @@ impl<'a> Writer<'a> {
             }
             Packet::Audio(data) => {
                 let track = self.audio.as_ref().expect("AudioStart comes first");
-                let time = (self.audio_packets * AAC_FRAME as i64 - track.priming as i64) * SECOND / track.rate as i64;
+                let time = (self.audio_packets * track.codec.frame() as i64 - track.priming as i64) * SECOND / track.rate as i64;
                 self.audio_packets += 1;
                 if self.part.as_ref().is_some_and(|p| time >= p.start) {
                     self.close_previous()?;

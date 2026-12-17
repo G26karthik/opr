@@ -22,7 +22,7 @@ mod boxes;
 mod index;
 mod recover;
 
-use crate::{Error, Result, audio::AAC_FRAME, video::VideoPacket};
+use crate::{Error, Result, audio::Codec, video::VideoPacket};
 use avc::Params;
 use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
@@ -45,14 +45,15 @@ pub struct VideoTrack {
     pub h: u32,
 }
 
-/// AAC-LC, 1024 samples per packet.
+/// AAC-LC (1024 samples per packet) or Opus (960).
 pub struct AudioTrack {
     pub rate: u32,
     pub channels: u16,
-    /// AudioSpecificConfig.
+    /// AudioSpecificConfig, or the body of the `dOps` box.
     pub config: Vec<u8>,
     /// Samples the encoder emits before the first real one; hidden with an edit list.
     pub priming: u32,
+    pub codec: Codec,
 }
 
 /// What the writer needs from a file; a trait so that tests can run out of disk space.
@@ -198,17 +199,18 @@ impl Mp4Writer {
         Ok(())
     }
 
-    /// One AAC packet. Audio is contiguous from media time 0, so packets need no timestamp.
+    /// One audio packet. Audio is contiguous from media time 0, so packets need no timestamp.
     pub fn audio(&mut self, packet: &[u8]) -> Result<()> {
         self.check()?;
-        let rate = self.audio.as_ref().ok_or(err("no audio track"))?.rate;
+        let track = self.audio.as_ref().ok_or(err("no audio track"))?;
+        let (rate, frame) = (track.rate, track.codec.frame() as u32);
         let lane = &mut self.lanes[1];
         if self.started.is_none() && lane.pending.len() >= MAX_EARLY_AUDIO {
             return Err(err("no video key frame arrived"));
         }
-        lane.pending.push(Sample { size: packet.len() as u32, dur: AAC_FRAME as u32, key: true });
+        lane.pending.push(Sample { size: packet.len() as u32, dur: frame, key: true });
         lane.data.extend_from_slice(packet);
-        if self.started.is_some() && lane.pending.len() as u64 * AAC_FRAME as u64 >= u64::from(rate) {
+        if self.started.is_some() && lane.pending.len() as u64 * u64::from(frame) >= u64::from(rate) {
             self.flush()?;
         }
         Ok(())
@@ -245,7 +247,10 @@ impl Mp4Writer {
         let entry = boxes::avc1(w, h, &avc::avcc(&params)?);
         let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h }, entry }];
         if let Some(a) = &self.audio {
-            let entry = boxes::mp4a(a.rate, a.channels, &a.config);
+            let entry = match a.codec {
+                Codec::Aac => boxes::mp4a(a.rate, a.channels, &a.config),
+                Codec::Opus => boxes::opus(a.rate, a.channels, &a.config),
+            };
             tracks.push(Track { id: 2, scale: a.rate, kind: Kind::Audio { priming: a.priming }, entry });
         }
         let header = boxes::header(&tracks);

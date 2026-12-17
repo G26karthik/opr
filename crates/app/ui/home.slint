@@ -171,6 +171,7 @@ export component Home inherits VerticalLayout {
                 accessible-role: text;
                 accessible-label: "Problem: " + State.notice;
             }
+            if State.offer-h264: Button { text: State.h264-busy ? "Downloading\u{2026}" : "Download"; enabled: !State.h264-busy; accessible-label: "Download the OpenH264 video encoder from Cisco"; cross-axis-self-alignment: start; clicked => { State.download-h264(); } }
             IconButton { glyph: Glyph.close; label: "Dismiss"; size: 32px; cross-axis-self-alignment: start; clicked => { State.dismiss-notice(); } }
         }
     }

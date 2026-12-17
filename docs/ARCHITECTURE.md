@@ -24,7 +24,7 @@ screen --+                    (video thread)
 camera --+-> VideoPath: adopt newest picture -> blend layers -> encode --+
                                                                          +-> bounded queue -> writer thread -> file
 mic -----+                    (audio thread, every 10 ms)                |
-system --+-> Mixer (media timeline) -> AAC ------------------------------+
+system --+-> Mixer (media timeline) -> AAC/Opus -------------------------+
 ```
 
 ## Contracts
@@ -46,7 +46,7 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
   they appear, on average not faster than the chosen rate; a slow machine records fewer of them and no raw
   frame is ever queued. The only queue
   holds encoded packets and is bounded.
-- **Packets.** H.264 Annex B without B-frames (pts == dts); raw AAC packets of 1024 samples.
+- **Packets.** H.264 Annex B without B-frames (pts == dts); raw AAC packets of 1024 samples (Linux: Opus packets of 960 samples at 48 kHz).
 - **Output size** is fixed when the recording starts. A resized window is scaled to fit.
 - **Failure.** Explicitly chosen devices must open and the file must be writable, or the start fails with a
   clear message. After the start, lost audio devices turn into silence and are reopened, and a reset
@@ -64,7 +64,7 @@ system --+-> Mixer (media timeline) -> AAC ------------------------------+
 |---|---|---|
 | Hybrid: shared engine, thin native adapters | Zero-readback path costs 18% of one core at 1080p (research/windows.md); OS codecs need no bundled libraries | GStreamer/FFmpeg/libobs: tens of MB, LGPL/GPL obligations, no gain for this feature set |
 | Windows without a hardware encoder: capture to system memory, shared CPU path (soft.rs) | Typing 42% of one core against 76%, moving camera 59% against 146% at 1080p30 | Direct3D composition on the software device (WARP) |
-| OS encoders on Windows and macOS, openh264 (BSD) on Linux | Present on every system, licensed by the OS vendor | x264: GPL |
+| OS encoders on Windows and macOS; on Linux VA-API/NVENC, else OpenH264 and Opus loaded at run time (nothing compiled in) | Present on every system or loaded after the user agrees, licensed by the OS vendor or Cisco (research/codec-licensing.md) | x264: GPL |
 | The scheduler sets the QP of every frame and caps the bitrate itself | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality (research/compression.md); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
 | No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
 | Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |

@@ -3,7 +3,7 @@
 
 use opr_engine::{
     Error, Result,
-    audio::{AacEncoder, AudioInput, CHANNELS, RATE},
+    audio::{AacEncoder, AudioInput, CHANNELS, Codec, RATE, opus_config},
     camera::CameraLayout,
     frame::{Layer, PixelFormat},
     platform::{self, Quality},
@@ -134,6 +134,28 @@ impl AacEncoder for FakeAac {
     }
 }
 
+/// Opus packets of 20 ms; the writer does not look inside them.
+struct FakeOpus;
+
+impl AacEncoder for FakeOpus {
+    fn codec(&self) -> Codec {
+        Codec::Opus
+    }
+
+    fn config(&self) -> (Vec<u8>, u32) {
+        (opus_config(2, 312, RATE), 312)
+    }
+
+    fn encode(&mut self, _: &[f32], out: &mut Vec<Vec<u8>>) -> Result<()> {
+        out.push(vec![0xFC, 0xFF, 0xFE]);
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &mut Vec<Vec<u8>>) -> Result<()> {
+        Ok(())
+    }
+}
+
 fn output(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("opr-session-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -205,6 +227,37 @@ fn a_pause_is_cut_out_of_both_streams() {
         let hosted_mac = cfg!(target_os = "macos") && std::env::var_os("GITHUB_ACTIONS").is_some();
         assert!(close(frames, all, 8.0) || (hosted_mac && frames < all), "{video:?}");
     }
+}
+
+#[test]
+fn opus_sound_is_20_ms_packets_in_step_with_the_video() {
+    let path = output("opus");
+    let config = Config { microphone: tone(u32::MAX), aac: Box::new(|_| Ok(Box::new(FakeOpus))), ..config(&path, Box::new(|| Ok(Box::new(replay())))) };
+    let recorder = Recorder::start(config).unwrap();
+    sleep(Duration::from_millis(1200));
+    let duration = recorder.status().duration.as_secs_f64();
+    recorder.stop().unwrap();
+    if let (Some(video), Some(audio)) = (probe(&path, "v"), probe(&path, "a")) {
+        assert!(close(video.0, duration, 0.1) && close(audio.0, video.0, 0.03), "{duration} {video:?} {audio:?}");
+        assert!(close(audio.1 as f64, audio.0 * 50.0, 3.0), "{audio:?}");
+    }
+}
+
+#[test]
+fn a_missing_audio_codec_leaves_a_recording_without_sound_and_says_so() {
+    let path = output("nocodec");
+    let aac = Box::new(|_: Quality| Err(Error::Unsupported("Opus: no libopus.so.0".into())));
+    let recorder =
+        Recorder::start(Config { microphone: tone(u32::MAX), aac, ..config(&path, Box::new(|| Ok(Box::new(replay())))) })
+            .unwrap();
+    sleep(Duration::from_millis(900));
+    assert!(recorder.status().warning.is_some_and(|w| w.contains("no sound")));
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.files, vec![path.clone()]);
+    if let Some(video) = probe(&path, "v") {
+        assert!(video.1 > 10, "{video:?}");
+    }
+    assert!(probe(&path, "a").is_none_or(|a| a.1 == 0), "no audio stream");
 }
 
 #[test]

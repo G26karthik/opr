@@ -262,10 +262,22 @@ export component Settings inherits VerticalLayout {
                 help: State.shortcut-problems[i];
                 ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }
             }
+            if State.h264-status != "": Heading { text: "H.264 video encoder"; }
+            if State.h264-status != "": Row {
+                label: State.h264-status;
+                help: "OpenH264 Video Codec provided by Cisco Systems, Inc. OPR downloads it from Cisco, once, only when you press Download.";
+                Button { text: State.h264-busy ? "Downloading\u{2026}" : "Download"; enabled: !State.h264-busy; cross-axis-self-alignment: center; clicked => { State.download-h264(); } }
+            }
+            if State.h264-status != "": Row {
+                label: "Use the downloaded encoder";
+                help: "Turn off to stop OPR from using Cisco's library.";
+                Switch { label: "Use the downloaded encoder"; checked <=> State.h264-on; cross-axis-self-alignment: center; toggled => { State.h264-toggled(); } }
+            }
+            if State.h264-status != "": Text { text: State.h264-licence; color: Theme.ink-soft; font-size: 11px; wrap: word-wrap; accessible-role: text; }
             Heading { text: "About"; }
             AboutSlint { preferred-height: 110px; }
             Text { color: Theme.ink; text: "OPR " + State.version; font-weight: 650; accessible-role: text; }
-            Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts, no network access and no watermark."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
+            Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts and no watermark. It uses the network only when you ask it to download the H.264 encoder on Linux."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
             Text { text: "Made with Slint (Slint Royalty-free licence 2.0), Instrument Sans (SIL Open Font License 1.1) and open-source Rust crates. THIRD-PARTY-LICENSES.md in the download lists all of them with their licences."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             Rectangle { height: 16px; }
         }

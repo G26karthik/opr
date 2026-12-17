@@ -44,20 +44,14 @@ The engine uses only encoders it does not ship, except on Linux:
 |---|---|---|---|
 | Windows x64 / ARM64 | Media Foundation (OS) | No | Yes |
 | macOS x64 / ARM64 | VideoToolbox (OS) | No | Yes |
-| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264, built from source into the binary | Yes (BSD-2-Clause code; H.264 patent pool terms for distributing an encoder are the open question) | Withhold until decided |
+| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Owner's call |
 
-OpenH264's BSD licence covers the code, not the AVC patent licences. Cisco's binary-module
-arrangement covers Cisco's own binaries, not a from-source build. Options, in order of preference:
-
-1. Linux hardware encoding first: done 2026-12-17 (VA-API, then NVENC, both loaded at run time from the
-   system driver). The bundled OpenH264 remains the fallback, so the binary still ships an encoder.
-2. A Linux build without bundled OpenH264 that loads Cisco's published library at run time when
-   the user has it, and otherwise records no video encoder (unusable) — only if option 1 leaves
-   too many machines out.
-3. Distribute the from-source OpenH264 build only after a deliberate patent decision by the owner.
-
-AAC on Linux is chelys-aac (pure Rust, MIT). The same patent question formally applies to AAC
-encoders; every OS build uses the OS AAC encoder except Linux. Note it in the same decision.
+Linux audio is Opus through the system libopus (no AAC encoder). Cisco's binary is downloaded by OPR only after the
+user agrees, checked against a pinned SHA-256, and can be turned off in Settings; the notice "OpenH264 Video Codec
+provided by Cisco Systems, Inc." and Cisco's licence text are shown there (verified terms:
+docs/research/codec-licensing.md section 6). Cisco's cover is for its own binary only, so the Linux download
+no longer needs withholding for encoder code; what remains is the owner's view on the AVC patent notice for
+the downloaded binary and the Opus-in-MP4 sharing caveat (README, known limitations).
 
 Pool terms, Cisco's binary conditions and the options (A–D) are in docs/research/codec-licensing.md.
 

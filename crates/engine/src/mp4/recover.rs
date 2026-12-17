@@ -158,7 +158,7 @@ fn parse_tracks(moov: &[u8]) -> Option<Vec<Track>> {
             }
             let kind = match entry.get(4..8)? {
                 b"avc1" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)? },
-                b"mp4a" => {
+                b"mp4a" | b"Opus" => {
                     let elst = child(child(trak, b"edts")?, b"elst")?;
                     Kind::Audio { priming: be32(elst, 12)? }
                 }

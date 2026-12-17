@@ -13,7 +13,8 @@
 #     package (libpipewire-0.3-0 on Debian and Ubuntu). The binary links it, so without it nothing starts.
 #   - libasound, libfontconfig, libz, libX11, libxcb, libwayland-client, libxkbcommon, libGL, libEGL, libdrm, libgbm:
 #     present on every desktop, and the AppImage excludelist of pkg2appimage names them as system libraries.
-# OpenH264 is compiled into the binary (no library), and nothing else is loaded at run time.
+# No H.264 or AAC encoder is compiled in: OpenH264 (system library or Cisco's download, with the user's consent),
+# libopus.so.0, libva and the NVENC library are loaded from the host at run time, and are optional.
 set -eu
 bin=$1 version=$2 arch=$3 out=$4
 root=$(cd "$(dirname "$0")/../.." && pwd)

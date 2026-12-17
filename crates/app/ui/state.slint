@@ -9,6 +9,13 @@ export enum List { displays, windows, cameras, microphones }
 export global State {
     in-out property <Page> page: Page.home;
     in property <string> notice;
+    /// Linux, no H.264 encoder: the notice offers Cisco's OpenH264 to download.
+    in property <bool> offer-h264;
+    /// Settings: what is installed ("" where the system has an encoder of its own), the switch, a download in progress.
+    in property <string> h264-status;
+    in-out property <bool> h264-on;
+    in property <bool> h264-busy;
+    in property <string> h264-licence;
     /// The system's dialog chooses what to record (Wayland): there are no window and area choices.
     in property <bool> portal;
 
@@ -103,4 +110,6 @@ export global State {
     callback delete-file();
     callback new-recording();
     callback dismiss-notice();
+    callback download-h264();
+    callback h264-toggled();
 }

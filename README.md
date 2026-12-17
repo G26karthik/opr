@@ -64,7 +64,7 @@ internet, and does not upload anything. Sharing is up to you: send the file your
 | macOS 13 and later (Apple silicon, Intel) | Tested on hosted virtual Macs | macOS 15 and 26 on Apple silicon, macOS 15 on Intel: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |
 
 Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
-microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio.
+microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
 Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
 
 ## Known limitations
@@ -76,7 +76,8 @@ Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not wit
 - Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
-- Linux records with the software encoder OpenH264. A virtual machine with four processor threads recorded 1080p
+- Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 plays in VLC, mpv, browsers and Android, but some chat and upload sites may not accept it.
+  With the software encoder, a virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
 - Wayland asks for the screen again each time OPR starts; the permission is not stored.
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
@@ -106,7 +107,7 @@ You need Rust 1.95 or later (`rustup`, edition 2024).
 
 - Windows: the Visual Studio C++ build tools (MSVC).
 - macOS: the Xcode command line tools.
-- Linux (Ubuntu 24.04; the PipeWire headers of 22.04 are too old): `sudo apt-get install nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`
+- Linux (Ubuntu 24.04; the PipeWire headers of 22.04 are too old): `sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`
 
 ```text
 cargo build --release -p opr

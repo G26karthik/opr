@@ -16,7 +16,7 @@
 //!                                                          on macOS opened and `set_layout` on the main thread (the UI thread), dropped on any
 //! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
-//! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo
+//! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo (Linux: Opus, from the system libopus)
 //! prioritize_thread()                                      best effort: this thread handles live media
 //! keep_awake() -> Awake                                    no sleep and no dark display until it is dropped
 //! on_quit(f)                                               `f` runs when the system ends the application without returning from its event loop
@@ -58,6 +58,31 @@ mod macos_logic;
 
 #[cfg(target_os = "linux")]
 mod openh264;
+/// Linux loads its H.264 encoder (Cisco's OpenH264) at run time and downloads it when the user agrees; the
+/// other systems have an encoder of their own, and nothing is asked.
+#[cfg(target_os = "linux")]
+pub mod h264lib;
+#[cfg(not(target_os = "linux"))]
+pub mod h264lib {
+    use crate::{Error, Result};
+    pub const NOTICE: &str = "";
+    pub const LICENSE: &str = "";
+    pub fn applies() -> bool {
+        false
+    }
+    pub fn enabled() -> bool {
+        false
+    }
+    pub fn set_enabled(_: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn ready() -> bool {
+        true
+    }
+    pub fn download() -> Result<()> {
+        Err(Error::Unsupported("nothing to download here".into()))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {

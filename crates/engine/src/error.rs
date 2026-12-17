@@ -13,6 +13,8 @@ pub enum Error {
     SourceClosed,
     /// The encoder switched to different stream parameters; the file ends here and a new one starts.
     StreamChanged,
+    /// No H.264 encoder can be used: no hardware encoder and no OpenH264 library (Linux). The application offers the download.
+    NoEncoder,
     /// This backend cannot run here; the caller should try the next one.
     Unsupported(String),
     Io(std::io::Error),
@@ -43,6 +45,7 @@ impl fmt::Display for Error {
             Self::DeviceLost(what) => write!(f, "The {what} was disconnected or is in use by another application."),
             Self::SourceClosed => write!(f, "The recorded window or display is no longer available."),
             Self::StreamChanged => write!(f, "The video format changed, so the recording continues in a new file."),
+            Self::NoEncoder => write!(f, "This computer has no H.264 video encoder that OPR can use."),
             Self::Unsupported(why) => write!(f, "Not supported on this computer: {why}"),
             Self::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => write!(f, "The disk is full."),
             Self::Io(e) => write!(f, "The video file could not be written: {e}"),

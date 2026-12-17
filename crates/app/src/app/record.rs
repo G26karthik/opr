@@ -11,7 +11,7 @@ use opr_engine::{
     Result as EngineResult,
     camera::CameraLayout,
     frame::Rect,
-    platform::{self, VideoRequest},
+    platform::{self, VideoRequest, h264lib},
     session::{Config, Recorder, Recording},
 };
 use slint::{
@@ -352,7 +352,10 @@ impl App {
             Err(e) => {
                 self.update(|s| s.active = None);
                 self.flush();
+                let missing = matches!(e, opr_engine::Error::NoEncoder);
                 self.dispatch(Event::Started(Err(e.to_string())));
+                // After the notice, which clears the offer.
+                self.state().set_offer_h264(missing && h264lib::applies());
             }
         }
     }

@@ -3,6 +3,7 @@
 
 use opr_engine::{
     Error,
+    audio::{Codec, opus_config},
     mp4::{AudioTrack, Mp4Writer, VideoTrack, recover},
     video::VideoPacket,
 };
@@ -85,7 +86,7 @@ fn duration(clip: &Clip) -> i64 {
 }
 
 fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
-    let audio = AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING };
+    let audio = AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
     let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
     Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
 }
@@ -398,6 +399,46 @@ fn finished_file_has_a_complete_index_and_plays() {
     let m = check(&path, &clip, clip.video.len(), clip.audio.len(), duration(&clip));
     assert!(!m.tracks[0].co64);
     check_with_ffmpeg(&path, clip.video.len(), clip.audio.len(), Some(duration(&clip)));
+}
+
+/// An Opus track (packets are stand-ins; the writer never looks inside them): the sample entry,
+/// the `dOps` box, 960-sample durations and the pre-skip edit, finished and after a crash.
+#[test]
+fn opus_audio_gets_its_own_entry_and_survives_recovery() {
+    let clip = clip();
+    let config = opus_config(2, 312, 48_000);
+    let packets: Vec<Vec<u8>> = (0..80u8).map(|i| vec![0xFC, i, i ^ 5, 7]).collect();
+    let make = |name: &str, finish: bool| {
+        let path = dir().join(name);
+        let _ = fs::remove_file(&path);
+        let audio = AudioTrack { rate: 48_000, channels: 2, config: config.clone(), priming: 312, codec: Codec::Opus };
+        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap();
+        let mut next = 0;
+        for (i, (data, key)) in clip.video.iter().enumerate() {
+            while next < packets.len() && (next as i64) * 960 * 1_000_000_000 / 48_000 <= pts(i) {
+                w.audio(&packets[next]).unwrap();
+                next += 1;
+            }
+            w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+        }
+        packets[next..].iter().for_each(|p| w.audio(p).unwrap());
+        if finish { w.finish(duration(&clip)).unwrap() } else { drop(w) }
+        path
+    };
+    let looks_right = |path: &Path| {
+        let a = &parse(path).tracks[1];
+        assert_eq!(a.entry, "Opus");
+        assert!(a.deltas.iter().all(|&d| d == 960), "{:?}", a.deltas);
+        assert_eq!(a.edit.map(|e| e.1), Some(312));
+        let bytes = fs::read(path).unwrap();
+        let want: Vec<u8> = [&(config.len() as u32 + 8).to_be_bytes()[..], b"dOps", &config].concat();
+        assert!(bytes.windows(want.len()).any(|w| w == want), "dOps box");
+        a.at.len()
+    };
+    assert_eq!(looks_right(&make("opus.mp4", true)), packets.len());
+    let crashed = make("opus-crash.mp4", false);
+    assert!(recover(&crashed).unwrap());
+    assert!(looks_right(&crashed) > 0);
 }
 
 #[test]

@@ -7,6 +7,35 @@ pub const RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// Sample frames per AAC packet.
 pub const AAC_FRAME: usize = 1024;
+/// Sample frames per Opus packet (20 ms).
+pub const OPUS_FRAME: usize = 960;
+
+/// What the sound track holds. The packets of one codec all have the same length in sample frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Aac,
+    Opus,
+}
+
+impl Codec {
+    /// Sample frames per packet.
+    pub fn frame(self) -> usize {
+        match self {
+            Codec::Aac => AAC_FRAME,
+            Codec::Opus => OPUS_FRAME,
+        }
+    }
+}
+
+/// The body of the `dOps` box: the Opus identification header without its magic, with the
+/// integers big-endian (opus-codec.org/docs/opus_in_isobmff.html). `pre_skip` is the encoder delay.
+pub fn opus_config(channels: u8, pre_skip: u16, rate: u32) -> Vec<u8> {
+    let mut o = vec![0, channels];
+    o.extend(pre_skip.to_be_bytes());
+    o.extend(rate.to_be_bytes());
+    o.extend([0, 0, 0]); // output gain 0 dB, channel mapping family 0 (mono or stereo)
+    o
+}
 
 /// Bits per second of the stereo sound track.
 pub fn bitrate(quality: Quality) -> u32 {
@@ -24,10 +53,14 @@ pub trait AudioInput: Send {
     fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()>;
 }
 
+/// Named for AAC, the codec of Windows and macOS; the Linux one delivers Opus through the same trait.
 pub trait AacEncoder {
-    /// AudioSpecificConfig and encoder delay in samples.
+    fn codec(&self) -> Codec {
+        Codec::Aac
+    }
+    /// AudioSpecificConfig (Opus: the `dOps` body) and encoder delay in samples.
     fn config(&self) -> (Vec<u8>, u32);
-    /// Takes exactly `AAC_FRAME` sample frames; emits zero or more raw AAC packets.
+    /// Takes exactly `codec().frame()` sample frames; emits zero or more raw packets.
     fn encode(&mut self, pcm: &[f32], out: &mut Vec<Vec<u8>>) -> Result<()>;
     fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()>;
 }
@@ -37,6 +70,7 @@ pub trait AacEncoder {
 pub struct Silence {
     /// Encoder delay in samples.
     priming: i64,
+    codec: Codec,
     /// Whether each of the newest blocks was silent; the last one has number `blocks - 1`.
     recent: VecDeque<bool>,
     blocks: i64,
@@ -51,8 +85,8 @@ impl Silence {
     /// while nothing plays, with peaks of up to two steps.
     const INAUDIBLE: f32 = 3.0 / 32768.0;
 
-    pub fn new(priming: u32) -> Self {
-        Self { priming: priming.into(), recent: VecDeque::new(), blocks: 0, packets: 0 }
+    pub fn new(priming: u32, codec: Codec) -> Self {
+        Self { priming: priming.into(), codec, recent: VecDeque::new(), blocks: 0, packets: 0 }
     }
 
     /// Notes a block on its way into the encoder.
@@ -66,6 +100,10 @@ impl Silence {
 
     /// Passes a packet from the encoder on, or the silent one in its place.
     pub fn packet(&mut self, data: Vec<u8>) -> Vec<u8> {
+        // shortcut: Opus packets pass unchanged, its variable bitrate makes silence cost a few bytes; swap in a silent packet if that proves too much.
+        if self.codec == Codec::Opus {
+            return data;
+        }
         let frame = AAC_FRAME as i64;
         // The transform of packet n covers two frames; one more on each side stays untouched, so that
         // the encoder's neighbouring windows fit together.
@@ -255,8 +293,6 @@ pub mod tests {
 
     const CHIRP: usize = 4096;
     const BLOCKS: usize = 48;
-    /// The first and the last stretch of the stream are where encoders lose samples.
-    const AT: [usize; 2] = [0, BLOCKS * AAC_FRAME - CHIRP];
 
     fn chirp() -> Vec<f32> {
         (0..CHIRP)
@@ -280,26 +316,43 @@ pub mod tests {
 
     /// Encodes a chirp at the start and one at the end, decodes with ffmpeg, and checks that both come
     /// back intact, exactly `priming` samples late, and that the silence between them costs nothing.
-    pub fn check_encoder(mut encoder: Box<dyn AacEncoder>) {
+    pub fn check_encoder(encoder: Box<dyn AacEncoder>) {
         let Some(ffmpeg) = crate::testing::tool("ffmpeg") else {
             eprintln!("skipped: no ffmpeg to decode with");
             return;
         };
-        let (config, priming) = encoder.config();
-        assert_eq!(config, [0x11, 0x90], "AAC-LC, 48 kHz, stereo");
+        assert_eq!(encoder.config().0, [0x11, 0x90], "AAC-LC, 48 kHz, stereo");
+        check_decoded(encoder, |packets| {
+            let path = std::env::temp_dir().join(format!("opr-aac-{}.aac", std::process::id()));
+            std::fs::File::create(&path).unwrap().write_all(&adts(packets)).unwrap();
+            let decoded =
+                Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+            decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect()
+        });
+    }
+
+    /// The test of `check_encoder`, with the decoder left to the caller: it returns the left channel.
+    pub fn check_decoded(mut encoder: Box<dyn AacEncoder>, decode: impl FnOnce(&[Vec<u8>]) -> Vec<f32>) {
+        let codec = encoder.codec();
+        let frame = codec.frame();
+        let (_, priming) = encoder.config();
+        // The first and the last stretch of the stream are where encoders lose samples.
+        let at_positions = [0, BLOCKS * frame - CHIRP];
 
         let reference = chirp();
-        let mut signal = vec![0.0; BLOCKS * AAC_FRAME * CHANNELS];
-        for at in AT {
+        let mut signal = vec![0.0; BLOCKS * frame * CHANNELS];
+        for at in at_positions {
             for (i, &x) in reference.iter().enumerate() {
                 signal[(at + i) * CHANNELS] = x;
             }
         }
         let mut packets = Vec::new();
-        let mut silence = Silence::new(priming);
+        let mut silence = Silence::new(priming, codec);
         let mut done = 0;
         let mut silent = 0;
-        for block in signal.chunks(AAC_FRAME * CHANNELS) {
+        for block in signal.chunks(frame * CHANNELS) {
             silence.block(block);
             encoder.encode(block, &mut packets).unwrap();
             for packet in &mut packets[done..] {
@@ -310,20 +363,12 @@ pub mod tests {
         }
         encoder.finish(&mut packets).unwrap();
         // The silence between the chirps costs nothing, and replacing it does not harm them.
-        assert!(silent > BLOCKS - 20, "{silent}");
-        assert!(packets.len() > BLOCKS && packets.iter().all(|p| p.len() > 1 && p.len() < 1500), "{}", packets.len());
+        assert!(codec == Codec::Opus || silent > BLOCKS - 20, "{silent}");
+        assert!(packets.len() > BLOCKS && packets.iter().all(|p| !p.is_empty() && p.len() < 1500), "{}", packets.len());
 
-        let path = std::env::temp_dir().join(format!("opr-aac-{}.aac", std::process::id()));
-        std::fs::File::create(&path).unwrap().write_all(&adts(&packets)).unwrap();
-        let decoded =
-            Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
-        let left: Vec<f32> =
-            decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
-
+        let left = decode(&packets);
         let energy: f32 = reference.iter().map(|x| x * x).sum();
-        for at in AT {
+        for at in at_positions {
             let score = |lag: usize| -> f32 { reference.iter().zip(&left[lag..]).map(|(a, b)| a * b).sum() };
             let lag = (at.saturating_sub(100)..at + 3000).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
             assert_eq!(lag - at, priming as usize, "chirp at {at}");
@@ -334,7 +379,7 @@ pub mod tests {
     #[test]
     fn the_dither_of_a_sound_card_is_silence_and_a_whisper_is_not() {
         let packet = |level: f32| {
-            let mut silence = Silence::new(0);
+            let mut silence = Silence::new(0, Codec::Aac);
             let noise: Vec<f32> = (0..AAC_FRAME * CHANNELS).map(|i| [level, -level, 0.0][i % 3]).collect();
             (0..8).for_each(|_| silence.block(&noise));
             (0..4).map(|_| silence.packet(vec![0; 300]).len()).last()

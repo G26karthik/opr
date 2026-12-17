@@ -17,9 +17,9 @@ Items marked (unverified) come from background knowledge, not a page fetched in 
   - the end user can enable, disable or re-enable it;
   - the text "OpenH264 Video Codec provided by Cisco Systems, Inc." is shown where users control it;
   - the licence text is reproduced in the app's EULA / licence info.
-- Building OpenH264 from source (what OPR does on Linux today) is BSD for copyright, but the patent royalties are then the builder's problem; Cisco's cover applies only to its own binaries. https://en.wikipedia.org/wiki/Advanced_Video_Coding
+- Building OpenH264 from source (what OPR did on Linux before the change in section 6) is BSD for copyright, but the patent royalties are then the builder's problem; Cisco's cover applies only to its own binaries. https://en.wikipedia.org/wiki/Advanced_Video_Coding
 - Rust crate `openh264`: features are `source` (default, compiles bundled source) and `libloading` ("You'll need to provide Cisco's prebuilt library"). https://docs.rs/crate/openh264/latest/features and https://github.com/ralfbiedert/openh264-rs/blob/master/README.md
-- The crate does NOT download the library. OPR must fetch it from ciscobinary.openh264.org itself (version/URL per the Cisco release list; the downloaded file is bz2 and needs the right per-platform name), verify it, store it in a user dir, and load it via libloading. The crate has a loader from a path (`OpenH264API::from_blob_path`, unverified: not on the README). Ship a toggle in settings to satisfy "user can disable".
+- The crate does NOT download the library. OPR fetches it from ciscobinary.openh264.org itself (plain HTTP works; the file is bz2), checks it against a pinned SHA-256, stores it in the user's data dir, and loads it with `OpenH264API::from_blob_path` (it also checks the hash against its own list of Cisco releases). A settings switch satisfies "user can disable".
 - Notice that this keeps the Cisco cover only if the app does not bundle the binary in the release artifact.
 
 ## 3. AAC-LC
@@ -48,8 +48,16 @@ Items marked (unverified) come from background knowledge, not a page fetched in 
 |---|---|---|---|
 | A. Keep source-built OpenH264 + chelys-aac on Linux | Unlicensed patent exposure for AAC (no free tier) and H.264 (below 100k units, no Cisco cover); most OSS ships this | none | best |
 | B. Linux: runtime-download Cisco OpenH264 (libloading) + user toggle; hardware encoders from system | H.264 covered by Cisco; AAC still open | medium (downloader, UI, notice) | best |
-| B2. As B, but Linux AAC only through system encoder (GStreamer/FFmpeg from distro) or drop audio-in-MP4 on Linux | removes the AAC exposure from OPR's binary | medium | good |
+| B2. As B, but Linux audio without an AAC encoder of our own (system libopus, loaded at run time) | removes the AAC exposure from OPR's binary | medium | good (Opus in MP4: weaker than AAC for sharing) |
 | C. Linux default AV1 + Opus (MP4 or WebM) | royalty-free, AOM licence; Sisvel claims exist | high (speed on cheap CPUs unproven) | weaker (older Mac, social uploads unverified) |
 | D. Take a Via LA licence | free tier for H.264 volume; AAC $1,000 + per-unit | paperwork | n/a |
 
 Suggested path (judgement, not measured): B now, keep Windows/macOS on OS encoders, and ask counsel about AAC on Linux; benchmark AV1 as an optional output.
+
+## 6. What the Linux build ships now (B2, implemented 2026-12-17)
+- No H.264 or AAC encoder is compiled into the binary. `openh264` uses `libloading`; `chelys-aac` is gone.
+- Video order: VA-API, NVENC (both from the system driver), then OpenH264 loaded at run time. Library: a system `libopenh264.so.8` if its version matches, else Cisco's v2.7.0 download (`libopenh264-2.7.0-linux64.8.so.bz2`, arm64 `libopenh264-2.7.0-linux-arm64.8.so.bz2`) that OPR fetches only after the user presses Download, over plain HTTP, with the bz2 and the unpacked file both checked against pinned SHA-256 values. It is stored in `~/.local/share/opr` and a marker file there turns it off (Settings, "Use the downloaded encoder"). The binary is separate from OPR and not combined with other software.
+- Verified conditions of Cisco's licence (https://www.openh264.org/BINARY_LICENSE.txt, read 2026-12-17): separate download to the end user's device; the user can control it; where users control it the text "OpenH264 Video Codec provided by Cisco Systems, Inc." is displayed; all of the licence text is reproduced where licensing information is shown (Settings, and `crates/engine/src/platform/BINARY_LICENSE.txt`). Cisco pays royalties only for its own binary. The licence also carries the AVC/H.264 Patent Portfolio notice (personal, non-commercial use by a consumer; other use may need a licence from Via LA), so a distro `libopenh264` (built from source) gets no Cisco cover; OPR uses it only when asked to by the system, never ships it.
+- No encoder found: the start fails with a clear message and the app offers the download (no file is written).
+- Audio: Opus through the system `libopus.so.0` loaded at run time, 20 ms packets in an `Opus` sample entry with a `dOps` box. Without libopus the recording has video only and says so. Opus is royalty-free (RFC 6716); the sharing caveat in section 4 stands (WhatsApp and some upload sites are doubtful; mainstream players and browsers play it).
+- Not covered: the AVC patent notice for what users record and distribute is theirs; the owner's decision on option D (a Via LA licence) is unchanged.
