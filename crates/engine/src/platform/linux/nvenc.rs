@@ -30,6 +30,8 @@ type Status = u32;
 
 // Constants from nvEncodeAPI.h.
 const API_VERSION: u32 = 11 | (1 << 24);
+/// `NvEncodeAPIGetMaxSupportedVersion` packs the version as (major << 4) | minor; ours is 11.1.
+const API_VERSION_PACKED: u32 = (11 << 4) | 1;
 /// `NVENCAPI_STRUCT_VERSION(v)`, with the `1u << 31` flag the structs that grew by one release carry.
 const fn ver(v: u32, ext: bool) -> u32 {
     API_VERSION | (v << 16) | (0x7 << 28) | if ext { 1 << 31 } else { 0 }
@@ -430,6 +432,18 @@ fn load() -> Result<Api> {
     // SAFETY: each symbol is declared with the signature of the C header of the same name; the
     // libraries outlive the table (kept in the struct).
     unsafe {
+        // Asked first: a driver older than the structs below must be refused before any call that takes them.
+        let max_version: unsafe extern "C" fn(*mut u32) -> Status =
+            sym(&encode, b"NvEncodeAPIGetMaxSupportedVersion\0")?;
+        let mut max = 0;
+        let status = max_version(&mut max);
+        if status != 0 || max < API_VERSION_PACKED {
+            return Err(unsupported(format!(
+                "driver supports NVENC API {}.{} (status {status}), need 11.1",
+                max >> 4,
+                max & 15
+            )));
+        }
         let create: unsafe extern "C" fn(*mut FunctionList) -> Status = sym(&encode, b"NvEncodeAPICreateInstance\0")?;
         let mut list: FunctionList = zeroed();
         list.version = FUNCTION_LIST_VER;
@@ -969,6 +983,11 @@ mod tests {
         assert_eq!(offset_of!(FunctionList, reconfigure_encoder), 264);
         assert_eq!(offset_of!(FunctionList, get_last_error_string), 304);
         assert_eq!(offset_of!(FunctionList, get_encode_preset_config_ex), 320);
+    }
+
+    #[test]
+    fn packed_api_version_is_eleven_point_one() {
+        assert_eq!((API_VERSION & 0xff, API_VERSION >> 24), (API_VERSION_PACKED >> 4, API_VERSION_PACKED & 15));
     }
 
     #[test]
