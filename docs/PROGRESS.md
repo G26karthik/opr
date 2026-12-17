@@ -172,6 +172,17 @@ Simulated or read from the code (not physical):
 - Fixed: ALPC port per capture-support check, abort when memory runs out at recording start (now an error message), bubble
   restore position, partial OpenH264 file on a failed install. The encoder fallback reason is shown in Settings, About.
 - opr.exe 11.25 to 10.61 MB. New real-recording tests check that quality, resolution, frame rate and sound bitrate reach the file.
+- Published as a pre-release on 2026-12-18 with six downloads; v0.1.0 and the v0.1.1 draft untouched.
+- Afterwards measured and dropped, nothing merged (Windows numbers on the laptop, Linux in WSL/Xvfb):
+  - PGO: `opr.exe` recording 25 s scrolling at 1080p30, hardware path, 6 runs each: CPU 0.0609 ± 0.0057 s per recorded
+    second plain, 0.0610 ± 0.0062 with PGO; start 0.59 vs 0.58 s (noise); exe +0.3 %. Not measured: the software encoder path.
+  - Frame copies: Windows 1080p CPU path 3 allocations / 9.2 KB per frame, GPU path 1 / 7 KB; reusing the MF input sample
+    stayed within noise. NVENC (WSL) 3 allocations / 101 KB per frame, about 0.1 % of CPU. VA-API not measured (no /dev/dri).
+  - X11 `source_rect`: 0.5 ms (window) and 1.4 ms (display) per call with a new connection, 0.2 / 0.8 ms reused; called only
+    at pick, stage refresh and record start, so not worth a shared connection. macOS display cache not measurable here.
+  - Size: no cut in our control; the largest parts are std, slint and its font and image stack.
+- The offline harness's `--encoder nvidia` fails with 0x8000FFFF unless the test exe exports `NvOptimusEnablement`
+  (docs/research/windows.md section 1); expected, not a product bug.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
