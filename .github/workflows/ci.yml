@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Text-only pushes build nothing; main has no required checks to leave pending.
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
   workflow_dispatch:
   workflow_call:
