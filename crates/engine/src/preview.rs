@@ -44,14 +44,15 @@ pub fn zoom(layout: &mut CameraLayout, notches: f32) {
     layout.size = (layout.size * STEP.powf(notches)).clamp(SMALLEST, LARGEST);
 }
 
-/// Switches between the current size and a large one. `restore` remembers the size to return to.
+/// Switches between the current size and a large one. `restore` remembers the size and centre to return to.
 /// The large bubble is shifted to lie inside the area.
-fn toggle_large(layout: &mut CameraLayout, area: (u32, u32), restore: &mut Option<f32>) {
-    if let Some(size) = restore.take() {
+fn toggle_large(layout: &mut CameraLayout, area: (u32, u32), restore: &mut Option<(f32, (f32, f32))>) {
+    if let Some((size, center)) = restore.take() {
         layout.size = size;
+        layout.center = center;
         return;
     }
-    *restore = Some(layout.size);
+    *restore = Some((layout.size, layout.center));
     layout.size = LARGE;
     let width = layout.size * layout.aspect * area.1 as f32 / area.0 as f32;
     layout.center = (inside(layout.center.0, width, 1.0), inside(layout.center.1, layout.size, 1.0));
@@ -71,7 +72,7 @@ pub(crate) struct Bubble {
     /// The layout or the area changed since the sprite was drawn.
     stale: bool,
     /// The size to return to after a double click enlarged the bubble.
-    restore: Option<f32>,
+    restore: Option<(f32, (f32, f32))>,
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -129,7 +130,7 @@ impl Bubble {
         self.edit(toggle_large);
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut CameraLayout, (u32, u32), &mut Option<f32>)) {
+    fn edit(&mut self, change: impl FnOnce(&mut CameraLayout, (u32, u32), &mut Option<(f32, (f32, f32))>)) {
         let Some(area) = self.area else { return };
         change(&mut self.layout, area, &mut self.restore);
         // Moving only shifts the cached sprite; resizing redraws it.
@@ -186,6 +187,7 @@ mod tests {
         assert!((layout.center.0 - 0.85).abs() < 1e-6 && (layout.center.1 - 0.7).abs() < 1e-6, "{:?}", layout.center);
         toggle_large(&mut layout, AREA, &mut restore);
         assert_eq!(layout.size, 0.2);
+        assert_eq!(layout.center, (0.95, 0.95));
         assert_eq!(restore, None);
     }
 }
