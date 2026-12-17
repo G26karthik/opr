@@ -1,6 +1,24 @@
-# Interface design
+# Product vision and interface design
 
-## Idea: a camera app for your screen
+## Vision (source of truth for product decisions)
+Download. Record. Share. A screen recorder anyone can use in seconds, that makes small files people can open anywhere.
+
+Requirements, in priority order when they conflict:
+1. **No strings.** No account, subscription, watermark, telemetry or required internet. Works offline after download.
+2. **Simple defaults.** Opening the app and pressing record gives a good, shareable recording with no settings touched.
+3. **Plays everywhere.** H.264 in MP4 with AAC audio where the platform can encode it; text stays readable at small sizes.
+4. **Runs on cheap and fast computers.** Hardware encoding is chosen automatically; software encoding is the fallback, never a failure.
+5. **Windows, macOS and Linux.** Each uses the platform's own capture and encoder; no bundled multimedia framework.
+6. **Camera that is easy to place and style.** Drag, resize and reshape during recording; new shapes and filters plug into the camera compositor.
+7. **Small download, few runtime dependencies,** compact code a single maintainer can keep correct.
+8. **Recordings survive crashes.** A killed app leaves a playable file.
+9. **Honest numbers.** Every published claim names the machine and the measurement; limits are listed in the README.
+
+Codec licensing can override 3 on Linux: see PUBLISHING.md.
+
+## Interface
+
+### Idea: a camera app for your screen
 Everyone already knows how to use a phone camera: a picture of what you will get, and a round shutter
 button below it. OPR uses that layout instead of a settings form. The same two parts, **stage** and **dock**,
 carry every state of the product, so there is one layout to learn:
