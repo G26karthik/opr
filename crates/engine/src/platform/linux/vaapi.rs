@@ -304,7 +304,9 @@ impl VaApi {
     pub fn new(w: u32, h: u32, fps: u32) -> Result<Self> {
         let mut first = None;
         for n in 128..136 {
-            let Ok(node) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{n}")) else { continue };
+            let Ok(node) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{n}")) else {
+                continue;
+            };
             match Self::open(node, w, h, fps) {
                 Ok(this) => return Ok(this),
                 Err(e) => {
@@ -381,9 +383,7 @@ impl VaApi {
             ConfigAttrib { kind: ATTRIB_RATE_CONTROL, value: RC_CQP },
         ];
         check(
-            unsafe {
-                (api.create_config)(dpy, PROFILE_H264_HIGH, entry, attribs.as_mut_ptr(), 2, &mut self.config)
-            },
+            unsafe { (api.create_config)(dpy, PROFILE_H264_HIGH, entry, attribs.as_mut_ptr(), 2, &mut self.config) },
             "Creating the VA config",
         )?;
         let (cw, ch) = coded_size(self.w, self.h);
@@ -792,9 +792,12 @@ mod tests {
 
     #[test]
     fn sizes_off_the_macroblock_grid_are_rounded_up_and_cropped() {
-        for ((w, h), (mbs_w, mbs_h, right, bottom)) in
-            [((1920, 1080), (120, 68, 0, 4)), ((1366, 768), (86, 48, 5, 0)), ((640, 360), (40, 23, 0, 4)), ((320, 192), (20, 12, 0, 0))]
-        {
+        for ((w, h), (mbs_w, mbs_h, right, bottom)) in [
+            ((1920, 1080), (120, 68, 0, 4)),
+            ((1366, 768), (86, 48, 5, 0)),
+            ((640, 360), (40, 23, 0, 4)),
+            ((320, 192), (20, 12, 0, 0)),
+        ] {
             let (seq, _, slice) = params(plan(w, h, 0, true));
             assert_eq!((seq.width_mbs, seq.height_mbs), (mbs_w, mbs_h), "{w}x{h}");
             assert_eq!(slice.num_macroblocks, u32::from(mbs_w) * u32::from(mbs_h), "{w}x{h}");
