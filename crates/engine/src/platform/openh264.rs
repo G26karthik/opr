@@ -146,7 +146,7 @@ impl Nv12Encoder for OpenH264 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::linux::nal_types, *};
     use std::process::Command;
 
     /// A fixed texture with a noisy square that moves, so that the QP shows in the size and the
@@ -167,10 +167,6 @@ mod tests {
             row[x..x + 64].fill_with(&mut noise);
         }
         frame
-    }
-
-    fn nal_types(data: &[u8]) -> Vec<u8> {
-        data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect()
     }
 
     /// The slice QPs of an Annex B stream as ffmpeg's trace_headers reports them.

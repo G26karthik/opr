@@ -605,20 +605,11 @@ impl Nvenc {
         Ok(())
     }
 
-    /// One blank key frame must come out with SPS, PPS and an IDR slice (a driver that opens but
-    /// emits something else falls back instead of corrupting a recording).
+    /// A driver that opens but emits no SPS/PPS/IDR key frame falls back instead.
     fn probe(&mut self) -> Result<()> {
-        let blank = Nv12::new(self.w, self.h);
-        let mut packets = Vec::new();
-        self.encode(&blank, -1, FrameHint { key: true, qp: 26 }, &mut |p| {
-            packets.push(p);
-            Ok(())
-        })?;
-        let ok = packets.len() == 1
-            && packets[0].key
-            && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3;
+        let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
         self.frame = 0;
-        if ok { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
+        if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
     }
 
     /// Copies the picture into the input buffer, row by row at the buffer's pitch.
@@ -644,23 +635,6 @@ impl Nvenc {
         self.check(unsafe { (nv.unlock_input)(self.enc, self.input) }, "Unlocking the input buffer")?;
         Ok(lock.pitch)
     }
-}
-
-fn nal_types(data: &[u8]) -> Vec<u8> {
-    let mut types = Vec::new();
-    let mut i = 0;
-    while i + 3 < data.len() {
-        if data[i..].starts_with(&[0, 0, 0, 1]) {
-            types.push(data[i + 4] & 31);
-            i += 4;
-        } else if data[i..].starts_with(&[0, 0, 1]) {
-            types.push(data[i + 3] & 31);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    types
 }
 
 impl Nv12Encoder for Nvenc {
@@ -750,7 +724,7 @@ impl Drop for Nvenc {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::nal_types, *};
     use std::mem::offset_of;
 
     #[test]
@@ -803,13 +777,6 @@ mod tests {
         assert_eq!(RECONFIGURE_VER, 4043374603);
         assert_eq!(STRUCT_VER1, 1895890955);
         assert_eq!(FUNCTION_LIST_VER, 1895956491);
-    }
-
-    #[test]
-    fn annex_b_nal_types_are_found() {
-        let stream = [0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 9, 0, 0, 0, 1, 0x65, 9];
-        assert_eq!(nal_types(&stream), [7, 8, 5]);
-        assert!(nal_types(&[]).is_empty());
     }
 
     /// A moving gradient: every frame differs from the last.
