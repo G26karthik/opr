@@ -10,10 +10,11 @@ picture and sound, and saves an MP4 file you can share yourself. There are no ac
 1. **Download** the file for your system from the Releases page of this repository:
    - Windows: `OPR-<version>-windows-x64.zip` (or `-arm64` on Windows on ARM)
    - macOS: `OPR-<version>-macos-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
-   - Linux: no download yet. Build it from source (below); the AppImage is published once its codec licensing is settled.
+   - Linux: `OPR-<version>-linux-x86_64.AppImage` (or `-aarch64` on ARM), from version 0.1.1
 2. **Open it.**
    - Windows: unzip the file and double-click `opr.exe`. No installer.
    - macOS: open the `.dmg` and drag OPR into Applications. Then follow the first-launch steps below.
+   - Linux: `chmod +x OPR-*.AppImage`, then run it.
 3. **Record.** Choose what to record, press the red button, and press it again to stop. The file is saved in
    the `OPR` folder inside your Videos folder.
 
@@ -38,7 +39,7 @@ Then allow **Screen Recording** when macOS asks. macOS asks for the camera and m
 
 ### Linux
 
-The AppImage (not yet published) needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer. It started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
+The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer. It started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
 with `./OPR-...AppImage --appimage-extract-and-run`.
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
 does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts, and
@@ -160,5 +161,6 @@ On Windows and macOS OPR uses the H.264 encoder of the operating system (Media F
 so the encoder licence is the system vendor's. On Linux OPR uses a hardware encoder (VA-API or NVENC) when
 there is one, otherwise the OpenH264 library at run time: the system's copy, or Cisco's binary, which OPR downloads
 only when you ask and which Cisco's patent licence covers. The Linux binary contains no H.264 or AAC encoder; it
-records sound as Opus through the system's libopus. Linux builds are not published yet. Anyone who distributes a
-Linux build should take legal advice on H.264 patents. This is not legal advice.
+records sound as Opus through the system's libopus. The Linux AppImages are published from version 0.1.1 on that
+basis; no lawyer has reviewed it, so anyone who redistributes a Linux build should take their own advice on H.264
+patents. This is not legal advice.

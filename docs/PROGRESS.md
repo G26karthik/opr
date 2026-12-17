@@ -113,13 +113,22 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
   in ffmpeg without errors (H.264 High 1080p, AAC 48 kHz). Not covered: dragging the camera, players other than ffmpeg,
   missing devices and permissions, other displays.
 
+## Session 2026-12-18 (v0.1.1)
+- Linux codec flows checked in WSL (Ubuntu 24.04): Cisco OpenH264 download with hash check in about 1 s, offline start
+  fails cleanly with a download error, no file left without a library, Settings switch (`openh264.off`) honoured,
+  a truncated library rejected, system libopenh264 2.6.0 used when present. Not on a real Linux computer.
+- Opus in MP4 played in Windows Media Foundation, Edge, macOS 26.7 AVFoundation and ffmpeg. X, LinkedIn and WhatsApp
+  guides name only AAC; not tested (needs accounts). Optional system AAC not added (codec-licensing.md section 6).
+- NVENC crash under WSL no longer reproduces after the WSL VM restarted; `nvidia-smi` crashed in the same bad session,
+  so it is read as the WSL GPU stack, not OPR (inferred). The proposed version check (branch `nvenc-segfault`) is not merged.
+- Flaky tests fixed at the cause: session tests wait for frames in the new file instead of fixed sleeps (macOS 2/40 → 0/40,
+  Linux Xvfb 1/40 → 0/40 in CI loops); X11 tests run one X client at a time (WSL 9/60 → 0/100).
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. Linux downloads: the codec change is on main (2026-12-17; hardware encoder, else OpenH264 loaded at run time, Opus
-   audio; release workflow 50123319946 built both Linux targets on glibc 2.35, not uploaded). Left for the owner: the
-   AVC patent view (PUBLISHING.md section 4), then tag 0.1.1 with Linux assets. Untested: real VA-API/NVENC hardware,
-   the Download button on screen, Opus playback in chat apps. One flaky test each on macOS (driver reset) and X11 (damage
-   timing); both passed on rerun.
+2. v0.1.1 with Linux downloads: branch `release-0.1.1`; release build, artifact checks and the owner's go-ahead to publish
+   are left (PUBLISHING.md section 6).
+
 3. The "Never verified" list, on real computers.
 
 ## Conventions

@@ -1,7 +1,7 @@
 # Publishing OPR: checks, codec terms and the public beta
 
-Status on 2026-12-17: the repository is public and v0.1.0 is published as a pre-release with the Windows and
-macOS files only. Linux binaries are built and checked in the release workflow but not uploaded (section 4).
+Status on 2026-12-18: the repository is public; v0.1.0 is published as a pre-release with the Windows and
+macOS files only. From v0.1.1 the release also carries the Linux AppImages (owner decision, section 4).
 
 ## Direction (owner, 2026-12-14)
 
@@ -44,7 +44,7 @@ The engine uses only encoders it does not ship, except on Linux:
 |---|---|---|---|
 | Windows x64 / ARM64 | Media Foundation (OS) | No | Yes |
 | macOS x64 / ARM64 | VideoToolbox (OS) | No | Yes |
-| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Owner's call |
+| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Yes, from v0.1.1 |
 
 Linux audio is Opus through the system libopus (no AAC encoder). Cisco's binary is downloaded by OPR only after the
 user agrees, checked against a pinned SHA-256, and can be turned off in Settings; the notice "OpenH264 Video Codec
@@ -64,14 +64,13 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
   and creates a **draft** release. Started by hand it builds files only and publishes nothing.
 - Draft notes already state the builds are unsigned and point at SHA256SUMS. The README documents
   the Windows and macOS first-launch steps for unsigned builds.
-- To publish the beta: owner reviews the draft, removes any withheld Linux files (section 4),
-  then publishes by hand. No workflow change needed for the first beta; if Linux files must be
-  excluded routinely, drop them from the draft by hand rather than editing the workflow.
+- To publish: owner reviews the draft, then publishes by hand. Since v0.1.1 the workflow uploads the
+  Linux AppImages with the other files.
 
 ## 6. Remaining before public
 
 1. Done 2026-12-15: history secrets scan and large-blob scan (sections 1–2).
-2. Owner decision on Linux codec distribution (section 4).
+2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.1.
 3. `cargo deny check` and a full CI run on the exact commit to be tagged.
 4. GitHub repository settings: no secrets, branch protection unchanged, draft release reviewed.
 5. The user-facing checklist and bug-report text: docs/USER-TESTS.md.
