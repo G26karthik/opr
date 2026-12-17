@@ -10,11 +10,10 @@ picture and sound, and saves an MP4 file you can share yourself. There are no ac
 1. **Download** the file for your system from the Releases page of this repository:
    - Windows: `OPR-<version>-windows-x64.zip` (or `-arm64` on Windows on ARM)
    - macOS: `OPR-<version>-macos-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
-   - Linux: `OPR-<version>-linux-x86_64.AppImage` (or `-aarch64` on ARM)
+   - Linux: no download yet. Build it from source (below); the AppImage is published once its codec licensing is settled.
 2. **Open it.**
    - Windows: unzip the file and double-click `opr.exe`. No installer.
    - macOS: open the `.dmg` and drag OPR into Applications. Then follow the first-launch steps below.
-   - Linux: make the file executable (right-click, Properties, Permissions, or `chmod +x`) and run it.
 3. **Record.** Choose what to record, press the red button, and press it again to stop. The file is saved in
    the `OPR` folder inside your Videos folder.
 
@@ -39,7 +38,7 @@ Then allow **Screen Recording** when macOS asks. macOS asks for the camera and m
 
 ### Linux
 
-The AppImage needs glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 and newer. It started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
+The AppImage (not yet published) needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer. It started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
 with `./OPR-...AppImage --appimage-extract-and-run`.
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
 does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts, and
@@ -159,4 +158,5 @@ widget in an About screen of the application, or the Slint attribution badge on 
 On Windows and macOS OPR uses the H.264 encoder of the operating system (Media Foundation and VideoToolbox),
 so the encoder licence is the system vendor's. On Linux OPR uses OpenH264, compiled from source. Cisco's
 patent licence for OpenH264 covers only the binary that Cisco distributes; a build compiled from source is not
-covered by it. Anyone who distributes a Linux build should take legal advice on H.264 patents. This is not legal advice.
+covered by it, so this project does not distribute Linux builds yet. Anyone who distributes a Linux build should take legal
+advice on H.264 patents. This is not legal advice.
