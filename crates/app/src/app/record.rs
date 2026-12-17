@@ -5,20 +5,21 @@ use crate::{
     controller::{COUNTDOWN, Done, Effect, Event, Phase},
     files,
     hotkeys::Action,
-    settings::SourceKind,
+    settings::{Settings, SourceKind},
 };
 use opr_engine::{
     Result as EngineResult,
     camera::CameraLayout,
     frame::Rect,
-    platform::{self, VideoRequest, h264lib},
+    platform::{self, Source, VideoRequest, h264lib},
+    video::Camera,
     session::{Config, Recorder, Recording},
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -32,6 +33,47 @@ use std::{
 fn present(id: &str) -> &str {
     let gone = !id.is_empty() && platform::microphones().is_ok_and(|list| list.iter().all(|d| d.id != id));
     if gone { "" } else { id }
+}
+
+/// What the screen is captured with: the settings as the window saved them.
+fn video_request(s: &Settings, source: Source) -> VideoRequest {
+    VideoRequest {
+        source,
+        quality: s.quality,
+        resolution: s.resolution,
+        fps: s.fps,
+        cursor: s.cursor,
+        software: false,
+    }
+}
+
+fn config(
+    s: Settings,
+    request: VideoRequest,
+    output: PathBuf,
+    camera: Option<Arc<dyn Camera>>,
+    countdown: bool,
+    microphone: String,
+    cancel: Arc<AtomicBool>,
+) -> Config {
+    Config {
+        output,
+        fps: s.fps,
+        quality: s.quality,
+        audio_bitrate: s.audio_bitrate,
+        countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
+        video: Box::new(move || platform::open_video(&request)),
+        camera,
+        layout: s.layout,
+        microphone: s.microphone_on.then(|| {
+            Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio
+        }),
+        system_audio: s
+            .system_audio
+            .then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
+        aac: Box::new(platform::aac_encoder),
+        cancel,
+    }
 }
 
 /// How often the recorder is asked for its status.
@@ -304,32 +346,8 @@ impl App {
             // A microphone unplugged since the list was read is replaced by the default one, and the user is told.
             let microphone = present(&s.microphone).to_owned();
             let replaced = s.microphone_on && microphone != s.microphone;
-            let request = VideoRequest {
-                source,
-                quality: s.quality,
-                resolution: s.resolution,
-                fps: s.fps,
-                cursor: s.cursor,
-                software: false,
-            };
-            let config = Config {
-                output,
-                fps: s.fps,
-                quality: s.quality,
-                audio_bitrate: s.audio_bitrate,
-                countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
-                video: Box::new(move || platform::open_video(&request)),
-                camera,
-                layout: s.layout,
-                microphone: s.microphone_on.then(|| {
-                    Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio
-                }),
-                system_audio: s
-                    .system_audio
-                    .then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
-                aac: Box::new(platform::aac_encoder),
-                cancel,
-            };
+            let request = video_request(&s, source);
+            let config = config(s, request, output, camera, countdown, microphone, cancel);
             let started = Recorder::start(config);
             on_ui(move |app| app.started(id, &marker, replaced, started));
         });
@@ -469,5 +487,49 @@ impl App {
         let shown = !self.settings.borrow().layout.visible;
         self.restyle(|l| l.visible = shown);
         self.toolbar.set_camera_shown(shown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{RESOLUTIONS, audio_at, quality_at},
+        settings::FRAME_RATES,
+    };
+
+    /// Every choice the window offers, saved and read back, reaches the engine as it was picked.
+    #[test]
+    fn what_the_window_saves_reaches_the_engine_unchanged() {
+        let dir = std::env::temp_dir().join(format!("opr-record-options-{}", std::process::id()));
+        for (quality, strength) in [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 37), (4, 100)] {
+            for resolution in RESOLUTIONS {
+                for fps in FRAME_RATES {
+                    for audio in 0..=opr_engine::audio::BITRATES.len() as i32 {
+                        let picked = Settings {
+                            quality: quality_at(quality, strength),
+                            resolution,
+                            fps,
+                            audio_bitrate: audio_at(audio),
+                            cursor: fps == 60,
+                            ..Default::default()
+                        };
+                        picked.save(&dir).unwrap();
+                        let s = Settings::load(&dir);
+                        let request = video_request(&s, Source::Display("d".into()));
+                        assert_eq!(
+                            (request.quality, request.resolution, request.fps, request.cursor),
+                            (picked.quality, resolution, fps, picked.cursor)
+                        );
+                        let config = config(s, request, "a.mp4".into(), None, false, String::new(), Arc::default());
+                        assert_eq!(
+                            (config.quality, config.fps, config.audio_bitrate),
+                            (picked.quality, fps, picked.audio_bitrate)
+                        );
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
