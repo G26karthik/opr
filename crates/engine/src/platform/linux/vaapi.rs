@@ -231,6 +231,13 @@ struct Api {
     put_image: unsafe extern "C" fn(Display, u32, u32, c_int, c_int, u32, u32, c_int, c_int, u32, u32) -> i32,
 }
 
+/// # Safety
+/// `T` must be the C type of symbol `name`, and the library must outlive the copy.
+unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &str) -> Result<T> {
+    // SAFETY: the caller promises the type.
+    unsafe { lib.get::<T>(name.as_bytes()) }.map(|s| *s).map_err(|_| unsupported(name))
+}
+
 fn load() -> Result<Api> {
     let va = unsafe { libloading::Library::new("libva.so.2") }.map_err(|_| unsupported("no libva.so.2"))?;
     let drm = unsafe { libloading::Library::new("libva-drm.so.2") }.map_err(|_| unsupported("no libva-drm.so.2"))?;
@@ -238,32 +245,30 @@ fn load() -> Result<Api> {
     // libraries outlive the table (kept in the struct).
     unsafe {
         Ok(Api {
-            get_display_drm: *drm.get(b"vaGetDisplayDRM\0").map_err(|_| unsupported("vaGetDisplayDRM"))?,
-            initialize: *va.get(b"vaInitialize\0").map_err(|_| unsupported("vaInitialize"))?,
-            terminate: *va.get(b"vaTerminate\0").map_err(|_| unsupported("vaTerminate"))?,
-            vendor: *va.get(b"vaQueryVendorString\0").map_err(|_| unsupported("vaQueryVendorString"))?,
-            query_profiles: *va.get(b"vaQueryConfigProfiles\0").map_err(|_| unsupported("vaQueryConfigProfiles"))?,
-            query_entrypoints: *va
-                .get(b"vaQueryConfigEntrypoints\0")
-                .map_err(|_| unsupported("vaQueryConfigEntrypoints"))?,
-            get_attributes: *va.get(b"vaGetConfigAttributes\0").map_err(|_| unsupported("vaGetConfigAttributes"))?,
-            create_config: *va.get(b"vaCreateConfig\0").map_err(|_| unsupported("vaCreateConfig"))?,
-            destroy_config: *va.get(b"vaDestroyConfig\0").map_err(|_| unsupported("vaDestroyConfig"))?,
-            create_surfaces: *va.get(b"vaCreateSurfaces\0").map_err(|_| unsupported("vaCreateSurfaces"))?,
-            destroy_surfaces: *va.get(b"vaDestroySurfaces\0").map_err(|_| unsupported("vaDestroySurfaces"))?,
-            create_context: *va.get(b"vaCreateContext\0").map_err(|_| unsupported("vaCreateContext"))?,
-            destroy_context: *va.get(b"vaDestroyContext\0").map_err(|_| unsupported("vaDestroyContext"))?,
-            create_buffer: *va.get(b"vaCreateBuffer\0").map_err(|_| unsupported("vaCreateBuffer"))?,
-            destroy_buffer: *va.get(b"vaDestroyBuffer\0").map_err(|_| unsupported("vaDestroyBuffer"))?,
-            begin_picture: *va.get(b"vaBeginPicture\0").map_err(|_| unsupported("vaBeginPicture"))?,
-            render_picture: *va.get(b"vaRenderPicture\0").map_err(|_| unsupported("vaRenderPicture"))?,
-            end_picture: *va.get(b"vaEndPicture\0").map_err(|_| unsupported("vaEndPicture"))?,
-            sync_surface: *va.get(b"vaSyncSurface\0").map_err(|_| unsupported("vaSyncSurface"))?,
-            map_buffer: *va.get(b"vaMapBuffer\0").map_err(|_| unsupported("vaMapBuffer"))?,
-            unmap_buffer: *va.get(b"vaUnmapBuffer\0").map_err(|_| unsupported("vaUnmapBuffer"))?,
-            create_image: *va.get(b"vaCreateImage\0").map_err(|_| unsupported("vaCreateImage"))?,
-            destroy_image: *va.get(b"vaDestroyImage\0").map_err(|_| unsupported("vaDestroyImage"))?,
-            put_image: *va.get(b"vaPutImage\0").map_err(|_| unsupported("vaPutImage"))?,
+            get_display_drm: sym(&drm, "vaGetDisplayDRM")?,
+            initialize: sym(&va, "vaInitialize")?,
+            terminate: sym(&va, "vaTerminate")?,
+            vendor: sym(&va, "vaQueryVendorString")?,
+            query_profiles: sym(&va, "vaQueryConfigProfiles")?,
+            query_entrypoints: sym(&va, "vaQueryConfigEntrypoints")?,
+            get_attributes: sym(&va, "vaGetConfigAttributes")?,
+            create_config: sym(&va, "vaCreateConfig")?,
+            destroy_config: sym(&va, "vaDestroyConfig")?,
+            create_surfaces: sym(&va, "vaCreateSurfaces")?,
+            destroy_surfaces: sym(&va, "vaDestroySurfaces")?,
+            create_context: sym(&va, "vaCreateContext")?,
+            destroy_context: sym(&va, "vaDestroyContext")?,
+            create_buffer: sym(&va, "vaCreateBuffer")?,
+            destroy_buffer: sym(&va, "vaDestroyBuffer")?,
+            begin_picture: sym(&va, "vaBeginPicture")?,
+            render_picture: sym(&va, "vaRenderPicture")?,
+            end_picture: sym(&va, "vaEndPicture")?,
+            sync_surface: sym(&va, "vaSyncSurface")?,
+            map_buffer: sym(&va, "vaMapBuffer")?,
+            unmap_buffer: sym(&va, "vaUnmapBuffer")?,
+            create_image: sym(&va, "vaCreateImage")?,
+            destroy_image: sym(&va, "vaDestroyImage")?,
+            put_image: sym(&va, "vaPutImage")?,
             _va: va,
             _drm: drm,
         })
@@ -428,20 +433,19 @@ impl VaApi {
         Ok(())
     }
 
-    /// Encodes one blank key frame and demands the packet shape the MP4 writer needs (SPS, PPS,
-    /// IDR), so a driver that disagrees falls back instead of corrupting a recording.
+    /// A driver that opens but emits no SPS/PPS/IDR key frame falls back instead.
     fn probe(&mut self) -> Result<()> {
-        let blank = Nv12::new(self.w, self.h);
-        let mut packets = Vec::new();
-        self.encode(&blank, -1, FrameHint { key: true, qp: 26 }, &mut |p| {
-            packets.push(p);
-            Ok(())
-        })?;
-        let ok = packets.len() == 1
-            && packets[0].key
-            && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3;
+        let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
         (self.frame, self.idr, self.reference) = (0, 0, None);
-        if ok { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
+        if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
+    }
+
+    /// Creates the parameter buffers of one picture; on a failure the ones already made are destroyed.
+    fn buffers<const N: usize>(&self, parts: [(u32, *mut c_void, u32); N]) -> Result<[u32; N]> {
+        let destroy = |id| {
+            let _ = unsafe { (self.api.destroy_buffer)(self.display, id) };
+        };
+        create_all(|i| self.buffer(parts[i].0, parts[i].1, parts[i].2), destroy)
     }
 
     fn buffer(&self, kind: u32, data: *mut c_void, size: u32) -> Result<u32> {
@@ -508,13 +512,30 @@ impl VaApi {
             data.extend_from_slice(bytes);
             segment = seg.next;
         }
-        let status = check(unsafe { (api.unmap_buffer)(dpy, self.coded) }, "Unmapping the encoded picture");
-        status?;
+        check(unsafe { (api.unmap_buffer)(dpy, self.coded) }, "Unmapping the encoded picture")?;
         if !data.is_empty() {
             sink(VideoPacket { pts, key, data })?;
         }
         Ok(())
     }
+}
+
+/// Makes `N` ids with `make(index)`; if one fails, the ids made before it go to `destroy`.
+fn create_all<const N: usize>(
+    mut make: impl FnMut(usize) -> Result<u32>,
+    mut destroy: impl FnMut(u32),
+) -> Result<[u32; N]> {
+    let mut ids = [INVALID_ID; N];
+    for i in 0..N {
+        match make(i) {
+            Ok(id) => ids[i] = id,
+            Err(e) => {
+                ids[..i].iter().for_each(|&id| destroy(id));
+                return Err(e);
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// Prefers the full encoder, then the low-power one, among the entry points `usable` accepts.
@@ -535,23 +556,6 @@ fn copy_plane(dst: &mut [u8], pitch: usize, src: &[u8], src_w: usize, dst_w: usi
             row[x..x + unit].copy_from_slice(&src_row[src_w - unit..]);
         }
     }
-}
-
-fn nal_types(data: &[u8]) -> Vec<u8> {
-    let mut types = Vec::new();
-    let mut i = 0;
-    while i + 3 < data.len() {
-        if data[i..].starts_with(&[0, 0, 0, 1]) {
-            types.push(data[i + 4] & 31);
-            i += 4;
-        } else if data[i..].starts_with(&[0, 0, 1]) {
-            types.push(data[i + 3] & 31);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    types
 }
 
 /// The coded size: whole macroblocks. The SPS crops it back to the requested size.
@@ -672,13 +676,14 @@ impl Nv12Encoder for VaApi {
             reference: self.reference,
             coded: self.coded,
         });
-        let seq_buf = self.buffer(BUF_SEQUENCE, (&raw mut sequence).cast(), size_of::<SequenceParam>() as u32)?;
-        let pic_buf = self.buffer(BUF_PICTURE, (&raw mut picture).cast(), size_of::<PictureParam>() as u32)?;
-        let slice_buf = self.buffer(BUF_SLICE, (&raw mut slice).cast(), size_of::<SliceParam>() as u32)?;
         // Constant QP, stated again per frame so no driver-side rate control can drift.
         let mut rc = [MISC_RATE_CONTROL, 0, 100, 0, hint.qp as u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let rc_buf = self.buffer(BUF_MISC, rc.as_mut_ptr().cast(), size_of_val(&rc) as u32)?;
-        let mut buffers = [seq_buf, pic_buf, slice_buf, rc_buf];
+        let mut buffers = self.buffers([
+            (BUF_SEQUENCE, (&raw mut sequence).cast(), size_of::<SequenceParam>() as u32),
+            (BUF_PICTURE, (&raw mut picture).cast(), size_of::<PictureParam>() as u32),
+            (BUF_SLICE, (&raw mut slice).cast(), size_of::<SliceParam>() as u32),
+            (BUF_MISC, rc.as_mut_ptr().cast(), size_of_val(&rc) as u32),
+        ])?;
         let rendered = (|| {
             check(unsafe { (api.begin_picture)(dpy, self.context, surface) }, "Starting a VA picture")?;
             check(
@@ -734,21 +739,21 @@ impl Drop for VaApi {
     }
 }
 
-impl Nv12Encoder for Box<dyn Nv12Encoder> {
-    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
-        (**self).encode(frame, pts, hint, sink)
-    }
-    fn finish(&mut self, sink: PacketSink) -> Result<()> {
-        (**self).finish(sink)
-    }
-    fn name(&self) -> String {
-        (**self).name()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::nal_types, *};
+
+    #[test]
+    fn a_failed_buffer_destroys_the_ones_made_before_it() {
+        let mut destroyed = Vec::new();
+        let made = create_all::<4>(
+            |i| if i == 2 { Err(unsupported("no buffer")) } else { Ok(i as u32 + 10) },
+            |id| destroyed.push(id),
+        );
+        assert!(made.is_err());
+        assert_eq!(destroyed, [10, 11]);
+        assert_eq!(create_all::<2>(|i| Ok(i as u32), |_| panic!("nothing to destroy")).unwrap(), [0, 1]);
+    }
 
     #[test]
     fn struct_layouts_match_the_c_headers() {
@@ -828,13 +833,6 @@ mod tests {
         let mut dst = [0u8; 8];
         copy_plane(&mut dst, 8, &[1, 2, 3, 4], 4, 8, 2);
         assert_eq!(dst, [1, 2, 3, 4, 3, 4, 3, 4]);
-    }
-
-    #[test]
-    fn annex_b_nal_types_are_found() {
-        let stream = [0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 9, 0, 0, 0, 1, 0x65, 9];
-        assert_eq!(nal_types(&stream), [7, 8, 5]);
-        assert!(nal_types(&[]).is_empty());
     }
 
     /// On a machine with a VA-API encoder this encodes three frames at different QPs and checks

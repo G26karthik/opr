@@ -17,9 +17,9 @@ pub use x11::copy_file;
 use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};
 use crate::{
     Error, Result,
-    frame::{FrameView, Image, Rect},
+    frame::{FrameView, Image, Nv12, Rect},
     soft::SoftwarePath,
-    video::{CpuCapture, Nv12Encoder, VideoPath, output_size},
+    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size},
 };
 use ashpd::zbus;
 use std::{
@@ -124,6 +124,25 @@ impl CpuCapture for Screen {
     }
 }
 
+/// The NAL unit types of an Annex B stream, in order.
+pub(super) fn nal_types(data: &[u8]) -> Vec<u8> {
+    data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect()
+}
+
+/// Encodes one blank key frame and says whether it came out as the one packet the MP4 writer needs
+/// (SPS, PPS, IDR slice), so a driver that opens but emits something else falls back instead of
+/// corrupting a recording. The caller resets the encoder's own state.
+fn blank_key_frame_is_valid(encoder: &mut impl Nv12Encoder, w: u32, h: u32) -> Result<bool> {
+    let mut packets = Vec::new();
+    encoder.encode(&Nv12::new(w, h), -1, FrameHint { key: true, qp: 26 }, &mut |p| {
+        packets.push(p);
+        Ok(())
+    })?;
+    Ok(packets.len() == 1
+        && packets[0].key
+        && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3)
+}
+
 /// Capture and conversion on the video thread; encoding on the hardware through VA-API, then NVENC,
 /// when one proves itself in its `new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
@@ -139,11 +158,9 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     if !request.software {
         let (w, h) = output_size(size, request.quality, false);
         if let Ok(encoder) = vaapi::VaApi::new(w, h, request.fps) {
-            let encoder: Box<dyn Nv12Encoder> = Box::new(encoder);
             return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
         }
         if let Ok(encoder) = nvenc::Nvenc::new(w, h, request.fps) {
-            let encoder: Box<dyn Nv12Encoder> = Box::new(encoder);
             return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
         }
     }
@@ -161,11 +178,17 @@ mod tests {
         mp4::{Mp4Writer, VideoTrack},
         platform::{Quality, Source},
         testing::tool,
-        video::FrameHint,
     };
     use std::{process::Command, thread::sleep, time::Duration};
 
     const TICK: i64 = 33_333_333;
+
+    #[test]
+    fn annex_b_nal_types_are_found() {
+        let stream = [0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 9, 0, 0, 0, 1, 0x65, 9];
+        assert_eq!(nal_types(&stream), [7, 8, 5]);
+        assert!(nal_types(&[]).is_empty());
+    }
     const SIZE: (u32, u32) = (640, 360);
 
     /// Records a window that changes at known ticks, through capture, conversion, OpenH264 and the
