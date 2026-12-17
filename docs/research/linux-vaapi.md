@@ -3,7 +3,7 @@
 Status: VA-API backend implemented 2026-12-15 in `crates/engine/src/platform/linux/vaapi.rs`,
 following the design below except that no packed headers are written — the driver generates
 SPS/PPS/slice headers from the parameter buffers, and `VaApi::new` encodes one blank frame and
-refuses (falling back to OpenH264) unless the output is SPS+PPS+IDR. NVENC remains unwritten.
+refuses (falling back to OpenH264) unless the output is SPS+PPS+IDR. NVENC is the second backend.
 Owner priority: this before the public beta's
 Linux downloads (docs/PUBLISHING.md section 4). Target trait already exists:
 `Nv12Encoder` in `crates/engine/src/video.rs` — `encode(&Nv12, pts, FrameHint{key, qp})`,
@@ -69,7 +69,10 @@ buffers (`NvEncCreateInputBuffer` + lock + CPU copy of the NV12 picture). Requir
 `NV_ENC_PARAMS_RC_CONSTQP`, with force-IDR plus SPS/PPS output on key hints
 (`NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS`). Translate every struct and constant
 from the SDK header at coding time and assert sizes in a unit test, as for VA-API.
-Defer until a machine actually needs it; VA-API covers Intel, AMD and (via Mesa) much NVIDIA.
+Status: written (`nvenc.rs`), header pinned to nv-codec-headers n11.1.5.3. The struct sizes in its
+test come from `sizeof` of a C program compiled against that header (print every struct with
+`gcc -I<headers> sizes.c` and compare). Verified on WSL with an RTX 4060: 30 frames at 640x360
+decode in ffmpeg (PSNR 38 to 50 dB against the input), SPS+PPS+IDR on keys, slice QPs follow the hints.
 
 ## Tests
 

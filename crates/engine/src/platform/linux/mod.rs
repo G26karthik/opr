@@ -1,9 +1,10 @@
 //! Linux: X11 (XShm, XDamage, XFixes) or the xdg-desktop-portal ScreenCast with PipeWire for the
-//! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API or OpenH264 and chelys-aac for encoding.
+//! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API, NVENC or OpenH264 and chelys-aac for encoding.
 
 mod aac;
 mod audio;
 mod camera;
+mod nvenc;
 mod portal;
 mod vaapi;
 mod x11;
@@ -123,8 +124,8 @@ impl CpuCapture for Screen {
     }
 }
 
-/// Capture and conversion on the video thread; encoding on the hardware through VA-API when it
-/// proves itself in `VaApi::new`, OpenH264 otherwise (and always for a software request).
+/// Capture and conversion on the video thread; encoding on the hardware through VA-API, then NVENC,
+/// when one proves itself in its `new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let (capture, size) = if wayland() {
         let c = portal::Capture::open(request)?;
@@ -138,6 +139,10 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     if !request.software {
         let (w, h) = output_size(size, request.quality, false);
         if let Ok(encoder) = vaapi::VaApi::new(w, h, request.fps) {
+            let encoder: Box<dyn Nv12Encoder> = Box::new(encoder);
+            return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
+        }
+        if let Ok(encoder) = nvenc::Nvenc::new(w, h, request.fps) {
             let encoder: Box<dyn Nv12Encoder> = Box::new(encoder);
             return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
         }
