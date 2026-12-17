@@ -1,10 +1,11 @@
 //! Linux: X11 (XShm, XDamage, XFixes) or the xdg-desktop-portal ScreenCast with PipeWire for the
-//! screen, V4L2 for cameras, the PulseAudio protocol for sound, OpenH264 and chelys-aac for encoding.
+//! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API or OpenH264 and chelys-aac for encoding.
 
 mod aac;
 mod audio;
 mod camera;
 mod portal;
+mod vaapi;
 mod x11;
 
 pub use aac::aac_encoder;
@@ -17,7 +18,7 @@ use crate::{
     Error, Result,
     frame::{FrameView, Image, Rect},
     soft::SoftwarePath,
-    video::{CpuCapture, VideoPath, output_size},
+    video::{CpuCapture, Nv12Encoder, VideoPath, output_size},
 };
 use ashpd::zbus;
 use std::{
@@ -122,7 +123,8 @@ impl CpuCapture for Screen {
     }
 }
 
-/// Capture, conversion and OpenH264 on the video thread; the display server does the copying.
+/// Capture and conversion on the video thread; encoding on the hardware through VA-API when it
+/// proves itself in `VaApi::new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let (capture, size) = if wayland() {
         let c = portal::Capture::open(request)?;
@@ -133,6 +135,13 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         let size = c.size();
         (Screen::X11(Box::new(c)), size)
     };
+    if !request.software {
+        let (w, h) = output_size(size, request.quality, false);
+        if let Ok(encoder) = vaapi::VaApi::new(w, h, request.fps) {
+            let encoder: Box<dyn Nv12Encoder> = Box::new(encoder);
+            return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
+        }
+    }
     let (w, h) = output_size(size, request.quality, true);
     let encoder = OpenH264::new(w, h, request.fps)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
