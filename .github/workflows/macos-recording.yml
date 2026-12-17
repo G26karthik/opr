@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-recording-${{ inputs.os }}
+  cancel-in-progress: true
+
 env:
   # The full link-time optimisation of a release costs minutes and changes nothing that is checked here.
   CARGO_PROFILE_RELEASE_LTO: 'off'
