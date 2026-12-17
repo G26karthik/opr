@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -123,11 +123,19 @@ pub fn download() -> Result<()> {
     let packed = get(HOST, &format!("/{}.bz2", build.file), build.bz2_len)?;
     let library = unpack(&packed, &build)?;
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(build.file);
-    let partial = path.with_extension("part");
-    std::fs::write(&partial, library)?;
-    std::fs::rename(partial, path)?;
+    install(&dir.join(build.file), &library)?;
     set_enabled(true)
+}
+
+/// Writes next to the target and renames, so that no half-written library can be loaded; a failure
+/// (a full disk) removes what was written.
+fn install(path: &Path, library: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("part");
+    let done = std::fs::write(&partial, library).and_then(|()| std::fs::rename(&partial, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    done
 }
 
 fn hex(data: &[u8]) -> String {
@@ -215,6 +223,22 @@ mod tests {
         // `.invalid` never resolves (RFC 6761), online or not.
         let e = get("opr-test.invalid", "/x", 1).unwrap_err();
         assert!(matches!(e, Error::Platform { context: "Downloading OpenH264", .. }), "{e}");
+    }
+
+    /// A write or rename that fails (a full disk) must not leave the half-written file behind.
+    #[test]
+    fn a_failed_install_leaves_no_partial_file() {
+        let dir = std::env::temp_dir().join(format!("opr-h264lib-install-{}", std::process::id()));
+        // A folder where the library should go makes the rename fail after the write succeeded.
+        let path = dir.join("lib");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(install(&path, b"x").is_err());
+        assert!(!path.with_extension("part").exists());
+        let ok = dir.join("ok");
+        install(&ok, b"x").unwrap();
+        assert_eq!(std::fs::read(&ok).unwrap(), b"x");
+        assert!(!ok.with_extension("part").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

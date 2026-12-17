@@ -153,6 +153,12 @@ impl Recorder {
             aac,
             cancel,
         } = config;
+        // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
+        // process without a message (measured on one AMD machine: 1080p needs about 116 MB). Asking here
+        // makes it a normal error. shortcut: a measured size, not a promise; raise it if encoders grow.
+        if Vec::<u8>::new().try_reserve_exact(112 << 20).is_err() {
+            return Err(Error::platform("Starting the recording", "not enough memory to record"));
+        }
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });

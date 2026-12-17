@@ -22,7 +22,7 @@ fontdue = "0.9.5"
 openh264 = { version = "0.9.10" }
 openh264-sys2 = "0.9.10" # raw SetOption for per-frame QP
 
-# The live player (`opr-bench play`): window, GDI, DWM and the WASAPI beep. Same version as the engine.
+# The live player (`opr-bench play`): window, GDI, DWM and the WASAPI beep. Own lock file (bench is outside the workspace), so its windows version is independent of the engine's.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
     "Win32_Graphics_Dwm",

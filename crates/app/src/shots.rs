@@ -136,7 +136,7 @@ fn every_view_renders() {
     st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));
     st.set_microphones(strings(["Microphone Array (Realtek High Definition Audio)", "USB headset"]));
     st.set_hint("Ctrl+Alt+R".into());
-    st.set_version("0.1.0".into());
+    st.set_version(env!("CARGO_PKG_VERSION").into());
     st.set_folder("C:\\Users\\student\\Videos\\OPR".into());
     st.set_folder_short("Videos\\OPR".into());
     st.set_corner(3);

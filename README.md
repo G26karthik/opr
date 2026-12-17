@@ -10,7 +10,7 @@ picture and sound, and saves an MP4 file you can share yourself. There are no ac
 1. **Download** the file for your system from the Releases page of this repository:
    - Windows: `OPR-<version>-windows-x64.zip` (or `-arm64` on Windows on ARM)
    - macOS: `OPR-<version>-macos-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
-   - Linux: `OPR-<version>-linux-x86_64.AppImage` (or `-aarch64` on ARM), from version 0.1.1
+   - Linux: `OPR-<version>-linux-x86_64.AppImage` (or `-aarch64` on ARM), from version 0.1.2
 2. **Open it.**
    - Windows: unzip the file and double-click `opr.exe`. No installer.
    - macOS: open the `.dmg` and drag OPR into Applications. Then follow the first-launch steps below.
@@ -138,9 +138,9 @@ On macOS make the bundle (below) and start that: the bare program records other 
 
 To make the release files yourself:
 
-- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 0.1.1 -Arch x64 -OutDir dist`
-- macOS: `sh packaging/macos/bundle.sh target/release/opr 0.1.1 arm64 dist`
-- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 0.1.1 x86_64 dist`
+- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 0.1.2 -Arch x64 -OutDir dist`
+- macOS: `sh packaging/macos/bundle.sh target/release/opr 0.1.2 arm64 dist`
+- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 0.1.2 x86_64 dist`
 
 The Linux AppImage explains which libraries it leaves to the system.
 
@@ -178,6 +178,6 @@ On Windows and macOS OPR uses the H.264 encoder of the operating system (Media F
 so the encoder licence is the system vendor's. On Linux OPR uses a hardware encoder (VA-API or NVENC) when
 there is one, otherwise the OpenH264 library at run time: the system's copy, or Cisco's binary, which OPR downloads
 only when you ask and which Cisco's patent licence covers. The Linux binary contains no H.264 or AAC encoder; it
-records sound as Opus through the system's libopus. The Linux AppImages are published from version 0.1.1 on that
+records sound as Opus through the system's libopus. The Linux AppImages are published from version 0.1.2 on that
 basis; no lawyer has reviewed it, so anyone who redistributes a Linux build should take their own advice on H.264
 patents. This is not legal advice.

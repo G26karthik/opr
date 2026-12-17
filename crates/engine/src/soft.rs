@@ -232,11 +232,17 @@ pub struct SoftwarePath<C, E> {
     capture: C,
     encoder: E,
     canvas: Canvas,
+    /// Why the hardware encoder was not used, shown with the name; empty when it was not tried.
+    why: String,
 }
 
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
     pub fn new(capture: C, encoder: E, w: u32, h: u32) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(w, h) }
+        Self { capture, encoder, canvas: Canvas::new(w, h), why: String::new() }
+    }
+
+    pub fn because(self, why: String) -> Self {
+        Self { why, ..self }
     }
 }
 
@@ -259,7 +265,8 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
     }
 
     fn name(&self) -> String {
-        format!("{}, CPU, {}", self.capture.name(), self.encoder.name())
+        let name = format!("{}, CPU, {}", self.capture.name(), self.encoder.name());
+        if self.why.is_empty() { name } else { format!("{name} (the hardware encoder failed: {})", self.why) }
     }
 }
 

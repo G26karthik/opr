@@ -155,19 +155,22 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         let size = c.size();
         (Screen::X11(Box::new(c)), size)
     };
+    let mut why = Vec::new();
     if !request.software {
         let (w, h) = output_size(size, request.quality, request.resolution, false);
-        if let Ok(encoder) = vaapi::VaApi::new(w, h, request.fps) {
-            return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
+        match vaapi::VaApi::new(w, h, request.fps) {
+            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Err(e) => why.push(format!("VA-API: {e}")),
         }
-        if let Ok(encoder) = nvenc::Nvenc::new(w, h, request.fps) {
-            return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)));
+        match nvenc::Nvenc::new(w, h, request.fps) {
+            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Err(e) => why.push(format!("NVENC: {e}")),
         }
     }
     let (w, h) = output_size(size, request.quality, request.resolution, true);
     // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
-    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
+    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; "))))
 }
 
 #[cfg(test)]
