@@ -67,7 +67,7 @@ jobs:
             target: x86_64-apple-darwin
             arch: x64
             kind: macos
-          - os: ubuntu-24.04 # 22.04 has PipeWire headers too old for our bindings
+          - os: ubuntu-24.04 # built against 24.04 headers, linked for glibc 2.35 by zigbuild (docs/research/linux-glibc.md)
             target: x86_64-unknown-linux-gnu
             arch: x86_64
             kind: linux
@@ -90,11 +90,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             nasm pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev
+      - name: Linux toolchain (zig, for the glibc 2.35 floor)
+        if: matrix.kind == 'linux'
+        run: pip install --user ziglang==0.17.1 cargo-zigbuild==0.25.0
       - name: Build
+        if: matrix.kind != 'linux'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --release --locked -p opr --target "$TARGET"
+      - name: Build (Linux, glibc 2.35)
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          # Host libpipewire/libasound reference glibc 2.38 symbols; they resolve on the user's system at run time.
+          RUSTFLAGS: -C link-arg=-Wl,--allow-shlib-undefined
+        run: |
+          cargo zigbuild --release --locked -p opr --target "$TARGET.2.35"
+          max=$(objdump -T "target/$TARGET/release/opr" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "max glibc symbol: $max"
+          [ "$max" = GLIBC_2.35 ] || [ "$(printf '%s\nGLIBC_2.35\n' "$max" | sort -V | tail -1)" = GLIBC_2.35 ]
       - name: Package
         shell: bash
         env:
