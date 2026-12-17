@@ -115,7 +115,11 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. Linux downloads once the codec plan in docs/PUBLISHING.md section 4 is done.
+2. Linux downloads: the codec change is on main (2026-12-17; hardware encoder, else OpenH264 loaded at run time, Opus
+   audio; release workflow 50123319946 built both Linux targets on glibc 2.35, not uploaded). Left for the owner: the
+   AVC patent view (PUBLISHING.md section 4), then tag 0.1.1 with Linux assets. Untested: real VA-API/NVENC hardware,
+   the Download button on screen, Opus playback in chat apps. One flaky test each on macOS (driver reset) and X11 (damage
+   timing); both passed on rerun.
 3. The "Never verified" list, on real computers.
 
 ## Conventions
