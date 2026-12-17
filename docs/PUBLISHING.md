@@ -64,13 +64,13 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
   and creates a **draft** release. Started by hand it builds files only and publishes nothing.
 - Draft notes already state the builds are unsigned and point at SHA256SUMS. The README documents
   the Windows and macOS first-launch steps for unsigned builds.
-- To publish: owner reviews the draft, then publishes by hand. Since v0.1.1 the workflow uploads the
+- To publish: owner reviews the draft, then publishes by hand. Since v0.1.2 the workflow uploads the
   Linux AppImages with the other files.
 
 ## 6. Remaining before public
 
 1. Done 2026-12-15: history secrets scan and large-blob scan (sections 1–2).
-2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.1.
+2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.2 (v0.1.1 stayed a draft).
 3. `cargo deny check` and a full CI run on the exact commit to be tagged.
 4. GitHub repository settings: no secrets, branch protection unchanged, draft release reviewed.
 5. The user-facing checklist and bug-report text: docs/USER-TESTS.md.

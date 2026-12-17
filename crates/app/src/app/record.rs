@@ -12,8 +12,8 @@ use opr_engine::{
     camera::CameraLayout,
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
-    video::Camera,
     session::{Config, Recorder, Recording},
+    video::Camera,
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
@@ -37,14 +37,7 @@ fn present(id: &str) -> &str {
 
 /// What the screen is captured with: the settings as the window saved them.
 fn video_request(s: &Settings, source: Source) -> VideoRequest {
-    VideoRequest {
-        source,
-        quality: s.quality,
-        resolution: s.resolution,
-        fps: s.fps,
-        cursor: s.cursor,
-        software: false,
-    }
+    VideoRequest { source, quality: s.quality, resolution: s.resolution, fps: s.fps, cursor: s.cursor, software: false }
 }
 
 fn config(
@@ -65,12 +58,10 @@ fn config(
         video: Box::new(move || platform::open_video(&request)),
         camera,
         layout: s.layout,
-        microphone: s.microphone_on.then(|| {
-            Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio
-        }),
-        system_audio: s
-            .system_audio
-            .then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
+        microphone: s
+            .microphone_on
+            .then(|| Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio),
+        system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),
         cancel,
     }

@@ -52,8 +52,9 @@ struct Hiss {
 impl AudioInput for Hiss {
     fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
         while self.next + 10_000_000 <= platform::now() {
-            let block: Vec<f32> =
-                (0..RATE as usize / 100 * CHANNELS).map(|_| (self.noise.next() >> 8) as f32 / (1 << 24) as f32 - 0.5).collect();
+            let block: Vec<f32> = (0..RATE as usize / 100 * CHANNELS)
+                .map(|_| (self.noise.next() >> 8) as f32 / (1 << 24) as f32 - 0.5)
+                .collect();
             lend(self.next, &block);
             self.next += 10_000_000;
         }
@@ -87,7 +88,9 @@ fn packets(file: &PathBuf, stream: &str) -> Vec<u64> {
 }
 
 fn field(text: &str, key: &str) -> f64 {
-    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse().ok()).unwrap_or_else(|| panic!("{key} in {text}"))
+    text.lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+        .unwrap_or_else(|| panic!("{key} in {text}"))
 }
 
 /// Records two and a half seconds; None when this computer cannot.
@@ -126,7 +129,8 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         })
     };
     let asked = Arc::new(AtomicU32::new(0));
-    let request = VideoRequest { source: Source::Display(display.id), quality, resolution, fps, cursor: false, software: false };
+    let request =
+        VideoRequest { source: Source::Display(display.id), quality, resolution, fps, cursor: false, software: false };
     let config = Config {
         output: output.clone(),
         fps,
@@ -161,7 +165,10 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
     };
     assert_eq!(recording.files, vec![output.clone()], "{:?}", recording.warning);
 
-    let video = ffprobe(&output, &["-select_streams", "v", "-count_packets", "-show_entries", "stream=width,height,duration,nb_read_packets"]);
+    let video = ffprobe(
+        &output,
+        &["-select_streams", "v", "-count_packets", "-show_entries", "stream=width,height,duration,nb_read_packets"],
+    );
     let audio_sizes = packets(&output, "a");
     let file_seconds = field(&video, "duration");
     let clip = Clip {
@@ -185,16 +192,17 @@ fn native() -> Option<(u32, u32)> {
 #[test]
 fn the_resolution_setting_sets_the_size_of_the_picture_and_never_enlarges() {
     let Some(source) = native() else { return };
-    for (resolution, cap) in [
-        (Resolution::P2160, 2160),
-        (Resolution::P1440, 1440),
-        (Resolution::P1080, 1080),
-        (Resolution::P720, 720),
-    ] {
+    for (resolution, cap) in
+        [(Resolution::P2160, 2160), (Resolution::P1440, 1440), (Resolution::P1080, 1080), (Resolution::P720, 720)]
+    {
         let Some(clip) = record("resolution", Quality::High, resolution, 30, None) else { return };
         let expected = output_size(source, Quality::High, resolution, false);
         assert_eq!(clip.size, expected, "{resolution:?} of {source:?}");
-        assert!(clip.size.0 <= source.0 && clip.size.1 <= source.1, "{resolution:?} enlarged {source:?} to {:?}", clip.size);
+        assert!(
+            clip.size.0 <= source.0 && clip.size.1 <= source.1,
+            "{resolution:?} enlarged {source:?} to {:?}",
+            clip.size
+        );
         assert!(clip.size.0.min(clip.size.1) <= cap, "{resolution:?} gave {:?}", clip.size);
         // The shape of the screen stays.
         let (a, b) = (source.0 as f64 / source.1 as f64, clip.size.0 as f64 / clip.size.1 as f64);
@@ -212,7 +220,12 @@ fn the_frame_rate_setting_sets_the_rate_and_the_times_match_the_recording() {
         let target = f64::from(fps);
         let reached = if cfg!(debug_assertions) { 0.0 } else { 0.9 };
         assert!(clip.fps < target * 1.05 && clip.fps > target * reached, "{fps}: {:.1} frames per second", clip.fps);
-        assert!((clip.file_seconds - clip.seconds).abs() < 0.15, "{fps}: file {:.3} s, recording {:.3} s", clip.file_seconds, clip.seconds);
+        assert!(
+            (clip.file_seconds - clip.seconds).abs() < 0.15,
+            "{fps}: file {:.3} s, recording {:.3} s",
+            clip.file_seconds,
+            clip.seconds
+        );
         rates.push(clip.fps);
     }
     assert!(rates[2] > rates[0] * 1.2, "{rates:?}");

@@ -139,7 +139,12 @@ fn starting_without_memory_is_an_error_not_a_crash() {
             .env("OPR_TEST_LOW_MEMORY", "1")
             .output()
             .unwrap();
-        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
         return;
     }
     // PROCESS_MEMORY_COUNTERS_EX: PrivateUsage is the commit charge, at byte 72.
