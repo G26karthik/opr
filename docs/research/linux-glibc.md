@@ -15,7 +15,10 @@ Measured in WSL (Ubuntu 24.04, ziglang 0.17.1, cargo-zigbuild 0.25.0), x86_64:
 - DT_NEEDED: libfontconfig.so.1, libpipewire-0.3.so.0, libasound.so.2, libm, libc, ld-linux. No libstdc++
   (zig's libc++ is static).
 - Strings show `libdbus-1.so` (dlopen) besides those. Slint/winit also dlopen Wayland/X11/GL/xkbcommon libraries.
-- Not tested: running the binary on a real Ubuntu 22.04 / Debian 12 (only the symbol floor was checked), and aarch64.
+- Load test 2026-12-17: in an Ubuntu 22.04 root (`unshare -r chroot`, glibc 2.35-0ubuntu3, jammy's libpipewire
+  0.3.48, libfontconfig1, libasound2) with `LD_BIND_NOW=1`, every library and symbol resolves and `main` runs
+  up to the windowing backend (stops at "no DISPLAY", as on the host). Recording itself on 22.04 (PipeWire
+  0.3.48 daemon, portal) and Debian 12, and the aarch64 build, are not tested.
 
 The CI step fails the build if the maximum symbol version is above 2.35.
 

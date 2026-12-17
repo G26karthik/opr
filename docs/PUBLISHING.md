@@ -45,13 +45,13 @@ The engine uses only encoders it does not ship, except on Linux:
 |---|---|---|---|
 | Windows x64 / ARM64 | Media Foundation (OS) | No | Yes |
 | macOS x64 / ARM64 | VideoToolbox (OS) | No | Yes |
-| Linux x86_64 / ARM64 | OpenH264, built from source into the binary | Yes (BSD-2-Clause code; H.264 patent pool terms for distributing an encoder are the open question) | Withhold until decided |
+| Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264, built from source into the binary | Yes (BSD-2-Clause code; H.264 patent pool terms for distributing an encoder are the open question) | Withhold until decided |
 
 OpenH264's BSD licence covers the code, not the AVC patent licences. Cisco's binary-module
 arrangement covers Cisco's own binaries, not a from-source build. Options, in order of preference:
 
-1. Linux hardware encoding first (separate task): VA-API/NVENC use the OS/driver encoder, like
-   Windows and macOS. Then no Linux binary needs to ship H.264 encoding at all for most machines.
+1. Linux hardware encoding first: done 2026-12-17 (VA-API, then NVENC, both loaded at run time from the
+   system driver). The bundled OpenH264 remains the fallback, so the binary still ships an encoder.
 2. A Linux build without bundled OpenH264 that loads Cisco's published library at run time when
    the user has it, and otherwise records no video encoder (unusable) — only if option 1 leaves
    too many machines out.
@@ -59,6 +59,11 @@ arrangement covers Cisco's own binaries, not a from-source build. Options, in or
 
 AAC on Linux is chelys-aac (pure Rust, MIT). The same patent question formally applies to AAC
 encoders; every OS build uses the OS AAC encoder except Linux. Note it in the same decision.
+
+Pool terms, Cisco's binary conditions and the options (A–D) are in docs/research/codec-licensing.md.
+
+Linux binaries need glibc 2.35+ (Ubuntu 22.04, Debian 12) and the system's libpipewire-0.3,
+libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 
 ## 5. Beta mechanics (already in place)
 
@@ -72,7 +77,7 @@ encoders; every OS build uses the OS AAC encoder except Linux. Note it in the sa
 
 ## 6. Remaining before public
 
-1. History secrets scan and large-blob scan (section 1–2 commands).
+1. Done 2026-12-15: history secrets scan and large-blob scan (sections 1–2).
 2. Owner decision on Linux codec distribution (section 4).
 3. `cargo deny check` and a full CI run on the exact commit to be tagged.
 4. GitHub repository settings: no secrets, branch protection unchanged, draft release reviewed.

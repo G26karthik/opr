@@ -91,6 +91,9 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
   timeouts, cache written only from main, docs-only pushes skip the build (main has no required checks).
 - Codec research: docs/research/codec-licensing.md. Hardware paths (VA-API, NVENC) use the system's
   licensed drivers; the open questions remain the bundled OpenH264 and AAC on Linux (owner decision).
+- Done: Linux release linked against glibc 2.35 with cargo-zigbuild; CI fails if any symbol needs more.
+  Loads and starts in an Ubuntu 22.04 root (jammy libs, PipeWire 0.3.48); recording there not tested.
+  docs/research/linux-glibc.md.
 - Deferred until those builds end: the `OPR_INTERVAL` sweep, because builds would skew CPU numbers.
 
 ## Next
