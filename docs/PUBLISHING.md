@@ -1,8 +1,7 @@
 # Publishing OPR: checks, codec terms and the public beta
 
-Status on 2026-12-15: working-tree checks done by reading and searching the tree. History and
-artifact checks still need a shell (commands below). Nothing is published, and nothing may be
-published, without the owner's approval (docs/PROGRESS.md).
+Status on 2026-12-17: the repository is public and v0.1.0 is published as a pre-release with the Windows and
+macOS files only. Linux binaries are built and checked in the release workflow but not uploaded (section 4).
 
 ## Direction (owner, 2026-12-14)
 

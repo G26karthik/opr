@@ -101,10 +101,22 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
   Raw results: `~/.cache/opr-wt/cpu/bench-out/interval/`. The `cpu` worktree's trace code is no longer needed.
   Not measured: hardware encoder paths, 60 Hz panels, values below 10%.
 
+- Published 2026-12-17: the repository is public; v0.1.0 is a GitHub pre-release (beta) with the Windows x64/arm64 and macOS
+  arm64/x64 files and SHA256SUMS, tagged at c3d8d4a, built by release run 50109356676 (every job green, Linux built against
+  glibc 2.35 and checked, not uploaded). Linux stays source-only until the codec decision is carried out.
+- Interval on the hardware path (Media Foundation), `opr`, `rapidmotion`, 30 fps, 2 runs of 15 s: 80% of a frame duplicated 14, 19;
+  10% duplicated 0, 1 at similar CPU. The 10% default holds on both paths; no adaptive interval.
+- NVENC preset P7: no smaller files, 45% slower. Rejected.
+- Smoke test of the published Windows x64 zip on the laptop (Ryzen, 144 Hz, HP camera, AMD mic array), fresh settings: record with
+  defaults (3 s countdown), 3 sessions without restarting, one limited to 2 logical CPUs, a killed recording repaired at the next
+  start, camera turned off and on while recording, microphone level equal to a simultaneous ffmpeg capture. Every file decodes
+  in ffmpeg without errors (H.264 High 1080p, AAC 48 kHz). Not covered: dragging the camera, players other than ffmpeg,
+  missing devices and permissions, other displays.
+
 ## Next
-1. Decisions of the owner: code signing (Windows) and an Apple developer certificate, H.264 patents for the Linux build, when to
-   publish.
-2. The list above, on real computers.
+1. Owner decisions: code signing (Windows) and an Apple developer certificate.
+2. Linux downloads once the codec plan in docs/PUBLISHING.md section 4 is done.
+3. The "Never verified" list, on real computers.
 
 ## Conventions
 - Build outside OneDrive with `CARGO_TARGET_DIR`.
