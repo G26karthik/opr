@@ -86,7 +86,8 @@ fn duration(clip: &Clip) -> i64 {
 }
 
 fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
-    let audio = AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
+    let audio =
+        AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
     let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
     Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
 }
@@ -422,7 +423,11 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
             w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
         }
         packets[next..].iter().for_each(|p| w.audio(p).unwrap());
-        if finish { w.finish(duration(&clip)).unwrap() } else { drop(w) }
+        if finish {
+            w.finish(duration(&clip)).unwrap()
+        } else {
+            drop(w)
+        }
         path
     };
     let looks_right = |path: &Path| {

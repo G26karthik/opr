@@ -58,7 +58,8 @@ pub fn applies() -> bool {
 /// `OPR_DATA_DIR`, else `$XDG_DATA_HOME/opr`, else `~/.local/share/opr`.
 fn dir() -> Option<PathBuf> {
     let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("OPR_DATA_DIR").or_else(|| var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("opr")))
+    var("OPR_DATA_DIR")
+        .or_else(|| var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("opr")))
 }
 
 fn off_switch() -> Option<PathBuf> {
@@ -135,7 +136,8 @@ fn hex(data: &[u8]) -> String {
 
 /// Checks the download, unpacks it, and checks the result: nothing unpinned is written to disk.
 fn unpack(packed: &[u8], build: &Build) -> Result<Vec<u8>> {
-    let bad = |what: &str| Error::platform("Downloading OpenH264", format!("the {what} is not the file that OPR expects"));
+    let bad =
+        |what: &str| Error::platform("Downloading OpenH264", format!("the {what} is not the file that OPR expects"));
     if hex(packed) != build.bz2_sha256 {
         return Err(bad("download"));
     }
@@ -160,7 +162,8 @@ fn get(host: &str, path: &str, len: usize) -> Result<Vec<u8>> {
     let mut reply = Vec::new();
     stream.take(len as u64 + 4096).read_to_end(&mut reply)?;
     let fail = |why: String| Error::platform("Downloading OpenH264", why);
-    let end = reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| fail("no answer from the server".into()))?;
+    let end =
+        reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| fail("no answer from the server".into()))?;
     let head = String::from_utf8_lossy(&reply[..end]);
     let status = head.lines().next().unwrap_or("");
     if status.split_whitespace().nth(1) != Some("200") {
@@ -179,9 +182,9 @@ mod tests {
 
     /// `printf hello | bzip2 -9`
     const HELLO: [u8; 41] = [
-        0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x19, 0x31, 0x65, 0x3d, 0x00, 0x00, 0x00, 0x81, 0x00,
-        0x02, 0x44, 0xa0, 0x00, 0x21, 0x9a, 0x68, 0x33, 0x4d, 0x07, 0x33, 0x8b, 0xb9, 0x22, 0x9c, 0x28, 0x48, 0x0c, 0x98,
-        0xb2, 0x9e, 0x80,
+        0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x19, 0x31, 0x65, 0x3d, 0x00, 0x00, 0x00, 0x81,
+        0x00, 0x02, 0x44, 0xa0, 0x00, 0x21, 0x9a, 0x68, 0x33, 0x4d, 0x07, 0x33, 0x8b, 0xb9, 0x22, 0x9c, 0x28, 0x48,
+        0x0c, 0x98, 0xb2, 0x9e, 0x80,
     ];
     const BUILD_HELLO: Build = Build {
         file: "hello",

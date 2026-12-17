@@ -1,17 +1,17 @@
 //! Linux: X11 (XShm, XDamage, XFixes) or the xdg-desktop-portal ScreenCast with PipeWire for the
 //! screen, V4L2 for cameras, the PulseAudio protocol for sound, VA-API, NVENC or OpenH264 (all loaded at run time) and Opus for encoding.
 
-mod opus;
 mod audio;
 mod camera;
 mod nvenc;
+mod opus;
 mod portal;
 mod vaapi;
 mod x11;
 
-pub use opus::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
+pub use opus::aac_encoder;
 pub use x11::copy_file;
 
 use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};

@@ -299,7 +299,8 @@ fn record_audio(
     let (config, priming) = encoder.config();
     let codec = encoder.codec();
     let frame = codec.frame();
-    let _ = packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec }));
+    let _ =
+        packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec }));
     let _ = ready.send(Ok(()));
 
     let mut mixer = Mixer::new(sources.len());
@@ -647,7 +648,8 @@ impl<'a> Writer<'a> {
             }
             Packet::Audio(data) => {
                 let track = self.audio.as_ref().expect("AudioStart comes first");
-                let time = (self.audio_packets * track.codec.frame() as i64 - track.priming as i64) * SECOND / track.rate as i64;
+                let time = (self.audio_packets * track.codec.frame() as i64 - track.priming as i64) * SECOND
+                    / track.rate as i64;
                 self.audio_packets += 1;
                 if self.part.as_ref().is_some_and(|p| time >= p.start) {
                     self.close_previous()?;

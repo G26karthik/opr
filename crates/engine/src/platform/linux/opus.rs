@@ -81,7 +81,8 @@ impl Opus {
         assert_eq!(pcm.len(), OPUS_FRAME * CHANNELS, "Opus takes 20 ms blocks");
         let mut buf = vec![0u8; MAX_PACKET];
         // SAFETY: `pcm` holds OPUS_FRAME frames, `buf` MAX_PACKET bytes, `enc` is a live encoder.
-        let n = unsafe { (self.encode)(self.enc, pcm.as_ptr(), OPUS_FRAME as c_int, buf.as_mut_ptr(), MAX_PACKET as i32) };
+        let n =
+            unsafe { (self.encode)(self.enc, pcm.as_ptr(), OPUS_FRAME as c_int, buf.as_mut_ptr(), MAX_PACKET as i32) };
         if n < 0 {
             return Err(Error::platform("Encoding audio", format!("libopus error {n}")));
         }

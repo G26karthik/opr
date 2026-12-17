@@ -25,7 +25,12 @@ impl App {
         if !h264lib::applies() {
             return;
         }
-        let status = if h264lib::ready() { "An H.264 encoder is ready." } else { "No H.264 encoder is installed." };
+        // Only the software encoder: a working VA-API or NVENC encoder does not need it.
+        let status = if h264lib::ready() {
+            "OpenH264 is installed."
+        } else {
+            "OpenH264 is not installed. OPR needs it only when no hardware encoder works."
+        };
         st.set_h264_status(status.into());
         st.set_h264_on(h264lib::enabled());
         st.set_h264_licence(format!("{}\n\n{}", h264lib::NOTICE, h264lib::LICENSE).into());

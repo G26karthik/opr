@@ -232,7 +232,11 @@ fn a_pause_is_cut_out_of_both_streams() {
 #[test]
 fn opus_sound_is_20_ms_packets_in_step_with_the_video() {
     let path = output("opus");
-    let config = Config { microphone: tone(u32::MAX), aac: Box::new(|_| Ok(Box::new(FakeOpus))), ..config(&path, Box::new(|| Ok(Box::new(replay())))) };
+    let config = Config {
+        microphone: tone(u32::MAX),
+        aac: Box::new(|_| Ok(Box::new(FakeOpus))),
+        ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+    };
     let recorder = Recorder::start(config).unwrap();
     sleep(Duration::from_millis(1200));
     let duration = recorder.status().duration.as_secs_f64();
@@ -247,9 +251,12 @@ fn opus_sound_is_20_ms_packets_in_step_with_the_video() {
 fn a_missing_audio_codec_leaves_a_recording_without_sound_and_says_so() {
     let path = output("nocodec");
     let aac = Box::new(|_: Quality| Err(Error::Unsupported("Opus: no libopus.so.0".into())));
-    let recorder =
-        Recorder::start(Config { microphone: tone(u32::MAX), aac, ..config(&path, Box::new(|| Ok(Box::new(replay())))) })
-            .unwrap();
+    let recorder = Recorder::start(Config {
+        microphone: tone(u32::MAX),
+        aac,
+        ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+    })
+    .unwrap();
     sleep(Duration::from_millis(900));
     assert!(recorder.status().warning.is_some_and(|w| w.contains("no sound")));
     let recording = recorder.stop().unwrap();

@@ -56,12 +56,12 @@ pub use portable::*;
 #[path = "macos/logic.rs"]
 mod macos_logic;
 
-#[cfg(target_os = "linux")]
-mod openh264;
 /// Linux loads its H.264 encoder (Cisco's OpenH264) at run time and downloads it when the user agrees; the
 /// other systems have an encoder of their own, and nothing is asked.
 #[cfg(target_os = "linux")]
 pub mod h264lib;
+#[cfg(target_os = "linux")]
+mod openh264;
 #[cfg(not(target_os = "linux"))]
 pub mod h264lib {
     use crate::{Error, Result};

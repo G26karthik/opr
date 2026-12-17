@@ -325,8 +325,12 @@ pub mod tests {
         check_decoded(encoder, |packets| {
             let path = std::env::temp_dir().join(format!("opr-aac-{}.aac", std::process::id()));
             std::fs::File::create(&path).unwrap().write_all(&adts(packets)).unwrap();
-            let decoded =
-                Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
+            let decoded = Command::new(ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-f", "f32le", "-"])
+                .output()
+                .unwrap();
             std::fs::remove_file(&path).unwrap();
             assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
             decoded.stdout.as_chunks::<8>().0.iter().map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect()
