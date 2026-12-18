@@ -1,0 +1,37 @@
+# Changelog
+
+Notable changes per release. Releases are betas and the builds are not code-signed.
+
+## Unreleased (on `dev`)
+
+Not yet released; details and measurements are in docs/PROGRESS.md.
+
+- Recording: per-frame change information from every capture, so a still screen costs less; files are
+  synced to disk every 10 seconds.
+- Instant replay: save the last 30 seconds (off by default).
+- Optional separate camera file at the camera's own size, camera noise reduction (off by default),
+  click zoom that follows the pointer, and an optional pointer log.
+- Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
+  optional microphone echo reduction; long-term references and camera region quality on hardware H.264.
+- Linux: Wayland DMA-BUF capture straight into VA-API; NVENC long-term references; refuses NVIDIA
+  drivers older than NVENC API 11.1 instead of failing later; opt-in global shortcuts through the portal.
+- macOS: NV12 capture surfaces go to VideoToolbox without a copy.
+- Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the
+  size the picture is viewed at.
+
+## 0.1.2 (2026-12-18)
+
+- Linux AppImages (x86_64, aarch64): VA-API, then NVENC, then OpenH264 (system library, or Cisco's
+  binary downloaded only when you press Download); sound in Opus.
+- Quality presets (Automatic, Compact, High, Maximum, Custom), output resolution, frame rate and audio bitrate.
+- Settings, About shows the capture and encoder the last recording used, and why it fell back to the processor.
+- Windows: "not enough memory to record" instead of closing; handle leaks per recording fixed.
+- Smaller program and faster start.
+
+## 0.1.1
+
+Never published; its changes are part of 0.1.2.
+
+## 0.1.0 (2026-12-17)
+
+First public beta, Windows and macOS.

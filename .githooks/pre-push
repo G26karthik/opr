@@ -1,0 +1,6 @@
+#!/bin/sh
+# What CI checks first, in a minute instead of after a push. Turn on once: git config core.hooksPath .githooks
+# Skip once with: git push --no-verify
+set -e
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -q -- -D warnings

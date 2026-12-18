@@ -1,0 +1,11 @@
+name: Idea
+description: Something OPR should do
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to record or share?
+      description: The situation matters more than the solution.
+    validations:
+      required: true

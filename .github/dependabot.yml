@@ -1,24 +1,28 @@
-# Weekly update pull requests, one per ecosystem. Every action is pinned to a commit SHA, so without this
-# the pins would go stale.
+# Weekly update pull requests into dev. Minor and patch updates come grouped, one pull request per
+# ecosystem; a major version comes alone, since it is the kind that changes an API. Every action is pinned
+# to a commit SHA, so without this the pins would go stale.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
       cargo:
-        patterns: ['*']
+        update-types: [minor, patch]
   # The bench crate is outside the workspace and has its own lock file.
   - package-ecosystem: cargo
     directory: /crates/bench
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
       cargo-bench:
-        patterns: ['*']
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     groups:

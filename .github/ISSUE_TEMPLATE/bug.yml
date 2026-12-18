@@ -1,0 +1,33 @@
+name: Bug report
+description: Something did not record, play or look right
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OPR version and download file
+      placeholder: 0.1.2, OPR-0.1.2-windows-x64.zip
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 24H2, AMD 780M, two displays at 150 %
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: Settings, About
+      description: The capture and encoder lines from Settings, About after the recording.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
