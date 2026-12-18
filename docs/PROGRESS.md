@@ -279,6 +279,15 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   in WSL (191, on stable 1.100.1: a concurrent rustup install broke the pinned 1.99.1 there; CI uses the pin). Not tried on a real
   Wayland session.
 
+- Size cap per codec: H.264 stays at 4096 px on the long side, AV1 goes to 8192. Physical, offline harness on this laptop's AMD
+  encoder: H.264 4096x2304 works, 5120x1440 is refused (0xC00D36B4); AV1 1920x1080, 5120x1440 and 7680x2160 open and encode. This
+  laptop's RTX 4060 MF encoder fails to start at any size here (0x8000FFFF); cause not investigated. Test
+  `av1_keeps_screens_larger_than_the_h264_limit`.
+- Windows camera file: encoded on the hardware H.264 encoder when one opens, else software; the status names its encoder and the
+  reason for a fallback. Physical dark/bright test on the AMD GPU.
+- Dependencies: Dependabot PR #2 ported (resvg 0.51, windows 0.101, zune-jpeg 0.5, sha2 0.11, libloading 0.9, dirs 7) with the API fixes.
+- Seen once: the two Windows microphone tests failed with a 6.0 ms gap between blocks (bound 5 ms) while four builds ran at once;
+  they pass alone. Not yet known whether a loaded machine drops samples or only stamps late.
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
 2. dev: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.
