@@ -285,17 +285,20 @@ fn clamped(layout: &CameraLayout) -> Result<CameraLayout> {
 }
 
 /// The camera picture alone, full size, for the camera's own file.
-// shortcut: YUV goes to BGRA here and back to NV12 in the canvas; pass NV12 straight through if the CPU cost shows.
+// shortcut: only NV12 of exactly the file's size skips the BGRA detour (15 ms a 720p picture); YUY2 and
+// odd sizes still convert, add a YUY2 path if a camera of that kind is slow.
 pub(crate) struct CameraFeed {
     camera: Arc<dyn Camera>,
+    /// The file's picture size.
+    size: (u32, u32),
     version: u64,
     bgra: Vec<u8>,
     scratch: Scratch,
 }
 
 impl CameraFeed {
-    pub(crate) fn new(camera: Arc<dyn Camera>) -> Self {
-        Self { camera, version: 0, bgra: Vec::new(), scratch: Scratch::default() }
+    pub(crate) fn new(camera: Arc<dyn Camera>, size: (u32, u32)) -> Self {
+        Self { camera, size, version: 0, bgra: Vec::new(), scratch: Scratch::default() }
     }
 }
 
@@ -310,7 +313,7 @@ impl CpuCapture for CameraFeed {
         if !readable(&cam) {
             return Ok(false);
         }
-        if cam.format == PixelFormat::Bgra {
+        if cam.format == PixelFormat::Bgra || (cam.format == PixelFormat::Nv12 && (cam.w, cam.h) == self.size) {
             lend(cam);
             return Ok(true);
         }
@@ -456,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_feed_lends_each_new_picture_once_as_full_size_bgra() {
+    fn the_camera_feed_lends_each_new_picture_once_as_nv12_or_full_size_bgra() {
         use crate::video::{CameraFrame, Latest};
         let (w, h) = (16u32, 8u32);
         let n = (w * h) as usize;
@@ -472,13 +475,15 @@ mod tests {
             }
         }
         let latest = Arc::new(Latest::default());
-        let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())));
+        let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
         assert!(!feed.latest(&mut |_| panic!("nothing published yet")).unwrap());
         for (format, stride, data) in frames {
             latest.publish(Arc::new(CameraFrame { format, w, h, stride, data }));
             let mut seen = None;
             assert!(feed.latest(&mut |f| seen = Some((f.format, f.w, f.h, f.data.iter().all(|&v| v >= 254)))).unwrap());
-            assert_eq!(seen, Some((PixelFormat::Bgra, w, h, true)), "{format:?}");
+            // NV12 of the file's size is lent as it is, the rest as white BGRA.
+            let want = if format == PixelFormat::Nv12 { (format, false) } else { (PixelFormat::Bgra, true) };
+            assert_eq!(seen, Some((want.0, w, h, want.1)), "{format:?}");
             assert!(!feed.latest(&mut |_| panic!("same picture lent twice")).unwrap());
         }
     }

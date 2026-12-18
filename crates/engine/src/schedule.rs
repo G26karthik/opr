@@ -104,6 +104,14 @@ impl Scheduler {
         }
     }
 
+    /// The scheduler of the separate camera file. Its cap is a webcam's, whatever the recording rate: at 60 the
+    /// cap doubled while the camera still delivers 30 a second, which kept the quantiser low and the file twice
+    /// as big (synthetic, docs/PROGRESS.md).
+    // shortcut: a 60 fps camera is thinned to 30 in its own file, give the camera's rate to the scheduler if that matters.
+    pub fn camera_file(quality: Quality, size: (u32, u32), fps: u32) -> Self {
+        Self::new(quality, size, fps.min(30))
+    }
+
     /// How long from `now` no new frame is needed. A frame may come up to half a step early: content
     /// with the same frame rate as the recording arrives with jitter, and a strict clock would then
     /// record some of its frames twice and miss others.
@@ -188,6 +196,27 @@ mod tests {
             }
         }
         frames
+    }
+
+    #[test]
+    fn the_camera_file_is_budgeted_for_a_webcam_not_for_the_screen_rate() {
+        // Webcam pictures at 30 a second, each 1.5 times the share of the cap a frame has at 30 fps. At the
+        // recording rate of 60 the cap doubles, and the quantiser would stay low: 3.3 KB a frame instead of 1.6
+        // at 720p (synthetic, docs/PROGRESS.md).
+        let mean = |mut s: Scheduler| {
+            let mut qps = Vec::new();
+            for i in 0..300 {
+                if let Some(hint) = s.tick(i * 33_333_333, Some(Change::WHOLE), false) {
+                    s.spent((1280.0 * 720.0 * 0.1 * 1.5 / 8.0) as usize);
+                    qps.push(hint.qp as f64);
+                }
+            }
+            qps.iter().sum::<f64>() / qps.len() as f64
+        };
+        let size = (1280, 720);
+        let (at_60, at_30) = (mean(Scheduler::new(Quality::Automatic, size, 60)), mean(Scheduler::new(Quality::Automatic, size, 30)));
+        assert!(at_60 < at_30, "{at_60} {at_30}");
+        assert_eq!(mean(Scheduler::camera_file(Quality::Automatic, size, 60)), at_30);
     }
 
     #[test]

@@ -772,7 +772,7 @@ fn write_camera(
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let mut video = SoftwarePath::new(CameraFeed::new(camera), open_encoder((w, h))?, w, h);
+    let mut video = SoftwarePath::new(CameraFeed::new(camera, (w, h)), open_encoder((w, h))?, w, h);
     let track = VideoTrack { w, h, codec: video.codec() };
     let mut mp4 = None;
     let spent = Cell::new(0);
@@ -785,7 +785,7 @@ fn write_camera(
         file.video(&p)
     };
     let step = SECOND / fps as i64;
-    let mut scheduler = Scheduler::new(quality, (w, h), fps);
+    let mut scheduler = Scheduler::camera_file(quality, (w, h), fps);
     let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
     let (mut check_space_at, mut picture_at, mut silent) = (0, platform::now(), false);
     let mut run = || -> Result<()> {
