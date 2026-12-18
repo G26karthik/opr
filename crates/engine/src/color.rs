@@ -1,5 +1,6 @@
 //! Conversion between BGRA and limited-range YUV.
 
+use std::cell::RefCell;
 use yuv::{BufferStoreMut, YuvGrayImageMut, YuvRange, YuvStandardMatrix, bgra_to_yuv400};
 
 /// Luma weights of a standard; chroma follows from them.
@@ -57,16 +58,28 @@ pub fn bgra_to_nv12(
     left: bool,
 ) {
     let first = if left { 4 } else { 0 };
-    let mut sums = vec![0u32; 2 * (w + 2)];
-    // Bands of rows, so the rows luma has just read are still in cache when chroma reads them.
-    for top in (0..h).step_by(32) {
-        let rows = 32.min(h - top);
-        luma(&src[top * src_stride + first..], src_stride, (w, rows), &mut y[top * stride..], stride);
-        for (r, out) in uv[top / 2 * stride..].chunks_mut(stride).take(rows / 2).enumerate() {
-            let (a, b) = (&src[(top + 2 * r) * src_stride..], &src[(top + 2 * r + 1) * src_stride..]);
-            chroma_row(a, b, first, &mut out[..w], &mut sums);
+    let avx2 = has_avx2();
+    // Callers convert in strips, so the scratch outlives the call.
+    thread_local!(static SUMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
+    SUMS.with_borrow_mut(|sums| {
+        sums.resize(2 * (w + 2), 0);
+        // Bands of rows, so the rows luma has just read are still in cache when chroma reads them.
+        for top in (0..h).step_by(32) {
+            let rows = 32.min(h - top);
+            luma(&src[top * src_stride + first..], src_stride, (w, rows), &mut y[top * stride..], stride);
+            for (r, out) in uv[top / 2 * stride..].chunks_mut(stride).take(rows / 2).enumerate() {
+                let (a, b) = (&src[(top + 2 * r) * src_stride..], &src[(top + 2 * r + 1) * src_stride..]);
+                chroma_row(a, b, first, &mut out[..w], sums, avx2);
+            }
         }
-    }
+    });
+}
+
+fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
 }
 
 /// `yuv` skips a last row that is shorter than its stride, so that row goes on its own.
@@ -88,9 +101,10 @@ fn luma(src: &[u8], src_stride: usize, (w, h): (usize, usize), y: &mut [u8], str
 
 /// One row of chroma samples from a pair of source rows; `first` and `sums` as in `chroma_swar`.
 #[inline]
-fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32], avx2: bool) {
     #[cfg(target_arch = "x86_64")]
-    x86::chroma(a, b, first, out, sums, is_x86_feature_detected!("avx2"));
+    x86::chroma(a, b, first, out, sums, avx2);
     #[cfg(target_arch = "aarch64")]
     arm::chroma(a, b, first, out, sums);
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -523,7 +537,7 @@ mod tests {
                     let mut sums = vec![0u32; 2 * (w + 2)];
                     let (mut want, mut got) = (vec![0xA5; w], vec![0xA5; w]);
                     chroma_swar(&a, &b, first, &mut want, &mut sums);
-                    chroma_row(&a, &b, first, &mut got, &mut sums);
+                    chroma_row(&a, &b, first, &mut got, &mut sums, has_avx2());
                     assert_eq!(got, want, "width {w} first {first} fill {fill:?}");
                     #[cfg(target_arch = "x86_64")]
                     for avx2 in [false, true].into_iter().filter(|&v| !v || is_x86_feature_detected!("avx2")) {
