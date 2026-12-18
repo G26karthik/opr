@@ -100,6 +100,8 @@ pub struct Status {
     pub level: f32,
     /// The capture and encoding backend in use.
     pub backend: String,
+    /// The encoder of the separate camera file, empty while there is none.
+    pub camera_backend: String,
     /// The latest problem that did not stop the recording.
     pub warning: Option<String>,
     pub finished: bool,
@@ -119,6 +121,7 @@ struct Shared {
     timeline: Mutex<Option<Timeline>>,
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
+    camera_backend: Mutex<String>,
     warning: Mutex<Option<String>>,
     /// `None` when the replay is off, so that the writer takes no lock for it.
     replay: Option<Mutex<Ring>>,
@@ -287,6 +290,7 @@ impl Recorder {
             paused,
             level: f32::from_bits(s.level.swap(0, Relaxed)),
             backend: lock(&s.backend).clone(),
+            camera_backend: lock(&s.camera_backend).clone(),
             warning: lock(&s.warning).clone(),
             finished: s.finished.load(Relaxed),
         }
@@ -773,7 +777,9 @@ fn write_camera(
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let mut video = SoftwarePath::new(CameraFeed::new(camera, (w, h)), open_encoder((w, h))?, w, h);
+    let encoder = open_encoder((w, h))?;
+    *lock(&shared.camera_backend) = encoder.name();
+    let mut video = SoftwarePath::new(CameraFeed::new(camera, (w, h)), encoder, w, h);
     let track = VideoTrack { w, h, codec: video.codec() };
     let mut mp4 = None;
     let spent = Cell::new(0);
@@ -1232,6 +1238,15 @@ mod tests {
         assert!(lock(&run.times).windows(2).all(|w| w[0] < w[1]), "time never runs backwards");
         assert!(warning(&run.shared).is_none());
         assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+
+    #[test]
+    fn the_camera_files_encoder_is_named_for_the_status() {
+        let run = run("name", usize::MAX, |_| Some(u64::MAX));
+        until(|| !lock(&run.shared.camera_backend).is_empty());
+        assert_eq!(*lock(&run.shared.camera_backend), "fixture");
+        run.shared.end();
+        run.thread.join().unwrap();
     }
 
     #[test]

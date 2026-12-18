@@ -505,3 +505,69 @@ fn check_quantiser(software: bool) {
     let (fine, coarse) = (size_at(20), size_at(40));
     assert!(fine > coarse * 3 / 2, "qp 20 gave {fine} bytes, qp 40 gave {coarse}");
 }
+
+/// An encoder that only has a name.
+struct Named(&'static str);
+
+impl Nv12Encoder for Named {
+    fn encode(&mut self, _: &Nv12, _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+        Ok(())
+    }
+    fn finish(&mut self, _: PacketSink) -> Result<()> {
+        Ok(())
+    }
+    fn name(&self) -> String {
+        self.0.into()
+    }
+}
+
+#[test]
+fn the_camera_file_uses_the_hardware_encoder_and_falls_back_to_software_with_the_reason() {
+    let hardware = || Ok(Box::new(Named("hardware")) as Box<dyn Nv12Encoder>);
+    let software = || Ok(Box::new(Named("software")) as Box<dyn Nv12Encoder>);
+    let none = || Err(Error::Unsupported("no chip".into()));
+    assert_eq!(choose(hardware, || panic!("software is not needed")).unwrap().name(), "hardware");
+    let name = choose(none, software).unwrap().name();
+    assert!(name.starts_with("software") && name.contains("no chip"), "{name}");
+    let both = choose(none, || Err(Error::Unsupported("no cpu".into()))).err().unwrap().to_string();
+    assert!(both.contains("no chip") && both.contains("no cpu"), "{both}");
+}
+
+#[test]
+fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
+    let (Some(ffmpeg), (w, h)) = (tool("ffmpeg"), (320u32, 240u32)) else { return };
+    let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
+    // The left half dark, the right half bright: a wrong pitch or plane order shows in the decoded halves.
+    let mut frame = Nv12::new(w, h);
+    for row in frame.data[..(w * h) as usize].chunks_mut(w as usize) {
+        row[..w as usize / 2].fill(40);
+        row[w as usize / 2..].fill(200);
+    }
+    let mut packets = Vec::new();
+    let mut sink = |p: VideoPacket| {
+        packets.push(p);
+        Ok(())
+    };
+    for i in 0..20 {
+        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26 }, &mut sink).unwrap();
+    }
+    encoder.finish(&mut sink).unwrap();
+    assert!(packets.len() == 20 && packets[0].key, "{} packets", packets.len());
+    let file = std::env::temp_dir().join(format!("opr-hw-camera-{}.h264", std::process::id()));
+    std::fs::write(&file, packets.iter().flat_map(|p| p.data.iter().copied()).collect::<Vec<_>>()).unwrap();
+    let decoded = Command::new(ffmpeg)
+        .args(["-v", "error", "-f", "h264", "-i"])
+        .arg(&file)
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+    let last = &decoded.stdout[19 * (w * h) as usize..];
+    let mean = |x0: usize, x1: usize| {
+        let sum: usize = last.chunks(w as usize).map(|r| r[x0..x1].iter().map(|&v| v as usize).sum::<usize>()).sum();
+        sum / (h as usize * (x1 - x0))
+    };
+    let (left, right) = (mean(0, w as usize / 2), mean(w as usize / 2, w as usize));
+    assert!(right > left + 100, "left {left}, right {right}");
+}
