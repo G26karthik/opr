@@ -85,6 +85,29 @@ impl Target {
     }
 }
 
+/// The part of a source texture that a pass reads, as the shaders' `window` constant buffer.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Window {
+    origin: [i32; 2],
+    last: [i32; 2],
+    size: [i32; 2],
+    pad: [i32; 2],
+}
+
+impl Window {
+    /// The picture of a screen, which may be a part of its texture.
+    fn of(screen: &Screen) -> Self {
+        let pair = |(x, y): (u32, u32)| [x as i32, y as i32];
+        Self { origin: pair(screen.origin), last: pair(screen.last), size: pair(screen.size), pad: [0; 2] }
+    }
+
+    /// A texture of size `(w, h)`, all of it.
+    fn whole((w, h): (u32, u32)) -> Self {
+        Self { origin: [0; 2], last: [w as i32 - 1, h as i32 - 1], size: [w as i32, h as i32], pad: [0; 2] }
+    }
+}
+
 struct Sprite {
     image: Arc<Image>,
     x: i32,
@@ -112,6 +135,8 @@ pub(super) struct Composer {
     scene: ID3D11Texture2D,
     scene_rtv: ID3D11RenderTargetView,
     scene_srv: ID3D11ShaderResourceView,
+    /// Holds the `Window` of the pass being drawn.
+    window: ID3D11Buffer,
     /// The scene shows the current screen and layers.
     scene_ok: bool,
     sprites: Vec<Sprite>,
@@ -210,6 +235,14 @@ impl Composer {
             dev.CreateRenderTargetView(&scene, None, Some(&mut rtv)).map_err(&err)?;
             dev.CreateShaderResourceView(&scene, None, Some(&mut srv)).map_err(&err)?;
         }
+        let buffer = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<Window>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let mut window = None;
+        unsafe { dev.CreateBuffer(&buffer, None, Some(&mut window)) }.map_err(&err)?;
         Ok(Self {
             dev,
             ctx,
@@ -221,6 +254,7 @@ impl Composer {
             scene,
             scene_rtv: rtv.expect("set on success"),
             scene_srv: srv.expect("set on success"),
+            window: window.expect("set on success"),
             scene_ok: false,
             sprites: Vec::new(),
         })
@@ -236,8 +270,9 @@ impl Composer {
             self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetSamplers(0, Some(&[Some(self.bilinear.clone())]));
+            self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.window.clone())]));
         }
-        let mut source = screen.view();
+        let (mut source, mut from) = (screen.view(), Window::of(screen));
         if layers.is_empty() && screen.size == self.out {
             self.sprites.clear();
             self.scene_ok = false;
@@ -247,11 +282,11 @@ impl Composer {
                 self.draw_scene(screen);
                 self.scene_ok = true;
             }
-            source = &self.scene_srv;
+            (source, from) = (&self.scene_srv, Window::whole(self.out));
         }
         let (w, h) = self.out;
-        self.draw(&self.ps.luma, source, &target.luma, Rect { x: 0, y: 0, w, h }, false);
-        self.draw(&self.ps.chroma, source, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
+        self.draw(&self.ps.luma, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
+        self.draw(&self.ps.chroma, source, from, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
         unsafe {
             self.ctx.PSSetShaderResources(0, Some(&[None]));
             self.ctx.OMSetRenderTargets(None, None);
@@ -306,10 +341,19 @@ impl Composer {
     fn draw_scene(&self, screen: &Screen) {
         if screen.size == self.out {
             // Nothing to scale: a copy costs a fraction of a pass.
-            unsafe { self.ctx.CopyResource(&self.scene, &screen.tex) };
+            let part = D3D11_BOX {
+                left: screen.origin.0,
+                top: screen.origin.1,
+                front: 0,
+                right: screen.last.0 + 1,
+                bottom: screen.last.1 + 1,
+                back: 1,
+            };
+            unsafe { self.ctx.CopySubresourceRegion(&self.scene, 0, 0, 0, 0, &screen.tex, 0, Some(&part)) };
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
-            self.draw(&self.ps.scale, screen.view(), &self.scene_rtv, fit(screen.size, self.out), false);
+            let area = fit(screen.size, self.out);
+            self.draw(&self.ps.scale, screen.view(), Window::of(screen), &self.scene_rtv, area, false);
         }
         for s in &self.sprites {
             let (w, h) = (s.image.w as i32, s.image.h as i32);
@@ -318,6 +362,7 @@ impl Composer {
                 self.draw(
                     &self.ps.sprite,
                     &s.srv,
+                    Window::whole((s.image.w, s.image.h)),
                     &self.scene_rtv,
                     Rect { x: s.x, y: s.y, w: w as u32, h: h as u32 },
                     true,
@@ -331,6 +376,7 @@ impl Composer {
         &self,
         pixel: &ID3D11PixelShader,
         src: &ID3D11ShaderResourceView,
+        from: Window,
         dst: &ID3D11RenderTargetView,
         area: Rect,
         blend: bool,
@@ -347,6 +393,7 @@ impl Composer {
             // Unbinding the old target first: a texture may not be bound for reading and writing.
             self.ctx.OMSetRenderTargets(Some(&[Some(dst.clone())]), None);
             self.ctx.OMSetBlendState(if blend { Some(&self.over) } else { None }, None, u32::MAX);
+            self.ctx.UpdateSubresource(&self.window, 0, None, (&raw const from).cast(), 0, 0);
             self.ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
             self.ctx.PSSetShader(pixel, None);
             self.ctx.RSSetViewports(Some(&[viewport]));
@@ -377,12 +424,25 @@ mod tests {
 
     /// Renders `pixels` (B, G, R, A) of size `size` on WARP and returns the luma plane and the chroma plane.
     fn render(size: (u32, u32), pixels: &[u8], out: (u32, u32), layers: &[Layer]) -> (Vec<u8>, Vec<u8>) {
+        render_part(size, pixels, (0, 0), size, out, layers)
+    }
+
+    /// As `render`, but the picture is the part of `pixels` of size `part` that starts at `origin`.
+    fn render_part(
+        size: (u32, u32),
+        pixels: &[u8],
+        origin: (u32, u32),
+        part: (u32, u32),
+        out: (u32, u32),
+        layers: &[Layer],
+    ) -> (Vec<u8>, Vec<u8>) {
         let gpu = Gpu::warp().expect("WARP exists on every Windows");
         let tex =
             texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some(pixels)).unwrap();
         let mut srv = None;
         unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
-        let screen = Screen { tex, srv, size };
+        let last = (origin.0 + part.0 - 1, origin.1 + part.1 - 1);
+        let screen = Screen { origin, last, ..Screen::whole(tex, srv, part) };
         let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
         Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
 
@@ -409,6 +469,28 @@ mod tests {
 
     fn solid(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
         [b, g, r, 255].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn a_part_of_a_larger_texture_gives_the_picture_of_a_texture_of_its_own() {
+        // A pool surface is read in place: the crop is an offset, not a copy.
+        let (size, origin, part) = ((80u32, 60u32), (13u32, 7u32), (40u32, 30u32));
+        let pixels: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| [(i * 7) as u8, ((i * 13) >> 3) as u8, (i % size.0 * 5) as u8, 255])
+            .collect();
+        let cut: Vec<u8> = (origin.1..origin.1 + part.1)
+            .flat_map(|y| {
+                let start = ((y * size.0 + origin.0) * 4) as usize;
+                pixels[start..start + part.0 as usize * 4].to_vec()
+            })
+            .collect();
+        let layer = Layer { image: Arc::new(Image { w: 8, h: 8, data: [0, 0, 255, 255].repeat(64) }), x: 3, y: 5 };
+        for (out, layers) in [(part, vec![]), (part, vec![layer.clone()]), ((24, 16), vec![]), ((24, 16), vec![layer])]
+        {
+            let whole = render(part, &cut, out, &layers);
+            let inside = render_part(size, &pixels, origin, part, out, &layers);
+            assert!(whole == inside, "{out:?}, {} layers", layers.len());
+        }
     }
 
     #[test]

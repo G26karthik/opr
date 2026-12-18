@@ -35,8 +35,8 @@ Not worth it now: D3D12 video encode, Vulkan Video, kmsgrab, DXGI Desktop Duplic
 
 | Stage | What happens | Thread |
 |-------|--------------|--------|
-| Capture | WGC \`Direct3D11CaptureFramePool::CreateFreeThreaded\`, 3 buffers, BGRA, \`SetMinUpdateInterval\` = frame/10, cursor on, border off ([capture.rs](../../crates/engine/src/platform/windows/video/capture.rs)). \`FrameArrived\` is **not** used: \`Capture::update\` calls \`TryGetNextFrame\`, drains to the newest frame | video |
-| Copy 1 (GPU) | \`CopySubresourceRegion\` of the crop box into the recorder's own \`Screen.tex\` | video |
+| Capture | WGC \`Direct3D11CaptureFramePool::CreateFreeThreaded\`, 4 buffers (one is held), BGRA, \`SetMinUpdateInterval\` = frame/10, cursor on, border off ([capture.rs](../../crates/engine/src/platform/windows/video/capture.rs)). \`FrameArrived\` is **not** used: \`Capture::update\` calls \`TryGetNextFrame\`, drains to the newest frame | video |
+| Copy 1 (GPU) | none when the pool surface can be sampled (BGRA, SHADER_RESOURCE): the newest frame is held open and the shaders read it at the crop offset. Otherwise \`CopySubresourceRegion\` of the crop box into the recorder's own \`Screen.tex\` | video |
 | Convert | HLSL, two passes (luma, chroma) into an NV12 texture with one render target per plane. Unscaled and no layers: straight from \`Screen.tex\`; otherwise \`CopyResource\` into a scene texture first (copy 2, GPU), layers blended premultiplied ([compose.rs](../../crates/engine/src/platform/windows/video/compose.rs), shaders.hlsl) | video |
 | Encode | MFT picked by \`MFTEnum2\` with the adapter LUID; NV12 texture goes in through \`MFCreateDXGISurfaceBuffer\` and \`MFT_MESSAGE_SET_D3D_MANAGER\`; 4 NV12 slots; per-frame QP by \`CODECAPI_AVEncVideoEncodeQP\`, else \`CODECAPI_AVEncCommonQuality\`; async events drained with \`MF_EVENT_FLAG_NO_WAIT\` ([encode.rs](../../crates/engine/src/platform/windows/video/encode.rs)) | video; the encoder's own threads |
 | Wait | \`wait_until\` sleeps \`POLL\` = 300 us in a loop (encode.rs line 43 and 377), stall limit 10 s | video |
