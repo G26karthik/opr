@@ -281,7 +281,7 @@ pub struct SoftwarePath<C, E> {
 /// Where the camera is: the bounds of the layers.
 // shortcut: the camera is the only layer today (session.rs); upgrade when annotations or masks become
 // layers, so that the encoder keeps quality on the camera alone.
-fn camera_rect(layers: &[Layer]) -> Option<Rect> {
+pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
     let rects: Vec<_> = layers.iter().map(|l| Rect { x: l.x, y: l.y, w: l.image.w, h: l.image.h }).collect();
     (!rects.is_empty()).then(|| Rect::bounds(&rects))
 }

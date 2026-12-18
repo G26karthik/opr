@@ -30,6 +30,7 @@ use windows::Win32::{
 };
 
 mod ltr;
+mod roi;
 
 /// Tells hybrid-graphics drivers that this process wants the fast GPU (exported with /EXPORT).
 #[unsafe(no_mangle)]

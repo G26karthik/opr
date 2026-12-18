@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    frame::Nv12,
+    frame::{Nv12, Rect},
     platform::{
         setting_for,
         windows::{MediaFoundation, pack},
@@ -25,7 +25,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{S_FALSE, S_OK},
+        Foundation::{RECT, S_FALSE, S_OK},
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -54,6 +54,9 @@ const HIGH_PROFILE: u32 = 100;
 /// Long-term reference slots. Two cover the alt-tab case; four gave the same bytes and eight were worse
 /// on AMD (measured, docs/research/compression.md).
 const KEPT: u32 = 2;
+const NVIDIA: u32 = 0x10DE;
+/// The quantiser change over the camera: -6 gave the camera +5 dB at +30 % bytes on NVIDIA (compression.md 9.2).
+const CAMERA_DELTA: i32 = -6;
 
 /// Long-term reference frames in use: which pictures to keep and which to predict from (see `refs`).
 pub(super) struct Ltr {
@@ -89,8 +92,24 @@ pub(super) struct Encoder {
     /// Set where the hardware H.264 encoder reported long-term references; cleared for good at the first
     /// call that fails, which leaves the encoder to code every frame as usual.
     pub(super) ltr: Option<Ltr>,
+    /// The encoder was told to take a region of interest per sample (hardware H.264 on NVIDIA only: the AMD
+    /// encoder takes it and ignores it, measured; the others are not measured).
+    roi: bool,
+    camera: Option<Rect>,
+    /// The finest quantiser asked for so far; a frame coarser than it is under load.
+    pub(super) base_qp: u8,
+    /// The quantiser change over the camera.
+    pub(super) camera_delta: i32,
     _manager: Option<IMFDXGIDeviceManager>,
     _startup: MediaFoundation,
+}
+
+/// The area to code finer: the camera clipped to the picture, while `qp` is above the finest seen. At the
+/// finest the whole picture is already as good as it goes, and nothing is spent on it.
+fn camera_area(camera: Option<Rect>, size: (u32, u32), qp: u8, base_qp: u8, delta: i32) -> Option<ROI_AREA> {
+    let r = camera.filter(|_| qp > base_qp)?.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })?;
+    let (right, bottom) = (r.x.saturating_add_unsigned(r.w), r.y.saturating_add_unsigned(r.h));
+    Some(ROI_AREA { rect: RECT { left: r.x, top: r.y, right, bottom }, QPDelta: delta })
 }
 
 fn subtype(format: VideoCodec) -> GUID {
@@ -315,6 +334,11 @@ impl Encoder {
             let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
         }
         let ltr = long_term(&codec, gpu, format);
+        // Only before the output type: set later, the encoder accepts the area and ignores it (measured).
+        let roi = cqp
+            && format == VideoCodec::H264
+            && gpu.is_some_and(|g| g.vendor == NVIDIA)
+            && set(&codec, &CODECAPI_AVEncVideoROIEnabled, 1u32).is_ok();
         setup(&codec);
         unsafe {
             mft.SetOutputType(0, &media_type(subtype(format), size, fps, false).map_err(&err)?, 0).map_err(&err)?;
@@ -376,9 +400,18 @@ impl Encoder {
             duration: 10_000_000 / i64::from(fps.max(1)),
             name,
             ltr,
+            roi,
+            camera: None,
+            base_qp: u8::MAX,
+            camera_delta: CAMERA_DELTA,
             _manager: manager,
             _startup: startup,
         })
+    }
+
+    /// Where the camera is in the next frames; its region is coded finer while the quantiser is raised.
+    pub(super) fn camera(&mut self, camera: Option<Rect>) {
+        self.camera = camera;
     }
 
     #[cfg(test)]
@@ -459,6 +492,12 @@ impl Encoder {
                 eprintln!("long-term references are off: {e}");
                 self.ltr = None;
             }
+        }
+        self.base_qp = self.base_qp.min(hint.qp);
+        if let (true, Some(area)) = (self.roi, camera_area(self.camera, self.size, hint.qp, self.base_qp, self.camera_delta)) {
+            // SAFETY: ROI_AREA is plain data.
+            let bytes = unsafe { std::slice::from_raw_parts((&raw const area).cast::<u8>(), size_of::<ROI_AREA>()) };
+            unsafe { sample.SetBlob(&MFSampleExtension_ROIRectangle, bytes) }.map_err(&err)?;
         }
         unsafe {
             sample.SetSampleTime(pts / UNIT).map_err(&err)?;
@@ -601,7 +640,7 @@ impl Encoder {
             while self.events.as_ref().is_some_and(|e| e.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok()) {}
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
-        (self.credits, self.drained) = (0, false);
+        (self.credits, self.drained, self.base_qp) = (0, false, u8::MAX);
         self.flight.clear();
         self.free = (0..self.targets.len()).collect();
         Ok(())
@@ -639,6 +678,17 @@ mod tests {
         assert!(!honours(&[2000, 1900]));
         assert!(!honours(&[500, 2000]));
         assert!(!honours(&[2000]));
+    }
+
+    #[test]
+    fn the_camera_is_coded_finer_only_while_the_quantiser_is_raised() {
+        let camera = Some(Rect { x: 1800, y: 900, w: 300, h: 200 });
+        let area = |camera, qp| camera_area(camera, (1920, 1080), qp, 24, -6).map(|a| (a.rect, a.QPDelta));
+        // Clipped to the picture.
+        assert_eq!(area(camera, 30), Some((RECT { left: 1800, top: 900, right: 1920, bottom: 1080 }, -6)));
+        assert_eq!(area(camera, 24), None);
+        assert_eq!(area(None, 30), None);
+        assert_eq!(area(Some(Rect { x: 1920, y: 0, w: 10, h: 10 }), 30), None);
     }
 
     #[test]
