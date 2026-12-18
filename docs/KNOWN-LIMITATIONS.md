@@ -1,0 +1,25 @@
+# Known limitations
+
+- Builds are unsigned. Windows and macOS show the first-launch warnings described in [INSTALL.md](INSTALL.md).
+- X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
+  there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
+  recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
+- Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
+  desktop's panel: the recording is saved either way.
+- X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
+- Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
+  With the software encoder, a virtual machine with four processor threads recorded 1080p
+  with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
+- Linux sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 decoded in Windows Media Foundation, Edge and macOS AVFoundation when tested (2026-12), and plays in VLC, mpv and Android; the published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
+- macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
+  The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
+- Windows on ARM was built but never run. Real webcams, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
+- Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Troubleshooting
+
+- **The AppImage does not start.** Check that `libpipewire-0.3`, `libasound` and `fontconfig` are installed. Without FUSE, run
+  `./OPR-...AppImage --appimage-extract-and-run`.
+- **Linux: "cannot record" without a graphics-card encoder.** OPR needs OpenH264; accept the download in the app or install the system's `libopenh264` (2.6 or later).
+- **macOS refuses to open OPR.** Use **Open Anyway** in System Settings > Privacy & Security; see [INSTALL.md](INSTALL.md).
+- **Windows: "not enough memory to record".** OPR ran out of memory and says so instead of closing. In tests with a memory cap it appeared below about 116 MB; at 116 MB and above, recording worked normally (release notes of 0.1.2).

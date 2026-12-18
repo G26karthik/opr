@@ -51,7 +51,7 @@ user agrees, checked against a pinned SHA-256, and can be turned off in Settings
 provided by Cisco Systems, Inc." and Cisco's licence text are shown there (verified terms:
 docs/research/codec-licensing.md section 6). Cisco's cover is for its own binary only, so the Linux download
 no longer needs withholding for encoder code; what remains is the owner's view on the AVC patent notice for
-the downloaded binary and the Opus-in-MP4 sharing caveat (README, known limitations).
+the downloaded binary and the Opus-in-MP4 sharing caveat (README, docs/KNOWN-LIMITATIONS.md).
 
 Pool terms, Cisco's binary conditions and the options (A–D) are in docs/research/codec-licensing.md.
 

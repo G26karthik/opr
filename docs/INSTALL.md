@@ -1,0 +1,49 @@
+# Install and first start
+
+Download the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases).
+Each release has a `SHA256SUMS` file. Check your download against it:
+
+- Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
+- Compare the result with the line for your file in `SHA256SUMS`.
+
+## Windows (SmartScreen)
+
+Unzip the file and double-click `opr.exe`. There is no installer.
+
+The builds are not code-signed, so Windows shows "Windows protected your PC". Click **More info**, then
+**Run anyway**. The wording can differ between Windows versions. Windows on ARM builds (`-arm64`) were built but never run.
+
+## macOS (Gatekeeper)
+
+Open the `.dmg` and drag OPR into Applications. The builds are not notarised by Apple, so macOS blocks the first launch.
+
+1. Open OPR once. macOS refuses to open it.
+2. Open **System Settings > Privacy & Security**, scroll down to the message about OPR, and click
+   **Open Anyway**. The button stays available for about an hour after the first attempt.
+3. Enter your password. macOS asks again on the next start.
+
+Apple removed the older right-click > Open shortcut in macOS Sequoia, so use the settings page.
+If you are comfortable in Terminal, `xattr -dr com.apple.quarantine /Applications/OPR.app` does the same.
+
+Then allow **Screen Recording** when macOS asks. macOS asks for the camera and microphone the first time OPR uses them.
+A new version of OPR has to be allowed again, because the builds have no Apple developer certificate.
+
+## Linux
+
+Run `chmod +x OPR-*.AppImage`, then start the file.
+
+The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer. It started on Ubuntu 24.04 without
+extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it with
+`./OPR-...AppImage --appimage-extract-and-run`.
+
+OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
+does not start without them. On Wayland the desktop asks you to choose what to share the first time; OPR keeps
+that choice for later runs (pick "Choose again in the system dialog" to change it), and the Window and Area tabs
+are not offered.
+
+Video is encoded with VA-API (Intel, AMD), then NVENC (NVIDIA), then OpenH264. See
+[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) for the OpenH264 download and for sound in Opus.
+
+## Where recordings go
+
+The `OPR` folder inside your Videos folder.
