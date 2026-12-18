@@ -460,7 +460,8 @@ mod tests {
         let disk = Disk { data: Rc::default(), room: Rc::new(Cell::new(usize::MAX)), pos: 0, syncs: syncs.clone() };
         let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
         for i in 0..25 * 25 {
-            let mut au = if i % 25 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };
+            let mut au =
+                if i % 25 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };
             au.extend([0, 0, 0, 1, if i % 25 == 0 { 0x65 } else { 0x41 }, 0x55]);
             w.video(&VideoPacket { pts: i * 40_000_000, key: i % 25 == 0, data: au }).unwrap();
         }
