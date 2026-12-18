@@ -589,3 +589,27 @@ End to end (`ltr_end_to_end`: real `Scheduler` at Automatic, the product's `Refs
 The scheduler picks the quantiser, so the two runs are not at one quality; the run with references is also the higher PSNR one. AMD saves on every second return only (the rule above). Thumbnail cost (64x18 luma, 18 one-row copies into a staging texture and a map): 1.4 ms per look on the AMD device and 2.9 ms on NVIDIA in a debug build, so a look is made only on a big change (more than 1/64 of the picture) and once when a picture has been stable for 5 frames, and at most 4 times in a row during continuous motion.
 
 Not measured: Intel (no hardware here), real screen content, the CPU (software) MFT, more than 2 slots in the product, the effect on a recording of a normal Automatic session on the AMD MFT with video playing.
+
+## 11. Quantiser and bytes at 2160p against 1080p (physical hardware, synthetic scenes, 2026-12-19)
+
+Question: does Automatic spend too many bytes at native 4K or high DPI (base QP 24 at every size, cap linear in pixels)? Method: the offline MFT test (`OPR_OFFLINE_SIZE`, `crates/bench/scripts/offline.py`) with the real scheduler, Automatic, 30 fps, 8 s clips; scenes scale with `sc(h) = h/1080`, so a 2160 render is a high-DPI screen. AMD Radeon 780M and NVIDIA RTX 4060 Laptop (test exe exporting `NvOptimusEnablement`). kbit/s, edge-SSIM of the decoded stream, one run per cell:
+
+| scene | AMD 1080 | AMD 2160 | NVIDIA 1080 | NVIDIA 2160 |
+|---|---|---|---|---|
+| staticdoc | 60.0, .99736 | 128.4, .99805 | 59.8, .99745 | 127.9, .99802 |
+| codetyping | 68.7, .99356 | 155.0, .99685 | 69.0, .99389 | 153.7, .99688 |
+| slides | 63.9, .99420 | 163.0, .99482 | 65.3, .99484 | 166.0, .99540 |
+| browserscroll | 1079.5, .99580 | 3491.2, .99467 | 339.3, .99645 | 2186.9, .99465 |
+| rapidmotion | 2202.9, .96974 | 8259.3, .96890 | 1953.3, .97122 | 7190.2, .97217 |
+
+2160 costs 2.1 to 2.5 times the bytes on still content and 3.2 to 6.4 times on moving content, for the same or a slightly higher edge-SSIM on still scenes and a slightly lower one on scrolling. The caps are not reached: the highest rate seen is 14.0 Mbit/s (rapidmotion, 2160p60) against 49.8 at 0.1 bit per pixel, so a sublinear cap changes nothing on these scenes; no heavy-motion scene at 4K was measured, so the cap itself is untested.
+
+Variant tried: base QP raised at 2160 (a temporary switch in `Scheduler::new`, removed again), QP +2 / +4 / +6, bytes against base 24:
+
+| scene | AMD +2 | AMD +4 | AMD +6 | NVIDIA +2 | NVIDIA +4 |
+|---|---|---|---|---|---|
+| codetyping | -11 %, -.0014 | -20 %, -.0033 | -29 %, -.0065 | -13 %, -.0011 | -24 %, -.0035 |
+| browserscroll | -17 %, -.0018 | -30 %, -.0034 | -39 %, -.0057 | -17 %, -.0016 | -29 %, -.0033 |
+| rapidmotion | -8 %, -.0052 | -18 %, -.0116 | -23 %, -.0197 | -7 %, -.0040 | -15 %, -.0090 |
+
+(change in bytes, change in edge-SSIM.) The variant only moves along one rate-quality curve: every 2 QP buys 10 to 17 % of bytes and costs 0.001 to 0.005 SSIM, and no single offset equals the 1080 quality on every scene (+4 matches it on codetyping, .99352 against .99356, but leaves browserscroll at .99081 against .99613 on AMD and staticdoc at .99602 against .99736). That is a choice of quality, not a gain beyond noise, so Automatic is **unchanged**. Not measured: how the 2160 pictures look on a 4K display, real screen content, HEVC.
