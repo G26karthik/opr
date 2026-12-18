@@ -11,6 +11,7 @@ mod preview;
 mod sck;
 mod screen;
 mod shell;
+mod surface;
 
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};

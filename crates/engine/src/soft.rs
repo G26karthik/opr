@@ -202,6 +202,24 @@ impl Canvas {
         }
     }
 
+    /// The screen as ScreenCaptureKit rendered it, already NV12 at the output size (each plane with its row stride),
+    /// with `layers` blended in. Rows are copied as they are: no conversion, and no stale tracking since every call
+    /// overwrites the whole picture.
+    pub fn compose_nv12(&mut self, luma: (&[u8], usize), chroma: (&[u8], usize), layers: &[Layer]) -> &Nv12 {
+        let w = self.comp.w as usize;
+        let rows = self.comp.h as usize;
+        let (dst_y, dst_uv) = self.comp.planes_mut();
+        for (dst, (src, stride), rows) in [(dst_y, luma, rows), (dst_uv, chroma, rows / 2)] {
+            for (d, s) in dst.chunks_exact_mut(w).zip(src.chunks(stride)).take(rows) {
+                d.copy_from_slice(&s[..w]);
+            }
+        }
+        for layer in layers {
+            blend::blend(&mut self.comp, layer);
+        }
+        &self.comp
+    }
+
     /// The screen with `layers` blended in, in order.
     pub fn compose(&mut self, layers: &[Layer]) -> &Nv12 {
         // Only what the last frame's layers and the new screen content touched needs restoring.
@@ -330,6 +348,19 @@ mod tests {
                 assert!(worst == 0, "{w}x{h} {r:?} off by {worst}");
             }
         }
+    }
+
+    #[test]
+    fn nv12_screen_is_copied_without_its_row_padding() {
+        let (w, h, pad) = (6, 4, 10);
+        let rows = |n: usize, fill: u8| -> Vec<u8> {
+            (0..n).flat_map(|r| (0..pad).map(move |c| if c < w { fill + r as u8 } else { 0xEE })).collect()
+        };
+        let mut canvas = Canvas::new(w as u32, h as u32);
+        let got = canvas.compose_nv12((&rows(h, 20), pad), (&rows(h / 2, 100), pad), &[]);
+        let want: Vec<u8> =
+            (0..h).flat_map(|r| [20 + r as u8; 6]).chain((0..h / 2).flat_map(|r| [100 + r as u8; 6])).collect();
+        assert_eq!(got.data, want);
     }
 
     #[test]

@@ -1,12 +1,17 @@
 //! Screens: what can be captured, and the ScreenCaptureKit capture that feeds the CPU path.
 
 use super::sck::{self, Stream};
+use super::{
+    Unchecked,
+    encoder::{IN_FLIGHT, VideoToolbox},
+    surface::SurfacePath,
+};
 use crate::{
     Error, Result,
     frame::{FrameView, Image, PixelFormat, Rect},
     platform::{
         Display, Source, VideoRequest, Window, locate,
-        macos_logic::{capture_size, from_appkit, pixels, region_points},
+        macos_logic::{capture_size, from_appkit, pixels, queue_depth, region_points, surface_capture},
     },
     pointer::{LEFT, RIGHT},
     soft::SoftwarePath,
@@ -14,15 +19,16 @@ use crate::{
 };
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::NSEvent;
-use objc2_core_foundation::{CFDictionary, CFNumber, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB,
+    kCGDisplayStreamYCbCrMatrix_ITU_R_709_2,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
-    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
-    kCVPixelFormatType_32BGRA,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{
@@ -38,6 +44,8 @@ use std::{
 /// consumer and one is being read, so more than three only adds memory.
 const QUEUE_DEPTH: isize = 4;
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the surface path waits for its first picture before the BGRA path takes over.
+const SURFACE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn displays() -> Result<Vec<Display>> {
     let content = sck::content()?;
@@ -82,7 +90,7 @@ pub fn windows() -> Result<Vec<Window>> {
 pub fn screenshot(display: &str) -> Result<Image> {
     let content = sck::content()?;
     let target = Target::resolve(&Source::Display(display.into()), &content)?;
-    let mut capture = SckCapture::open(&target, target.pixels, 30, false)?;
+    let mut capture = SckCapture::open(&target, target.pixels, 30, false, false)?;
     let deadline = Instant::now() + SCREENSHOT_TIMEOUT;
     loop {
         let mut image = None;
@@ -111,14 +119,21 @@ pub fn open_video(req: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let content = sck::content()?;
     let target = Target::resolve(&req.source, &content)?;
     let (w, h) = output_size(target.pixels, req.quality, req.resolution, req.software);
-    let capture = SckCapture::open(&target, capture_size(target.pixels, (w, h)), req.fps, req.cursor)?;
-    let encoder = super::encoder::VideoToolbox::new((w, h), req.fps, req.software)?;
+    let size = capture_size(target.pixels, (w, h));
+    let encoder = VideoToolbox::new((w, h), req.fps, req.software)?;
+    if surface_capture(size, (w, h)) {
+        // Any failure here, or no picture in time, leaves the BGRA path below, which reports its own errors.
+        if let Ok((capture, first)) = SckCapture::open_surface(&target, size, req.fps, req.cursor) {
+            return Ok(Box::new(SurfacePath::new(capture, first, encoder, (w, h))));
+        }
+    }
+    let capture = SckCapture::open(&target, size, req.fps, req.cursor, false)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
 }
 
 /// An encoder for the camera's own file.
 pub fn camera_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
-    Ok(Box::new(super::encoder::VideoToolbox::new(size, fps, false)?))
+    Ok(Box::new(VideoToolbox::new(size, fps, false)?))
 }
 
 /// What a stream captures: a filter, the part of it to show, and that part's size in pixels.
@@ -234,10 +249,12 @@ fn scale_of(display: &SCDisplay) -> f64 {
     pixel_size(display).0 as f64 / unsafe { display.width() }.max(1) as f64
 }
 
-/// The newest picture, copied out of ScreenCaptureKit's surface as soon as it arrives, so that the
-/// surface returns to the pool at once and nothing here depends on the consumer's pace.
+/// The newest picture. BGRA frames are copied out of ScreenCaptureKit's surface as soon as they arrive, so that the
+/// surface returns to the pool at once and nothing here depends on the consumer's pace. NV12 frames are kept as
+/// they are (a reference, no copy); the stream's queue depth leaves room for that.
 #[derive(Default)]
 struct Slot {
+    surface: Option<Unchecked<CFRetained<CVPixelBuffer>>>,
     pixels: Vec<u8>,
     size: (u32, u32),
     stride: usize,
@@ -252,16 +269,25 @@ pub struct SckCapture {
 }
 
 impl SckCapture {
-    fn open(target: &Target, size: (u32, u32), fps: u32, cursor: bool) -> Result<Self> {
+    /// `surface`: NV12 frames kept as they are, for the encoder to read; otherwise BGRA copied into memory.
+    fn open(target: &Target, size: (u32, u32), fps: u32, cursor: bool, surface: bool) -> Result<Self> {
         let config = unsafe { SCStreamConfiguration::new() };
         unsafe {
             config.setWidth(size.0 as usize);
             config.setHeight(size.1 as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
+            if surface {
+                // The encoder session takes video-range 420v tagged BT.709 (see `VideoToolbox::new`); the same
+                // format and matrix here make the surface a valid input as it is.
+                config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+                config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+                config.setQueueDepth(queue_depth(IN_FLIGHT));
+            } else {
+                config.setPixelFormat(kCVPixelFormatType_32BGRA);
+                config.setQueueDepth(QUEUE_DEPTH);
+            }
             // The pipeline assumes sRGB; the default would be the display's own colour space.
             config.setColorSpaceName(kCGColorSpaceSRGB);
             config.setMinimumFrameInterval(CMTime::new(1, fps.max(1) as i32));
-            config.setQueueDepth(QUEUE_DEPTH);
             config.setShowsCursor(cursor);
             if let Some(rect) = target.source_rect {
                 config.setSourceRect(rect);
@@ -274,9 +300,38 @@ impl SckCapture {
             &config,
             &[(SCStreamOutputType::Screen, "opr.screen")],
             || Error::SourceClosed,
-            move |sample, _| store(&sink, sample),
+            move |sample, _| store(&sink, sample, surface.then_some(size)),
         )?;
         Ok(Self { slot, spare: Vec::new(), stream })
+    }
+
+    /// Opens an NV12 stream and waits for its first picture, which proves that the format and size were honoured.
+    fn open_surface(
+        target: &Target,
+        size: (u32, u32),
+        fps: u32,
+        cursor: bool,
+    ) -> Result<(Self, Unchecked<CFRetained<CVPixelBuffer>>)> {
+        let mut capture = Self::open(target, size, fps, cursor, true)?;
+        let deadline = Instant::now() + SURFACE_TIMEOUT;
+        loop {
+            if let Some(first) = capture.surface()? {
+                return Ok((capture, first));
+            }
+            if Instant::now() > deadline {
+                return Err(Error::platform("Capturing the screen", "no NV12 picture arrived"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The picture that arrived since the last call, if any.
+    pub(super) fn surface(&mut self) -> Result<Option<Unchecked<CFRetained<CVPixelBuffer>>>> {
+        if let Some(e) = self.stream.failure() {
+            return Err(e);
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(slot.surface.take().filter(|_| std::mem::take(&mut slot.fresh)))
     }
 }
 
@@ -307,11 +362,26 @@ impl CpuCapture for SckCapture {
 }
 
 /// Runs on ScreenCaptureKit's queue for every sample buffer.
-fn store(slot: &Mutex<Slot>, sample: &CMSampleBuffer) {
+/// `surface` is the size of the NV12 pictures to keep, or `None` to copy BGRA ones.
+fn store(slot: &Mutex<Slot>, sample: &CMSampleBuffer, surface: Option<(u32, u32)>) {
     // Idle means that nothing changed; blank, suspended and stopped frames carry no picture.
     if let Some(SCFrameStatus::Idle | SCFrameStatus::Blank | SCFrameStatus::Suspended | SCFrameStatus::Stopped) =
         frame_status(sample)
     {
+        return;
+    }
+    if let Some(want) = surface {
+        // SAFETY: plain reads of the sample's buffer, which the slot then keeps a reference to.
+        unsafe {
+            let Some(image) = sample.image_buffer() else { return };
+            let size = (CVPixelBufferGetWidth(&image) as u32, CVPixelBufferGetHeight(&image) as u32);
+            if CVPixelBufferGetPixelFormatType(&image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                && size == want
+            {
+                let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                (slot.surface, slot.fresh) = (Some(Unchecked(image)), true);
+            }
+        }
         return;
     }
     // SAFETY: the pixel buffer belongs to the sample buffer and stays valid for this call; its
