@@ -18,6 +18,8 @@ use std::{
     cell::{Cell, RefCell},
     io::Read,
     rc::Rc,
+    sync::LazyLock,
+    time::{Duration, Instant},
 };
 use windows::Win32::{
     Graphics::{
@@ -33,8 +35,15 @@ mod ltr;
 #[unsafe(no_mangle)]
 pub static NvOptimusEnablement: u32 = 1;
 
-const SIZE: (u32, u32) = (1920, 1080);
-const FPS: u32 = 30;
+/// The picture size and the rate: 1080p30 unless OPR_OFFLINE_SIZE (WxH) and OPR_OFFLINE_FPS say otherwise.
+static SIZE: LazyLock<(u32, u32)> = LazyLock::new(|| {
+    std::env::var("OPR_OFFLINE_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or((1920, 1080))
+});
+static FPS: LazyLock<u32> =
+    LazyLock::new(|| std::env::var("OPR_OFFLINE_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
 
 /// The picture the harness has handed over and `update` has not taken yet.
 type Pending = Rc<RefCell<Option<Vec<u8>>>>;
@@ -116,7 +125,7 @@ impl VideoPath for Hardware {
     }
 
     fn size(&self) -> (u32, u32) {
-        SIZE
+        *SIZE
     }
 
     fn name(&self) -> String {
@@ -136,16 +145,18 @@ fn hardware(vendor: u32, pending: Pending, codec: VideoCodec) -> Hardware {
 }
 
 fn hardware_with(vendor: u32, pending: Pending, codec: VideoCodec, setup: &dyn Fn(&ICodecAPI)) -> Hardware {
+    // OPR_OFFLINE_CHEAPER=1 opens the encoder without its effort setting, to measure what the setting costs.
+    let cheaper = std::env::var("OPR_OFFLINE_CHEAPER").is_ok_and(|v| v == "1");
     let adapter = adapter(vendor).expect("there is an adapter of this vendor");
     let gpu = Gpu::on(&adapter).unwrap();
-    let mut encoder = Encoder::open_with(Some(&gpu), codec, SIZE, FPS, false, setup).unwrap();
+    let mut encoder = Encoder::open_with(Some(&gpu), codec, *SIZE, *FPS, cheaper, setup).unwrap();
     encoder.test().unwrap();
-    let composer = Composer::new(&gpu, SIZE).unwrap();
+    let composer = Composer::new(&gpu, *SIZE).unwrap();
     let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    let tex = compose::texture(&gpu.dev, SIZE, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None).unwrap();
+    let tex = compose::texture(&gpu.dev, *SIZE, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None).unwrap();
     let mut srv = None;
     unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
-    let screen = capture::Screen::whole(tex, srv, SIZE);
+    let screen = capture::Screen::whole(tex, srv, *SIZE);
     Hardware { encoder, composer, screen, gpu, pending, fresh: true, previous: Vec::new(), change: None }
 }
 
@@ -169,12 +180,12 @@ fn offline() {
         "amd" => Box::new(hardware(0x1002, pending.clone(), codec)),
         "nvidia" => Box::new(hardware(0x10DE, pending.clone(), codec)),
         "soft" => {
-            let encoder = cpu::SoftMft::open(SIZE, FPS).unwrap();
+            let encoder = cpu::SoftMft::open(*SIZE, *FPS).unwrap();
             Box::new(SoftwarePath::new(Feed(pending.clone()), encoder, SIZE.0, SIZE.1))
         }
         other => panic!("encoder {other}"),
     };
-    let mut scheduler = Scheduler::new(quality, SIZE, FPS);
+    let mut scheduler = Scheduler::new(quality, *SIZE, *FPS);
     let spent = Cell::new(0);
     let mut packets: Vec<VideoPacket> = Vec::new();
     let mut hints = Vec::new();
@@ -185,6 +196,7 @@ fn offline() {
     };
     let (mut now_picture, mut last_picture) =
         (vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize], vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize]);
+    let mut spent_encoding = Duration::ZERO;
     let mut stdin = std::io::stdin().lock();
     for tick in 0.. {
         if stdin.read_exact(&mut now_picture).is_err() {
@@ -196,14 +208,18 @@ fn offline() {
             std::mem::swap(&mut now_picture, &mut last_picture);
         }
         let change = path.update().unwrap();
-        let pts = tick * 1_000_000_000 / i64::from(FPS);
+        let pts = tick * 1_000_000_000 / i64::from(*FPS);
         if let Some(hint) = scheduler.tick(pts, change, false) {
+            let start = Instant::now();
             path.encode(&[], pts, hint, &mut sink).unwrap();
+            spent_encoding += start.elapsed();
             scheduler.spent(spent.take());
             hints.push(hint);
         }
     }
+    let start = Instant::now();
     path.finish(&mut sink).unwrap();
+    spent_encoding += start.elapsed();
     let name = path.name();
     drop(sink);
     assert_eq!(packets.len(), hints.len(), "one packet per frame");
@@ -217,7 +233,13 @@ fn offline() {
         .map(|(p, h)| format!("{},{},{},{}", p.pts, p.data.len(), u8::from(p.key), h.qp))
         .collect();
     std::fs::write(format!("{out}.csv"), format!("pts,bytes,key,qp\n{}\n", rows.join("\n"))).unwrap();
-    println!("{name}: {} frames, {} bytes", packets.len(), packets.iter().map(|p| p.data.len()).sum::<usize>());
+    // Wall time of encode and finish per frame: what the encoder (and the drawing before it) needs when it is fed flat out.
+    let ms = spent_encoding.as_secs_f64() * 1000.0 / packets.len() as f64;
+    println!(
+        "{name}: {} frames, {} bytes, {ms:.2} ms per frame",
+        packets.len(),
+        packets.iter().map(|p| p.data.len()).sum::<usize>()
+    );
 }
 
 /// One noisy picture at QP 16 and at QP 40 through the real path of each encoder of this machine: when the
@@ -229,7 +251,7 @@ fn the_quantiser_changes_the_size() {
         let pending = Pending::default();
         let mut path: Box<dyn VideoPath> = match which {
             "soft" => {
-                let encoder = cpu::SoftMft::open(SIZE, FPS).unwrap();
+                let encoder = cpu::SoftMft::open(*SIZE, *FPS).unwrap();
                 Box::new(SoftwarePath::new(Feed(pending.clone()), encoder, SIZE.0, SIZE.1))
             }
             _ if adapter(0x1002).is_none() => {

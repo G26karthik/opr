@@ -26,6 +26,8 @@ const SEGMENT: usize = 30;
 const SEGMENTS: usize = 6;
 const QP: u8 = 26;
 const N: usize = SEGMENT * SEGMENTS;
+const SIZE: (u32, u32) = (1920, 1080);
+const FPS: u32 = 30;
 const W: usize = SIZE.0 as usize;
 const H: usize = SIZE.1 as usize;
 

@@ -47,7 +47,8 @@ const POLL: Duration = Duration::from_micros(300);
 /// 100 ns units per nanosecond.
 const UNIT: i64 = 100;
 const BT709: u32 = 1;
-/// The pixel rate (1080p60) up to which the encoders were measured to stay real time with the effort below.
+/// The pixel rate (1080p60) up to which the software encoder was measured to stay real time with the
+/// effort below. The hardware encoders were measured to 2160p60 and need no limit (windows.md, G).
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
 /// Long-term reference slots. Two cover the alt-tab case; four gave the same bytes and eight were worse
@@ -211,7 +212,7 @@ fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windo
 
 /// How much work an encoder may spend per frame (AVEncCommonQualityVsSpeed, 0..=100): at the same
 /// quantiser it makes smaller files of the same quality (docs/research/windows.md, section G). Each
-/// value is the cheapest setting of the best band measured; `None` leaves an encoder at its default.
+/// value is the cheapest setting of the best band measured (at 1080p60, and 1440p60 to 2160p60 on AMD and NVIDIA); `None` leaves an encoder at its default.
 fn effort(gpu: Option<&Gpu>) -> Option<u32> {
     match gpu.map(|g| g.vendor) {
         Some(0x1002) => Some(66),  // AMD: -11 % on scrolling
@@ -309,7 +310,8 @@ impl Encoder {
         }
         // Only the scheduler makes key frames.
         let _ = set(&codec, &CODECAPI_AVEncMPVGOPSize, u32::MAX);
-        if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET && !cheaper) {
+        let real_time = gpu.is_some() || size.0 * size.1 * fps <= EFFORT_BUDGET;
+        if let (Some(effort), true) = (effort(gpu), real_time && !cheaper) {
             let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
         }
         let ltr = long_term(&codec, gpu, format);
