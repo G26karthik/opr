@@ -117,13 +117,15 @@ impl Window {
             .map_err(|e| e.to_string())?;
             let screen = GetDC(Some(hwnd));
             let memory = CreateCompatibleDC(Some(screen));
-            let mut info = BITMAPINFO::default();
-            info.bmiHeader = BITMAPINFOHEADER {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: size.0,
                 biHeight: -size.1, // top-down
                 biPlanes: 1,
                 biBitCount: 32,
+                ..Default::default()
+                },
                 ..Default::default()
             };
             let mut bits = ptr::null_mut();

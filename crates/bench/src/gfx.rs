@@ -88,6 +88,7 @@ pub fn fbm(seed: u64, x: f32, y: f32, oct: u32) -> f32 {
 }
 pub struct Rng(pub u64);
 impl Rng {
+    #[allow(clippy::should_implement_trait)] // Rng is not an Iterator; renaming would touch every call site
     pub fn next(&mut self) -> u64 {
         self.0 = splitmix(self.0);
         self.0
@@ -114,7 +115,7 @@ pub struct Img {
 impl Img {
     pub fn new(w: i32, h: i32, c: Rgb) -> Img {
         let mut d = vec![255u8; (w * h * 4) as usize];
-        for p in d.chunks_exact_mut(4) {
+        for p in d.as_chunks_mut::<4>().0 {
             p[0] = c[2];
             p[1] = c[1];
             p[2] = c[0];
@@ -151,7 +152,7 @@ impl<'a> Canvas<'a> {
         let px = [c[2], c[1], c[0], 255];
         for y in r.y..r.y + r.h {
             let o = y as usize * self.stride + r.x as usize * 4;
-            for p in self.d[o..o + r.w as usize * 4].chunks_exact_mut(4) {
+            for p in self.d[o..o + r.w as usize * 4].as_chunks_mut::<4>().0 {
                 p.copy_from_slice(&px);
             }
         }
@@ -161,7 +162,7 @@ impl<'a> Canvas<'a> {
         let a = a as u32;
         for y in r.y..r.y + r.h {
             let o = y as usize * self.stride + r.x as usize * 4;
-            for p in self.d[o..o + r.w as usize * 4].chunks_exact_mut(4) {
+            for p in self.d[o..o + r.w as usize * 4].as_chunks_mut::<4>().0 {
                 p[0] = mix(p[0], c[2], a);
                 p[1] = mix(p[1], c[1], a);
                 p[2] = mix(p[2], c[0], a);
