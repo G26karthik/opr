@@ -52,8 +52,10 @@ pub(super) fn texture(
         BindFlags: bind.0 as u32,
         ..Default::default()
     };
+    // NV12 rows are a byte per pixel; its chroma plane follows the luma plane.
+    let pitch = if format == DXGI_FORMAT_NV12 { w } else { w * 4 };
     let data =
-        init.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr().cast(), SysMemPitch: w * 4, SysMemSlicePitch: 0 });
+        init.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr().cast(), SysMemPitch: pitch, SysMemSlicePitch: 0 });
     let mut tex = None;
     unsafe { dev.CreateTexture2D(&desc, data.as_ref().map(std::ptr::from_ref), Some(&mut tex)) }
         .map_err(fail("Creating a texture"))?;
@@ -73,8 +75,9 @@ fn view(dev: &ID3D11Device, tex: &ID3D11Texture2D, format: DXGI_FORMAT) -> Resul
 }
 
 impl Target {
-    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
-        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, None)?;
+    /// `init` is an NV12 picture to start with.
+    pub fn new(gpu: &Gpu, size: (u32, u32), init: Option<&[u8]>) -> Result<Self> {
+        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, init)?;
         // Y and UV are separate planes of one texture, rendered as R8 and R8G8.
         let (luma, chroma) =
             (view(&gpu.dev, &tex, DXGI_FORMAT_R8_UNORM)?, view(&gpu.dev, &tex, DXGI_FORMAT_R8G8_UNORM)?);
@@ -380,7 +383,7 @@ mod tests {
         let mut srv = None;
         unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
         let screen = Screen { tex, srv, size };
-        let target = Target::new(&gpu, out).expect("WARP renders to NV12");
+        let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
         Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();

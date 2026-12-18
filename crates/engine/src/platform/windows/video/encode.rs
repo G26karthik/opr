@@ -22,6 +22,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::{S_FALSE, S_OK},
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -29,11 +30,14 @@ use windows::{
             Variant::VARIANT,
         },
     },
-    core::{GUID, Interface},
+    core::{GUID, HRESULT, Interface},
 };
 
 /// Textures that can be at the encoder at once, plus the one being drawn.
 const SLOTS: usize = 4;
+/// The quantisers of the self-check in `test`: the scheduler's finest, and one well into its range under load.
+const FINE_QP: u8 = 16;
+const COARSE_QP: u8 = 40;
 /// How long a stalled encoder is waited for.
 const STALL: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_micros(300);
@@ -98,6 +102,38 @@ fn candidates(gpu: Option<&Gpu>) -> Result<Vec<IMFActivate>> {
 fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) -> windows::core::Result<()> {
     unsafe { codec.SetValue(key, &value.into()) }
 }
+
+/// The encoder may take a quantiser per frame: it supports the property (only S_OK says so) and does not
+/// say it is fixed. E_NOTIMPL from IsModifiable is no answer: the AMD encoder gives it and follows the
+/// quantiser (measured), so only S_FALSE rules it out.
+fn quantiser_usable(supported: HRESULT, modifiable: HRESULT) -> bool {
+    supported == S_OK && modifiable != S_FALSE
+}
+
+/// The quantiser changed the size, as one tells at a glance: the sizes of one picture at a fine, then a
+/// coarse quantiser. An encoder that takes the property and ignores it gives sizes that stay alike.
+fn honours(sizes: &[usize]) -> bool {
+    matches!(sizes, [fine, coarse, ..] if *fine > coarse * 3 / 2)
+}
+
+/// A picture that is expensive to encode where it is noise and nothing elsewhere: it exposes a quantiser
+/// that is ignored, in a corner small enough to keep `test` quick.
+fn busy((w, h): (u32, u32)) -> Nv12 {
+    let mut picture = Nv12::new(w, h);
+    let mut x = 0x9E37_79B9u32;
+    for row in picture.data.chunks_mut(w as usize).take(h.min(256) as usize) {
+        for luma in row.iter_mut().take(256) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *luma = (x >> 24) as u8;
+        }
+    }
+    picture
+}
+
+/// Added to the name when the encoder steers by a quality level because it does not follow the quantiser.
+pub(super) const QUALITY_SCALE: &str = ", quality scale";
 
 fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windows::core::Result<IMFMediaType> {
     unsafe {
@@ -208,7 +244,14 @@ impl Encoder {
             mft.SetOutputType(0, &media_type(MFVideoFormat_H264, size, fps, false).map_err(&err)?, 0).map_err(&err)?;
             mft.SetInputType(0, &media_type(MFVideoFormat_NV12, size, fps, true).map_err(&err)?, 0).map_err(&err)?;
         }
-        let cqp = cqp && set(&codec, &CODECAPI_AVEncVideoEncodeQP, 26u64).is_ok();
+        let (supported, modifiable) = unsafe {
+            // The wrapper turns S_FALSE ("not supported") into Ok, so the answer is read raw.
+            let supported =
+                (Interface::vtable(&codec).IsSupported)(Interface::as_raw(&codec), &CODECAPI_AVEncVideoEncodeQP);
+            (supported, codec.IsModifiable(&CODECAPI_AVEncVideoEncodeQP))
+        };
+        let cqp =
+            cqp && quantiser_usable(supported, modifiable) && set(&codec, &CODECAPI_AVEncVideoEncodeQP, 26u64).is_ok();
         let info = unsafe { mft.GetOutputStreamInfo(0) }.map_err(&err)?;
         let provided = MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0;
         let out = if info.dwFlags & provided as u32 != 0 {
@@ -226,8 +269,10 @@ impl Encoder {
         let mut targets = Vec::new();
         let mut samples = Vec::new();
         if let Some(gpu) = gpu {
+            // The pictures of `test`, which compares the sizes of two quantisers on them.
+            let busy = busy(size);
             for _ in 0..SLOTS {
-                let target = Target::new(gpu, size)?;
+                let target = Target::new(gpu, size, Some(&busy.data))?;
                 let buffer =
                     unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false) }.map_err(&err)?;
                 unsafe { buffer.SetCurrentLength(size.0 * size.1 * 3 / 2) }.map_err(&err)?;
@@ -407,26 +452,37 @@ impl Encoder {
         Ok(true)
     }
 
-    /// Encodes test frames and checks that packets come out, then returns to the state of a new encoder.
+    /// Encodes test frames and checks that packets come out and that the quantiser changes their size,
+    /// then returns to the state of a new encoder. The first two frames are one picture at a fine and a
+    /// coarse quantiser; an encoder that ignores the quantiser steers by a quality level from here on.
     pub fn test(&mut self) -> Result<()> {
-        let mut packets = 0;
-        let mut sink = |_: VideoPacket| {
-            packets += 1;
+        let mut sizes = Vec::new();
+        let mut sink = |p: VideoPacket| {
+            sizes.push(p.data.len());
             Ok(())
         };
-        let hint = FrameHint { key: true, qp: 30 };
+        let hint = |i: i64| FrameHint { key: true, qp: [FINE_QP, COARSE_QP].get(i as usize).copied().unwrap_or(30) };
         if self.is_hardware() {
             // As many as are ever in flight: an encoder that wants more before it answers would stall.
             for i in 0..SLOTS as i64 {
                 self.acquire(&mut sink)?;
-                self.submit(i * self.duration * UNIT, hint, &mut sink)?;
+                self.submit(i * self.duration * UNIT, hint(i), &mut sink)?;
             }
         } else {
-            self.submit_memory(&Nv12::new(self.size.0, self.size.1), 0, hint, &mut sink)?;
+            let picture = busy(self.size);
+            for i in 0..2 {
+                self.submit_memory(&picture, i * self.duration * UNIT, hint(i), &mut sink)?;
+            }
         }
         self.finish(&mut sink)?;
-        if packets == 0 {
+        if sizes.is_empty() {
             return Err(Error::platform("Starting the H.264 encoder", "it accepted a picture and returned nothing"));
+        }
+        if self.cqp && !honours(&sizes) {
+            self.cqp = false;
+        }
+        if !self.cqp {
+            self.name.push_str(QUALITY_SCALE);
         }
         let err = fail("Starting the H.264 encoder");
         unsafe {
@@ -454,6 +510,26 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_yes_to_the_quantiser_counts() {
+        let (yes, no, unknown) = (HRESULT(0), HRESULT(1), HRESULT(0x80004001u32 as i32));
+        assert!(quantiser_usable(yes, yes));
+        // The AMD encoder answers E_NOTIMPL here and still follows the quantiser (measured).
+        assert!(quantiser_usable(yes, unknown));
+        assert!(!quantiser_usable(yes, no));
+        // S_FALSE and E_NOTIMPL both mean "not supported", and the crate folds S_FALSE into Ok.
+        assert!(!quantiser_usable(no, yes));
+        assert!(!quantiser_usable(unknown, yes));
+    }
+
+    #[test]
+    fn a_quantiser_that_is_ignored_leaves_the_sizes_alike() {
+        assert!(honours(&[2000, 500]));
+        assert!(!honours(&[2000, 1900]));
+        assert!(!honours(&[500, 2000]));
+        assert!(!honours(&[2000]));
+    }
 
     #[test]
     fn quality_follows_the_measured_quantisers() {

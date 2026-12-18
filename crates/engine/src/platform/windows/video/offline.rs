@@ -92,12 +92,15 @@ impl VideoPath for Hardware {
     }
 }
 
-fn hardware(vendor: u32, pending: Pending) -> Hardware {
+fn adapter(vendor: u32) -> Option<IDXGIAdapter1> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.unwrap();
-    let adapter: IDXGIAdapter1 = (0..)
+    (0..)
         .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
         .find(|a| unsafe { a.GetDesc1() }.unwrap().VendorId == vendor)
-        .expect("there is an adapter of this vendor");
+}
+
+fn hardware(vendor: u32, pending: Pending) -> Hardware {
+    let adapter = adapter(vendor).expect("there is an adapter of this vendor");
     let gpu = Gpu::on(&adapter).unwrap();
     let mut encoder = Encoder::open(Some(&gpu), SIZE, FPS, false).unwrap();
     encoder.test().unwrap();
@@ -177,4 +180,51 @@ fn offline() {
         .collect();
     std::fs::write(format!("{out}.csv"), format!("pts,bytes,key,qp\n{}\n", rows.join("\n"))).unwrap();
     println!("{name}: {} frames, {} bytes", packets.len(), packets.iter().map(|p| p.data.len()).sum::<usize>());
+}
+
+/// One noisy picture at QP 16 and at QP 40 through the real path of each encoder of this machine: when the
+/// encoder says it follows the quantiser, the finer one must come out clearly larger.
+#[test]
+fn the_quantiser_changes_the_size() {
+    init_com();
+    for which in ["amd", "soft"] {
+        let pending = Pending::default();
+        let mut path: Box<dyn VideoPath> = match which {
+            "soft" => {
+                let encoder = cpu::SoftMft::open(SIZE, FPS).unwrap();
+                Box::new(SoftwarePath::new(Feed(pending.clone()), encoder, SIZE.0, SIZE.1))
+            }
+            _ if adapter(0x1002).is_none() => {
+                println!("no AMD adapter: not tested");
+                continue;
+            }
+            _ => Box::new(hardware(0x1002, pending.clone())),
+        };
+        let mut x = 0x9E37_79B9u32;
+        *pending.borrow_mut() = Some(
+            (0..SIZE.0 * SIZE.1 * 4)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    (x >> 24) as u8
+                })
+                .collect(),
+        );
+        path.update().unwrap();
+        let mut sizes = Vec::new();
+        let mut sink = |p: VideoPacket| {
+            sizes.push(p.data.len());
+            Ok(())
+        };
+        for (i, qp) in [16u8, 40].into_iter().enumerate() {
+            path.encode(&[], i as i64 * 33_333_333, FrameHint { key: true, qp }, &mut sink).unwrap();
+        }
+        path.finish(&mut sink).unwrap();
+        let name = path.name();
+        println!("{name}: QP 16 gives {} bytes, QP 40 gives {}", sizes[0], sizes[1]);
+        if !name.contains(encode::QUALITY_SCALE) {
+            assert!(sizes[0] > sizes[1] * 3 / 2, "{name} reports the quantiser and ignores it: {sizes:?}");
+        }
+    }
 }
