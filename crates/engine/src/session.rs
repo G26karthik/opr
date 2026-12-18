@@ -120,8 +120,8 @@ struct Shared {
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
     warning: Mutex<Option<String>>,
-    /// `None` when the replay is off.
-    replay: Mutex<Option<Ring>>,
+    /// `None` when the replay is off, so that the writer takes no lock for it.
+    replay: Option<Mutex<Ring>>,
 }
 
 impl Shared {
@@ -200,7 +200,7 @@ impl Recorder {
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay));
         let shared =
-            Arc::new(Shared { layout: Mutex::new((1, layout)), replay: Mutex::new(ring), ..Default::default() });
+            Arc::new(Shared { layout: Mutex::new((1, layout)), replay: ring.map(Mutex::new), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         // Each thread reports once; a thread that dies without a report shows as a closed channel.
         let has_audio = microphone.is_some() || system_audio.is_some();
@@ -301,8 +301,8 @@ impl Recorder {
 
     /// The last seconds as they are now, cheap to take; `Clip::save` can then run on another thread.
     pub fn replay_clip(&self) -> Result<Clip> {
-        let ring = lock(&self.shared.replay);
-        ring.as_ref().ok_or_else(|| Error::platform("Saving the replay", "the replay buffer is off"))?.clip()
+        let ring = self.shared.replay.as_ref();
+        lock(ring.ok_or_else(|| Error::platform("Saving the replay", "the replay buffer is off"))?).clip()
     }
 
     /// Ends the recording and finishes the file.
@@ -433,6 +433,7 @@ fn record_audio(
     let _ = ready.send(Ok(()));
 
     let mut block = vec![0.0; frame * CHANNELS];
+    let mut batches: Vec<Vec<Vec<u8>>> = vec![Vec::new(); lanes.len()]; // reused by every tick
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
@@ -465,10 +466,10 @@ fn record_audio(
             }
         }
         // Interleaved, so that the writer sees the tracks advance together when it switches files.
-        let mut batches: Vec<Vec<Vec<u8>>> = lanes
-            .iter_mut()
-            .map(|lane| mem::take(&mut lane.encoded).into_iter().map(|p| lane.silence.packet(p)).collect())
-            .collect();
+        for (batch, lane) in batches.iter_mut().zip(&mut lanes) {
+            batch.clear();
+            batch.extend(lane.encoded.drain(..).map(|p| lane.silence.packet(p)));
+        }
         for k in 0..batches.iter().map(Vec::len).max().unwrap_or(0) {
             for (track, batch) in batches.iter_mut().enumerate() {
                 if let Some(packet) = batch.get_mut(k)
@@ -948,7 +949,7 @@ impl<'a> Writer<'a> {
         match packet {
             Packet::AudioStart(tracks) => {
                 self.audio_packets = vec![0; tracks.len()];
-                if let Some(ring) = lock(&self.shared.replay).as_mut() {
+                if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
                     ring.set_audio(tracks.clone());
                 }
                 self.audio = tracks;
@@ -971,7 +972,7 @@ impl<'a> Writer<'a> {
                     written => written?,
                 }
                 part.empty = false;
-                if let Some(ring) = lock(&self.shared.replay).as_mut() {
+                if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
                     ring.video(start, packet.key);
                     ring.flushed(&mut part.mp4);
                 }
@@ -991,7 +992,7 @@ impl<'a> Writer<'a> {
                 if let Some(part) = self.closing.as_mut().or(current) {
                     part.mp4.audio(index, &data)?;
                     // The replay holds the current stream only, not the tail of the previous file.
-                    if let (false, Some(ring)) = (late, lock(&self.shared.replay).as_mut()) {
+                    if let (false, Some(mut ring)) = (late, self.shared.replay.as_ref().map(lock)) {
                         ring.audio(index, time);
                         ring.flushed(&mut part.mp4);
                     }
@@ -1017,7 +1018,7 @@ impl<'a> Writer<'a> {
             .collect();
         let path = part_path(self.output, self.files.len());
         let part = self.part.insert(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
-        if let Some(ring) = lock(&self.shared.replay).as_mut() {
+        if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
             ring.begin(track, &mut part.mp4);
         }
         self.files.push(path);
