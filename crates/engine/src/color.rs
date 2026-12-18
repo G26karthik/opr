@@ -335,7 +335,7 @@ mod arm {
         let w = FWD[ROW].map(|v| v as i16);
         let acc = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(r, w[0]), g, w[1]), b, w[2]);
         // (x + 2^18) >> 19, as in the portable row.
-        vrshrn_n_s32::<19>(acc)
+        vmovn_s32(vrshrq_n_s32::<19>(acc))
     }
 
     pub fn chroma(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
