@@ -4,7 +4,7 @@ use super::{MAX_USE, bad};
 use crate::{Result, camera::Shape};
 use resvg::{
     tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform},
-    usvg::{self, ImageHrefResolver},
+    usvg::{self, ImageHrefResolver, Resolvers},
 };
 
 /// An A8 mask of `w` x `h` pixels; `Error` if the shape cannot be drawn or paints nothing.
@@ -62,14 +62,15 @@ fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
     if src.contains("<!ENTITY") || src.matches("<use").count() > MAX_USE {
         return Err(bad("the SVG declares entities or reuses too many elements"));
     }
-    let options = usvg::Options {
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    // No `font` field: usvg's text feature is off (a hostile drawing gets no text).
+    let resolvers = Resolvers {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_str(src, &options).map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
+    let tree = usvg::Tree::from_str(src, &usvg::Options::default(), &resolvers)
+        .map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
     // They can take minutes at the size of the recording, and a shape needs neither.
     if !tree.filters().is_empty() || !tree.patterns().is_empty() {
         return Err(bad("the SVG uses filters or patterns"));
