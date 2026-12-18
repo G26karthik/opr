@@ -117,25 +117,40 @@ impl Pointer {
 }
 
 /// Writes the part of a log between two times (media time, ms) to `dst`, counted from `from_ms`. The size
-/// in force at `from_ms` comes first. A button held at the cut shows as down at its next change.
+/// and the pointer position in force at `from_ms` come first. A button held at the cut shows as down at its next change.
 pub fn trim(src: &Path, dst: &Path, from_ms: i64, to_ms: i64) -> io::Result<()> {
     let text = std::fs::read_to_string(src)?;
     let mut out = BufWriter::new(File::create(dst)?);
     writeln!(out, "t_ms,event,x,y")?;
-    let mut size = None;
+    // The size and the pointer position in force at the cut come first.
+    let (mut size, mut at, mut head) = (None, None, true);
+    let start = |out: &mut BufWriter<File>, size: Option<&str>, at: Option<&str>| -> io::Result<()> {
+        if let Some(size) = size {
+            writeln!(out, "0,{size}")?;
+        }
+        if let Some(at) = at {
+            writeln!(out, "0,move,{at}")?;
+        }
+        Ok(())
+    };
     for line in text.lines().skip(1) {
         let Some((t, rest)) = line.split_once(',') else { continue };
         let Ok(t) = t.parse::<i64>() else { continue };
         if t < from_ms {
-            if rest.starts_with("size,") {
-                size = Some(rest);
+            match rest.split_once(',') {
+                Some(("size", _)) => size = Some(rest),
+                Some((_, xy)) => at = Some(xy),
+                None => {}
             }
         } else if t <= to_ms {
-            if let Some(rest) = size.take() {
-                writeln!(out, "0,{rest}")?;
+            if std::mem::take(&mut head) {
+                start(&mut out, size, at)?;
             }
             writeln!(out, "{},{rest}", t - from_ms)?;
         }
+    }
+    if head {
+        start(&mut out, size, at)?;
     }
     out.flush()
 }
@@ -156,7 +171,7 @@ mod tests {
         .unwrap();
         trim(&src, &dst, 1000, 3000).unwrap();
         let cut = std::fs::read_to_string(&dst).unwrap();
-        assert_eq!(cut, "t_ms,event,x,y\n0,size,640,360\n500,move,5,6\n1500,left_down,5,6\n");
+        assert_eq!(cut, "t_ms,event,x,y\n0,size,640,360\n0,move,1,1\n500,move,5,6\n1500,left_down,5,6\n");
         std::fs::remove_dir_all(dir).ok();
     }
 
