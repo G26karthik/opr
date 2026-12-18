@@ -26,11 +26,13 @@ use spa::{
     utils::{Direction, Fraction, Id, Rectangle, SpaTypes},
 };
 use std::{
-    io::Cursor,
-    os::fd::OwnedFd,
+    fs,
+    io::{Cursor, Write},
+    os::{fd::OwnedFd, unix::fs::OpenOptionsExt},
+    path::{Path, PathBuf},
     pin::pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         mpsc::{self, RecvTimeoutError, Sender},
     },
     task::{Context, Waker},
@@ -38,13 +40,52 @@ use std::{
     time::Duration,
 };
 
-/// The only display on Wayland: the dialog does the choosing.
+/// The first display on Wayland: what was shared last, or the dialog when nothing was kept.
 pub const DISPLAY: &str = "portal";
+/// The second display, offered once a choice is kept: always ask again.
+pub const CHOOSE: &str = "portal:choose";
 /// The user may take their time with the dialog, but PipeWire answers at once after it.
 const NEGOTIATION: Duration = Duration::from_secs(10);
 
-/// The portal hands out a token that lets the next recording of this run skip the dialog.
+/// The portal hands out a token that lets the next recording skip the dialog.
 static TOKEN: Mutex<Option<String>> = Mutex::new(None);
+/// Where the token is kept between runs; unset keeps it for this run only.
+static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keeps the user's choice in `path` so the next run of OPR can skip the dialog too.
+/// shortcut: the token is readable by any program of the same user, as OBS keeps its own; a
+/// sandboxed build would keep it in the sandbox.
+pub fn keep_portal_choice(path: PathBuf) {
+    *TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = recall(&path);
+    let _ = TOKEN_FILE.set(path);
+}
+
+/// Whether a choice is kept, so the dialog would not show.
+pub fn has_choice() -> bool {
+    TOKEN.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+}
+
+fn recall(path: &Path) -> Option<String> {
+    let token = fs::read_to_string(path).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// Best effort: a choice not kept only brings the dialog back.
+fn keep(path: &Path, token: Option<&str>) {
+    let Some(token) = token else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| {
+        let _ = fs::remove_file(&tmp);
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(token.as_bytes())
+    });
+    if written.and_then(|()| fs::rename(&tmp, path)).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
 
 /// The newest picture, cropped to the requested region.
 #[derive(Default)]
@@ -72,14 +113,15 @@ impl Capture {
     /// Shows the portal dialog and waits for it. The first picture tells the size: only it says
     /// which part of the buffer a shared window fills.
     pub fn open(request: &VideoRequest) -> Result<Self> {
-        let region = match &request.source {
-            Source::Display(_) => None,
-            Source::Region(_, rect) => Some(*rect),
+        let (region, display) = match &request.source {
+            Source::Display(d) => (None, d),
+            Source::Region(d, rect) => (Some(*rect), d),
             Source::Window(_) => {
                 return Err(Error::Unsupported("on Wayland windows are chosen in the system dialog".into()));
             }
         };
-        let (session, node, remote) = pollster::block_on(start(request.cursor)).map_err(portal_error)?;
+        let (session, node, remote) =
+            pollster::block_on(start(request.cursor, display == CHOOSE)).map_err(portal_error)?;
         let latest = Arc::new(Mutex::new(Latest::default()));
         let (done, done_rx) = mpsc::channel();
         let hold = {
@@ -169,12 +211,12 @@ fn hold(session: Session<Screencast>, latest: &Mutex<Latest>, done: &mpsc::Recei
     let _ = pollster::block_on(session.close());
 }
 
-async fn start(cursor: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd)> {
+async fn start(cursor: bool, ask: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd)> {
     let portal = Screencast::new().await?;
     let session = portal.create_session(Default::default()).await?;
     let modes = portal.available_cursor_modes().await.unwrap_or_default();
     let mode = if cursor && modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
-    let token = TOKEN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let token = if ask { None } else { TOKEN.lock().unwrap_or_else(PoisonError::into_inner).clone() };
     let options = SelectSourcesOptions::default()
         .set_cursor_mode(mode)
         .set_sources(SourceType::MONITOR | SourceType::WINDOW)
@@ -183,7 +225,11 @@ async fn start(cursor: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd
         .set_restore_token(token.as_deref());
     portal.select_sources(&session, options).await?;
     let started = portal.start(&session, None, Default::default()).await?.response()?;
-    *TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = started.restore_token().map(str::to_owned);
+    let kept = started.restore_token().map(str::to_owned);
+    if let Some(path) = TOKEN_FILE.get() {
+        keep(path, kept.as_deref());
+    }
+    *TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = kept;
     let node = started.streams().first().ok_or(ashpd::Error::NoResponse)?.pipe_wire_node_id();
     let remote = portal.open_pipe_wire_remote(&session, Default::default()).await?;
     Ok((session, node, remote))
@@ -407,6 +453,18 @@ mod tests {
         // GNOME puts a shared window into the corner of a buffer as large as the screen.
         assert_eq!(visible(r(0, 0, 974, 589), None), r(0, 0, 974, 589));
         assert_eq!(visible(r(0, 0, 974, 589), r(900, 0, 200, 600)), r(900, 0, 74, 589));
+    }
+
+    #[test]
+    fn a_kept_choice_survives_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("opr-portal-{}", std::process::id())).join("portal-token");
+        assert_eq!(recall(&path), None, "nothing kept yet");
+        keep(&path, Some("abc"));
+        assert_eq!(recall(&path).as_deref(), Some("abc"));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "only the user reads it");
+        keep(&path, None);
+        assert_eq!(recall(&path), None, "a choice the portal did not keep is forgotten");
     }
 
     #[test]

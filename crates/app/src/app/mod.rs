@@ -123,6 +123,8 @@ fn rgba(image: &Image) -> SharedPixelBuffer<Rgba8Pixel> {
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let dir = settings::config_dir();
+    #[cfg(target_os = "linux")]
+    opr_engine::platform::keep_portal_choice(dir.join("portal-token"));
     let app = Rc::new(App {
         ui: MainWindow::new()?,
         toolbar: Toolbar::new()?,

@@ -42,8 +42,9 @@ Then allow **Screen Recording** when macOS asks. macOS asks for the camera and m
 The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer. It started on Ubuntu 24.04 without extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it
 with `./OPR-...AppImage --appimage-extract-and-run`.
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
-does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts, and
-the Window and Area tabs are not offered.
+does not start without them. On Wayland the desktop asks you to choose what to share the first time; OPR keeps
+that choice for later runs (pick "Choose again in the system dialog" to change it), and the Window and Area tabs
+are not offered.
 
 ## What is recorded, and where it goes
 
@@ -97,7 +98,6 @@ Settings has a "Recording and quality" group. Each choice is remembered; "Restor
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 decoded in Windows Media Foundation, Edge and macOS AVFoundation when tested (2026-12), and plays in VLC, mpv and Android; the published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account). Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
   With the software encoder, a virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
-- Wayland asks for the screen again each time OPR starts; the permission is not stored.
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
 

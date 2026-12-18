@@ -12,6 +12,7 @@ mod x11;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use opus::aac_encoder;
+pub use portal::keep_portal_choice;
 pub use x11::copy_file;
 
 use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};
@@ -75,14 +76,21 @@ fn wayland() -> bool {
 pub fn displays() -> Result<Vec<Display>> {
     if wayland() {
         // The portal's dialog is where the user picks a display or a window.
-        let name = "Choose in the system dialog".to_owned();
-        return Ok(vec![Display {
-            id: portal::DISPLAY.into(),
-            name,
+        let entry = |id: &str, name: &str, primary| Display {
+            id: id.into(),
+            name: name.into(),
             rect: Rect { x: 0, y: 0, w: 0, h: 0 },
             scale: 1.0,
-            primary: true,
-        }]);
+            primary,
+        };
+        return Ok(if portal::has_choice() {
+            vec![
+                entry(portal::DISPLAY, "What you shared last time", true),
+                entry(portal::CHOOSE, "Choose again in the system dialog", false),
+            ]
+        } else {
+            vec![entry(portal::DISPLAY, "Choose in the system dialog", true)]
+        });
     }
     x11::displays()
 }
