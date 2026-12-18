@@ -205,6 +205,14 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Chroma is sited like H.264 type 0 (on the even column, 1-2-1 horizontal) on the GPU and CPU paths, matching what the streams
   already declare, so colour no longer sits half a pixel off. CPU cost (laptop, synthetic 1080p, one thread): `bgra_to_nv12` 0.6-0.8 ms
   before, 2.05 ms min / 2.11 median now (first version 3.6). Next ideas: pmaddwd-friendly lane pairing, one shared luma/chroma pass.
+- Durability: while recording, the MP4 writer forces its fragments to the disk every 10 s of video (`fsync`), so a power cut
+  is not left to the system's own write-back delay. Unit test counts the syncs. Cost of the sync on a slow USB disk or HDD not measured;
+  the 256-packet writer queue absorbs the stall.
+- Instant replay (Settings, off by default; not on Wayland): keeps the last 30 s of encoded video and sound in memory (cap 128 MiB) and
+  saves them on Ctrl+Alt+S as "Replay <date>.mp4" while the recording goes on. A real WGC+AMD recording saved a clip that decodes.
+  A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
+- Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
+  then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
 - The C: drive filled up during the work; only this project's stale build folders were deleted. WSL stopped starting for a while
   and recovered by itself.
 
