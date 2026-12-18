@@ -89,7 +89,7 @@ fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
     let audio =
         AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
     let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
-    Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
+    Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, vec![audio]).unwrap()
 }
 
 /// Feeds every frame, and before each the audio packets that were due, like the session does.
@@ -97,12 +97,12 @@ fn feed(w: &mut Mp4Writer, clip: &Clip) {
     let mut next = 0;
     for (i, (data, key)) in clip.video.iter().enumerate() {
         while next < clip.audio.len() && (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i) {
-            w.audio(&clip.audio[next]).unwrap();
+            w.audio(0, &clip.audio[next]).unwrap();
             next += 1;
         }
         w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
     }
-    clip.audio[next..].iter().for_each(|p| w.audio(p).unwrap());
+    clip.audio[next..].iter().for_each(|p| w.audio(0, p).unwrap());
 }
 
 fn dir() -> PathBuf {
@@ -163,6 +163,9 @@ struct Trak {
     at: Vec<(u64, u32)>,
     edit: Option<(u64, u64)>,
     co64: bool,
+    /// The tkhd flags (1 enabled, 2 in the movie) and alternate group.
+    flags: u32,
+    group: u16,
 }
 
 struct Mp4 {
@@ -234,7 +237,18 @@ fn trak(t: &[u8]) -> Trak {
         assert_eq!(be32(l, 4), 1);
         (u64::from(be32(l, 8)), u64::from(be32(l, 12)))
     });
-    Trak { entry: String::from_utf8(get(stbl, "stsd")[12..16].to_vec()).unwrap(), deltas, sync, at, edit, co64 }
+    let tkhd = get(t, "tkhd");
+    let entry = String::from_utf8(get(stbl, "stsd")[12..16].to_vec()).unwrap();
+    Trak {
+        entry,
+        deltas,
+        sync,
+        at,
+        edit,
+        co64,
+        flags: be32(tkhd, 0) & 0xff_ffff,
+        group: u16::from_be_bytes([tkhd[34], tkhd[35]]),
+    }
 }
 
 fn read(path: &Path, at: u64, n: u32) -> Vec<u8> {
@@ -413,16 +427,16 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
         let path = dir().join(name);
         let _ = fs::remove_file(&path);
         let audio = AudioTrack { rate: 48_000, channels: 2, config: config.clone(), priming: 312, codec: Codec::Opus };
-        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap();
+        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, vec![audio]).unwrap();
         let mut next = 0;
         for (i, (data, key)) in clip.video.iter().enumerate() {
             while next < packets.len() && (next as i64) * 960 * 1_000_000_000 / 48_000 <= pts(i) {
-                w.audio(&packets[next]).unwrap();
+                w.audio(0, &packets[next]).unwrap();
                 next += 1;
             }
             w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
         }
-        packets[next..].iter().for_each(|p| w.audio(p).unwrap());
+        packets[next..].iter().for_each(|p| w.audio(0, p).unwrap());
         if finish {
             w.finish(duration(&clip)).unwrap()
         } else {
@@ -444,6 +458,89 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
     let crashed = make("opus-crash.mp4", false);
     assert!(recover(&crashed).unwrap());
     assert!(looks_right(&crashed) > 0);
+}
+
+/// The mix plus a microphone and a system track (shorter, so that the tracks can be told apart): all three
+/// are written and survive recovery, and only the first is enabled, so that players do not mix them.
+#[test]
+fn extra_audio_tracks_are_listed_decoded_and_recovered_but_only_the_first_is_enabled() {
+    let clip = clip();
+    let n = clip.audio.len();
+    let lens = [n, n - 10, n - 20];
+    let make = |name: &str, finish: bool| {
+        let path = dir().join(name);
+        let _ = fs::remove_file(&path);
+        let track = || AudioTrack {
+            rate: 48_000,
+            channels: 1,
+            config: clip.config.clone(),
+            priming: PRIMING,
+            codec: Codec::Aac,
+        };
+        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, vec![track(), track(), track()]).unwrap();
+        let mut next = 0;
+        let due = |next: usize, i: usize| (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i);
+        for (i, (data, key)) in clip.video.iter().enumerate() {
+            while next < n && due(next, i) {
+                (0..3).filter(|&k| next < lens[k]).for_each(|k| w.audio(k, &clip.audio[next]).unwrap());
+                next += 1;
+            }
+            w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+        }
+        (0..3).for_each(|k| clip.audio[next.min(lens[k])..lens[k]].iter().for_each(|p| w.audio(k, p).unwrap()));
+        if finish {
+            w.finish(duration(&clip)).unwrap()
+        } else {
+            drop(w)
+        }
+        path
+    };
+    let looks_right = |path: &Path, whole: bool| {
+        let m = parse(path);
+        assert_eq!(m.tracks.len(), 4);
+        assert_eq!(m.tracks.iter().map(|t| t.entry.as_str()).collect::<Vec<_>>(), ["avc1", "mp4a", "mp4a", "mp4a"]);
+        assert_eq!(
+            m.tracks.iter().map(|t| t.flags).collect::<Vec<_>>(),
+            [3, 3, 2, 2],
+            "enabled, then in the movie only"
+        );
+        assert_eq!(
+            m.tracks.iter().map(|t| t.group).collect::<Vec<_>>(),
+            [0, 1, 1, 1],
+            "one group, so that players pick one"
+        );
+        for (k, a) in m.tracks[1..].iter().enumerate() {
+            assert!(!a.at.is_empty() && (!whole || a.at.len() == lens[k]), "track {k}: {} packets", a.at.len());
+            for (i, &(at, size)) in a.at.iter().enumerate() {
+                assert_eq!(read(path, at, size), clip.audio[i], "track {k} packet {i}");
+            }
+            assert_eq!(a.edit.map(|e| e.1), Some(u64::from(PRIMING)));
+        }
+        m
+    };
+    let path = make("three-audio.mp4", true);
+    looks_right(&path, true);
+    if let Some(rows) = probe(&path, "a", "stream=index:stream_disposition=default") {
+        assert_eq!(rows, [["1", "1"], ["2", "0"], ["3", "0"]], "ffprobe: only the first audio stream is the default");
+        for (k, len) in lens.iter().enumerate() {
+            assert_eq!(probe(&path, &format!("a:{k}"), "packet=pts").unwrap().len(), *len);
+            let out = Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&path)
+                .args(["-map", &format!("0:a:{k}"), "-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && out.stderr.is_empty(),
+                "track {k}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    let crashed = make("three-audio-crash.mp4", false);
+    assert!(recover(&crashed).unwrap());
+    looks_right(&crashed, false);
+    assert_eq!(decode_errors(&crashed), "");
 }
 
 #[test]

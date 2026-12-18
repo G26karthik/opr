@@ -145,7 +145,7 @@ mod tests {
         let mut encoder = SoftMft::open((w, h), 30).unwrap();
         let file = std::env::temp_dir().join(format!("opr-replace-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h }, None).unwrap();
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h }, Vec::new()).unwrap();
         let mut keys = Vec::new();
         let mut sink = |p: VideoPacket| {
             keys.push(p.key);

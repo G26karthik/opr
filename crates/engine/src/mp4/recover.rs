@@ -169,8 +169,10 @@ fn parse_tracks(moov: &[u8]) -> Option<Vec<Track>> {
         .collect();
     let tracks = tracks?;
     let video_first = matches!(tracks.first()?.kind, Kind::Video { .. });
-    (video_first && tracks.len() <= 2 && tracks.get(1).is_none_or(|t| matches!(t.kind, Kind::Audio { .. })))
-        .then_some(tracks)
+    (video_first
+        && tracks.len() <= 1 + super::MAX_AUDIO
+        && tracks[1..].iter().all(|t| matches!(t.kind, Kind::Audio { .. })))
+    .then_some(tracks)
 }
 
 /// The runs of one moof as (track, file offset of the first sample, samples).
