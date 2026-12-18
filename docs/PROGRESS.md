@@ -208,9 +208,12 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Durability: while recording, the MP4 writer forces its fragments to the disk every 10 s of video (`fsync`), so a power cut
   is not left to the system's own write-back delay. Unit test counts the syncs. Cost of the sync on a slow USB disk or HDD not measured;
   the 256-packet writer queue absorbs the stall.
-- Instant replay (Settings, off by default; not on Wayland): keeps the last 30 s of encoded video and sound in memory (cap 128 MiB) and
+- Instant replay (Settings, off by default; not on Wayland): keeps only an index (offset, size, time, key flag) of the last 30 s already written to the recording file, and
   saves them on Ctrl+Alt+S as "Replay <date>.mp4" while the recording goes on. A real WGC+AMD recording saved a clip that decodes.
   A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
+  Synthetic packets, debug build, 60 s at 25 fps, 30 s window: at 8 MB/s the old in-memory ring hit its cap (held 16 s of 30 s, peak working set
+  145 MiB); the index holds the full window at 30 MiB peak (clip+save 215 ms to 283 ms, warm page cache). At 2.5 MB/s: 93 MiB to 17.5 MiB, save 142 ms to 94 ms.
+  The clip ends at the last flushed frame (up to about 1 s behind live). Not run on a physical GPU.
 - Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
   then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
 - Echo reduction (Windows, off by default, Settings → "Reduce echo from the speakers"): the microphone stream asks for the Communications category (no RAW mode) and, where Windows 11 offers it, points the echo reference at the default output. A stream that refuses falls back to plain recording. Measured on the laptop: the properties are accepted and the echo control exists. How much echo it removes is NOT measured; the reference does not follow a later change of default output. Linux and macOS ignore the setting.
