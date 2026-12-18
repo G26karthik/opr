@@ -178,6 +178,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
         separate_audio: false,
         replay: Duration::ZERO,
+        pointer: None,
         cancel: Arc::default(),
     }
 }
@@ -263,6 +264,7 @@ fn separate_tracks_follow_the_mix_and_only_with_both_sources() {
             system_audio: system.then(|| tone(u32::MAX).unwrap()),
             separate_audio: separate,
             replay: Duration::ZERO,
+            pointer: None,
             ..config(&path, Box::new(|| Ok(Box::new(replay()))))
         };
         let recorder = Recorder::start(config).unwrap();
@@ -661,6 +663,7 @@ fn the_replay_saves_the_last_seconds_while_the_recording_goes_on() {
         let config = Config {
             microphone: tone(u32::MAX),
             replay: Duration::from_secs(seconds),
+            pointer: None,
             ..config(&path, Box::new(|| Ok(Box::new(replay()))))
         };
         (path, Recorder::start(config).unwrap())

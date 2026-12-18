@@ -225,6 +225,11 @@ export component Settings inherits VerticalLayout {
                 help: "Asks Windows to cancel speaker sound out of the microphone, where the microphone supports it. Reduces the echo, does not remove it. Applies to the next recording.";
                 Switch { label: "Reduce echo from the speakers"; checked <=> State.reduce-echo; cross-axis-self-alignment: center; toggled => { State.edited(Field.reduce-echo); } }
             }
+            Row {
+                label: "Save pointer movement and clicks next to the recording";
+                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. Nothing is written on Wayland. Applies to the next recording.";
+                Switch { label: "Save pointer movement and clicks next to the recording"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
+            }
             if !State.portal: Row {
                 label: "Keep the last 30 seconds for instant replay";
                 help: "Press the Save the replay shortcut while recording to keep them as a file. Holds up to 128 MB in memory. Applies to the next recording.";

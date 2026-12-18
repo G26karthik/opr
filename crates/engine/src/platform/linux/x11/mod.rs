@@ -13,13 +13,15 @@ use crate::{
     Error, Result,
     frame::{Image, Rect},
     platform::{Display, Source, Window, locate},
+    pointer::{LEFT, RIGHT},
 };
+use std::cell::RefCell;
 use x11rb::{
     atom_manager,
     connection::Connection,
     protocol::{
         randr::ConnectionExt as _,
-        xproto::{AtomEnum, ConnectionExt as _, ImageFormat, MapState},
+        xproto::{AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState},
     },
     rust_connection::RustConnection,
 };
@@ -74,6 +76,26 @@ fn monitors(conn: &RustConnection, root: u32) -> Result<Vec<Display>> {
     list.sort_by_key(|d| !d.primary);
     list[0].primary = true;
     Ok(list)
+}
+
+/// The pointer in root coordinates and the buttons held; `None` without a server. The connection is kept, since this
+/// is read many times a second.
+pub fn pointer() -> Option<(i32, i32, u8)> {
+    thread_local!(static CONNECTION: RefCell<Option<(RustConnection, u32)>> = const { RefCell::new(None) });
+    CONNECTION.with_borrow_mut(|cached| {
+        let (conn, root) = match cached {
+            Some(c) => c,
+            None => cached.insert(connect().ok()?),
+        };
+        let Some(at) = conn.query_pointer(*root).ok().and_then(|c| c.reply().ok()) else {
+            *cached = None; // connect again next time
+            return None;
+        };
+        let held = |button| at.mask.contains(button);
+        let buttons =
+            if held(KeyButMask::BUTTON1) { LEFT } else { 0 } | if held(KeyButMask::BUTTON3) { RIGHT } else { 0 };
+        Some((at.root_x.into(), at.root_y.into(), buttons))
+    })
 }
 
 /// Where the source is on the screen; `None` when a window is closed or off screen, or without a server.

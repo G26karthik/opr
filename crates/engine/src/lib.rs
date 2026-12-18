@@ -17,6 +17,7 @@ pub mod error;
 pub mod frame;
 pub mod mp4;
 pub mod platform;
+pub mod pointer;
 pub mod preview;
 mod replay;
 pub use replay::Clip;

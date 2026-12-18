@@ -96,6 +96,11 @@ pub fn source_rect(source: &Source) -> Option<Rect> {
     if wayland() { None } else { x11::source_rect(source) }
 }
 
+/// `None` on Wayland, which tells a recorder nothing about the pointer.
+pub fn pointer() -> Option<(i32, i32, u8)> {
+    if wayland() { None } else { x11::pointer() }
+}
+
 pub fn screenshot(display: &str) -> Result<Image> {
     if wayland() {
         return Err(Error::Unsupported("Wayland offers no screenshot without a dialog".into()));

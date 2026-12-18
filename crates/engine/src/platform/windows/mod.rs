@@ -16,7 +16,7 @@ pub use shell::{
     Awake, can_hide_windows, check_media, copy_file, float_window, keep_awake, on_quit, open, reveal, set_capturable,
     single_instance,
 };
-pub use sources::{displays, screenshot, source_rect, windows};
+pub use sources::{displays, pointer, screenshot, source_rect, windows};
 pub use video::open_video;
 
 use std::{

@@ -88,6 +88,8 @@ pub struct Settings {
     pub separate_audio: bool,
     /// Ask Windows to cancel the speaker sound out of the microphone. Ignored on other systems.
     pub reduce_echo: bool,
+    /// Write `<recording>.pointer.csv` beside the recording: pointer movement and button presses. Off unless asked.
+    pub pointer: bool,
     /// Keep the last 30 seconds of the recording, to save on a shortcut.
     pub replay: bool,
     pub folder: Option<PathBuf>,
@@ -120,6 +122,7 @@ impl Default for Settings {
             audio_bitrate: None,
             separate_audio: false,
             reduce_echo: false,
+            pointer: false,
             replay: false,
             folder: None,
             cursor: true,
@@ -279,6 +282,9 @@ mod tests {
         assert!(!old.reduce_echo, "echo reduction is opt-in");
         fs::write(dir.join("settings.json"), r#"{"reduce_echo": true}"#).unwrap();
         assert!(Settings::load(&dir).reduce_echo);
+        assert!(!old.pointer, "the pointer log is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"pointer": true}"#).unwrap();
+        assert!(Settings::load(&dir).pointer);
         assert!(!old.replay, "the replay buffer is opt-in");
         fs::write(dir.join("settings.json"), r#"{"shortcuts": {"record": "Ctrl+Alt+K"}}"#).unwrap();
         let kept = Settings::load(&dir).shortcuts;

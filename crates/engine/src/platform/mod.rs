@@ -8,6 +8,7 @@
 //! cameras() -> Result<Vec<Device>>
 //! microphones() -> Result<Vec<Device>>                     default first
 //! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised, gone or not known
+//! pointer() -> Option<(i32, i32, u8)>                      pointer on the desktop in physical pixels and the buttons held (bit 0 left, bit 1 right); None on Wayland
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
 //! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
