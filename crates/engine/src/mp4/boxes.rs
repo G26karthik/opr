@@ -304,15 +304,25 @@ pub fn moof(seq: u32, runs: &[Run]) -> Vec<u8> {
 }
 
 pub fn avc1(w: u16, h: u16, avcc: &[u8]) -> Vec<u8> {
-    visual(b"avc1", b"avcC", w, h, avcc)
+    visual(b"avc1", b"avcC", (w, h), None, avcc)
 }
 
-/// `av1c` is the body of the `av1C` box.
-pub fn av01(w: u16, h: u16, av1c: &[u8]) -> Vec<u8> {
-    visual(b"av01", b"av1C", w, h, av1c)
+/// `av1c` is the body of the `av1C` box. An encoder that codes more lines than the track shows (the AMD
+/// one codes 1080 as 1082) gets a clean aperture box that crops them off again.
+pub fn av01(w: u16, h: u16, coded: (u16, u16), av1c: &[u8]) -> Vec<u8> {
+    let crop = (coded.0 >= w && coded.1 >= h && coded != (w, h)).then_some(coded);
+    visual(b"av01", b"av1C", (w, h), crop, av1c)
 }
 
-fn visual(kind: &[u8; 4], config_kind: &[u8; 4], w: u16, h: u16, config: &[u8]) -> Vec<u8> {
+/// `coded` is the size of the pictures when it is larger than `shown`, the size the track shows.
+fn visual(
+    kind: &[u8; 4],
+    config_kind: &[u8; 4],
+    shown: (u16, u16),
+    coded: Option<(u16, u16)>,
+    config: &[u8],
+) -> Vec<u8> {
+    let (w, h) = coded.unwrap_or(shown);
     let mut o = Vec::new();
     bx(&mut o, kind, |o| {
         put(o, &[0, 1, 0, 0, 0, 0]);
@@ -326,6 +336,12 @@ fn visual(kind: &[u8; 4], config_kind: &[u8; 4], w: u16, h: u16, config: &[u8]) 
             o.extend_from_slice(b"nclx");
             o.extend_from_slice(&[0, 1, 0, 1, 0, 1, 0]);
         });
+        if coded.is_some() {
+            // Width and height, then the offset of the centre, as fractions: the extra lines are cut from the end.
+            let off = |shown: u16, coded: u16| (i32::from(shown) - i32::from(coded)) as u32;
+            let (sw, sh) = (u32::from(shown.0), u32::from(shown.1));
+            bx(o, b"clap", |o| put(o, &[sw, 1, sh, 1, off(shown.0, w), 2, off(shown.1, h), 2]));
+        }
         bx(o, b"pasp", |o| put(o, &[1, 1]));
     });
     o
@@ -370,6 +386,18 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn av01_crops_rows_the_encoder_added() {
+        let has_clap = |e: &[u8]| e.windows(4).position(|w| w == b"clap");
+        let exact = av01(1280, 720, (1280, 720), &[]);
+        assert!(has_clap(&exact).is_none());
+        let padded = av01(1920, 1080, (1920, 1082), &[]);
+        assert_eq!(&padded[32..36], &[7, 0x80, 4, 0x3a], "the entry gives the coded size");
+        let at = has_clap(&padded).unwrap() + 4;
+        let clap: Vec<i32> = padded[at..at + 32].chunks(4).map(|c| i32::from_be_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(clap, [1920, 1, 1080, 1, 0, 2, -2, 2]);
+    }
 
     fn find<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         let mut at = 0;

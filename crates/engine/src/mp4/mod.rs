@@ -284,7 +284,10 @@ impl Mp4Writer {
         let (w, h) = (size(self.video.w)?, size(self.video.h)?);
         let entry = match &config {
             Config::Avc(p) => boxes::avc1(w, h, &avc::avcc(p)?),
-            Config::Av1(header) => boxes::av01(w, h, &av1::av1c(header)?),
+            Config::Av1(header) => {
+                let (config, coded) = av1::av1c(header)?;
+                boxes::av01(w, h, coded, &config)
+            }
         };
         let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h, skip: 0 }, entry }];
         for (i, a) in self.audio.iter().enumerate() {

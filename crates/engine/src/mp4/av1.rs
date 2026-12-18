@@ -70,47 +70,67 @@ impl Bits<'_> {
     }
 }
 
-/// The body of an `av1C` box for a sequence header OBU. The encoders here produce 8 bit 4:2:0 (profile 0)
-/// from NV12, so the colour configuration is not read, only checked through the profile.
+/// The body of an `av1C` box for a sequence header OBU, and the largest picture size the header allows,
+/// which is the coded size. The encoders here produce 8 bit 4:2:0 (profile 0) from NV12, so the colour
+/// configuration is not read, only checked through the profile.
 /// shortcut: the box states 8 bit 4:2:0 without reading it, so upgrade it when an encoder offers 10 bit.
-pub fn av1c(header: &[u8]) -> Result<Vec<u8>> {
+pub fn av1c(header: &[u8]) -> Result<(Vec<u8>, (u16, u16))> {
     let unreadable = || bad("the first key frame carries no readable AV1 sequence header");
     let first = *header.first().ok_or_else(unreadable)?;
     let start = 1 + usize::from(first >> 2 & 1);
     let (_, n) = leb128(header.get(start..).ok_or_else(unreadable)?).ok_or_else(unreadable)?;
     let mut r = Bits(header.get(start + n..).ok_or_else(unreadable)?, 0);
-    let mut level_and_tier = || -> Option<(u64, u64)> {
+    let mut read = || -> Option<(u64, u64, (u16, u16))> {
         let profile = r.get(3)?;
         let (_still, reduced) = (r.get(1)?, r.get(1)?);
         if profile != 0 {
             return None;
         }
-        if reduced == 1 {
-            return Some((r.get(5)?, 0));
-        }
-        if r.get(1)? == 1 {
-            // timing_info: tick and scale, then the number of ticks per picture when it is constant.
-            r.get(64)?;
+        let (level, tier) = if reduced == 1 {
+            (r.get(5)?, 0)
+        } else {
+            let mut delay_bits = None;
             if r.get(1)? == 1 {
-                let zeros = (0..32).take_while(|_| r.get(1) == Some(0)).count();
-                r.get(zeros)?;
+                // timing_info: tick and scale, then the number of ticks per picture when it is constant.
+                r.get(64)?;
+                if r.get(1)? == 1 {
+                    let zeros = (0..32).take_while(|_| r.get(1) == Some(0)).count();
+                    r.get(zeros)?;
+                }
+                if r.get(1)? == 1 {
+                    // decoder_model_info: the length of the buffer delays the operating points give.
+                    delay_bits = Some(r.get(5)? as usize + 1);
+                    r.get(32 + 5 + 5)?;
+                }
             }
-            if r.get(1)? == 1 {
-                // decoder_model_info
-                r.get(5 + 32 + 5 + 5)?;
+            let display_delay = r.get(1)? == 1;
+            // Every operating point is read to reach the size; the first is the one that counts.
+            let mut first = None;
+            for _ in 0..=r.get(5)? {
+                r.get(12)?;
+                let level = r.get(5)?;
+                let tier = if level > 7 { r.get(1)? } else { 0 };
+                if let Some(n) = delay_bits
+                    && r.get(1)? == 1
+                {
+                    r.get(2 * n + 1)?;
+                }
+                if display_delay && r.get(1)? == 1 {
+                    r.get(4)?;
+                }
+                first.get_or_insert((level, tier));
             }
-        }
-        r.get(1)?; // initial_display_delay_present_flag
-        r.get(5)?; // operating_points_cnt_minus_1; the first operating point is the one that counts
-        r.get(12)?;
-        let level = r.get(5)?;
-        Some((level, if level > 7 { r.get(1)? } else { 0 }))
+            first?
+        };
+        let (wb, hb) = (r.get(4)? as usize + 1, r.get(4)? as usize + 1);
+        let (w, h) = (r.get(wb)? + 1, r.get(hb)? + 1);
+        Some((level, tier, (u16::try_from(w).ok()?, u16::try_from(h).ok()?)))
     };
-    let (level, tier) = level_and_tier().ok_or_else(unreadable)?;
+    let (level, tier, coded) = read().ok_or_else(unreadable)?;
     // Marker and version, profile 0 and level, tier and 4:2:0 8 bit, no initial presentation delay.
     let mut o = vec![0x81, level as u8, (tier as u8) << 7 | 0b1100, 0];
     o.extend_from_slice(header);
-    Ok(o)
+    Ok((o, coded))
 }
 
 #[cfg(test)]
@@ -145,7 +165,8 @@ mod tests {
 
     #[test]
     fn av1c_wraps_the_header() {
-        let c = av1c(&HEADER).unwrap();
+        let (c, coded) = av1c(&HEADER).unwrap();
+        assert_eq!(coded, (1920, 1082), "the AMD encoder codes 1080 lines as 1082");
         assert_eq!(c[0], 0x81);
         assert_eq!(&c[2..4], &[0x0c, 0], "8 bit 4:2:0");
         assert_eq!(&c[4..], &HEADER);
