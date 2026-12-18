@@ -213,6 +213,7 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
 - Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
   then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
+- Echo reduction (Windows, off by default, Settings → "Reduce echo from the speakers"): the microphone stream asks for the Communications category (no RAW mode) and, where Windows 11 offers it, points the echo reference at the default output. A stream that refuses falls back to plain recording. Measured on the laptop: the properties are accepted and the echo control exists. How much echo it removes is NOT measured; the reference does not follow a later change of default output. Linux and macOS ignore the setting.
 - The C: drive filled up during the work; only this project's stale build folders were deleted. WSL stopped starting for a while
   and recovered by itself.
 
