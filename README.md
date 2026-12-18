@@ -26,12 +26,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/ui/after-home-screen.png" width="360" alt="OPR main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
+  <img src="docs/media/ui/after-home-screen.png" width="360" alt="Development version (not in 0.1.2): OPR main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
   &nbsp;
-  <img src="docs/media/ui/after-saved.png" width="360" alt="OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
+  <img src="docs/media/ui/after-saved.png" width="360" alt="Development version (not in 0.1.2): OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
 </p>
 
-OPR is still a **beta**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+<p align="center"><sub>The two windows above are the redesign on the development branch <code>dev</code>. They are not in a release yet; version 0.1.2 looks different.</sub></p>
+
+OPR is still a **beta**. The latest release is **0.1.2**, a pre-release. Anything marked "in development" below exists only on the `dev` branch and has no download. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
@@ -42,7 +44,7 @@ OPR is still a **beta**. The builds are not code-signed, so Windows and macOS as
 
 ## Download
 
-Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS.
+Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. The files are version 0.1.2. To try the development version, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -62,7 +64,7 @@ More detail, including checksums and the Linux libraries: [docs/INSTALL.md](docs
 
 ## What the repository shows
 
-Every number below comes from a file in this repository. They were measured on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
+Every number below comes from a file in this repository. They were measured on 13 December 2026, before 0.1.2, and not repeated on 0.1.2 or on `dev`, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
 
 - **Smaller files.** On average OPR Automatic (the default) wrote files 44% smaller than OBS at constant quality, and OPR High 31% smaller at about equal sharpness of text and edges. Source: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), 158 runs in [live_raw.csv](crates/bench/results/live_raw.csv).
 - **Light on the computer.** 4 to 7% of one processor thread and 111 to 120 MB of memory, against 21 to 27% and 283 to 286 MB for OBS (same document).
@@ -81,11 +83,20 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 
 ## Features
 
-- Record a display, a window or an area. On Wayland the desktop's share dialog picks the source and the Window and Area tabs are not offered.
+In the latest release (0.1.2):
+
+- Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (asked at every start) and the Window and Area tabs are not offered.
 - Camera picture in a round or other shape. Microphone and system sound, each only when you turn it on.
 - Pause and resume. Global keyboard shortcuts (not on Wayland).
 - MP4 with H.264 video and AAC audio (Opus on Linux).
-- Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too. See [docs/FEATURES.md](docs/FEATURES.md).
+- Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
+
+In development, not in a release yet (branch `dev`): instant replay of the last 30 seconds, a Cut button on the result screen,
+an optional separate camera file, click zoom and a pointer log, optional AV1 (Windows), separate microphone and system tracks,
+less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
+Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
+
+Which feature is in which version, and how far each was checked: [docs/FEATURES.md](docs/FEATURES.md).
 
 ## Build from source
 
@@ -99,12 +110,12 @@ You need Rust 1.95 or later (`rustup`; the version is pinned in `rust-toolchain.
 cargo build --release -p opr
 ```
 
-The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder. On macOS make the bundle first. Release files, tests and licence checks: [docs/BUILDING.md](docs/BUILDING.md). To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
+The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder. On macOS make the bundle first. Release files, tests and licence checks: [docs/BUILDING.md](docs/BUILDING.md). The `dev` branch has the development version. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## More documents
 
 - [docs/INSTALL.md](docs/INSTALL.md): first start on each system, checksums, Linux libraries
-- [docs/FEATURES.md](docs/FEATURES.md): what was run where, quality settings
+- [docs/FEATURES.md](docs/FEATURES.md): released and in-development features, what was run where, quality settings
 - [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md): limits and workarounds
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): method, tables, where OPR loses
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DESIGN.md](docs/DESIGN.md): how the code is organised and why
