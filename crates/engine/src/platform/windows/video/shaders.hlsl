@@ -49,10 +49,14 @@ float luma(Vertex v) : SV_Target {
     return yuv(src.Load(int3(v.pos.xy, 0)).rgb).x;
 }
 
-// One chroma sample per 2x2 pixels, sited at their centre.
+// One chroma sample per 2x2 pixels, sited like H.264 without chroma_loc_info says (type 0): on the even
+// column, halfway between its two rows. The columns either side weigh half as much; left of the picture
+// repeats the first column. soft/blend.rs and color.rs compute the same.
 float2 chroma(Vertex v) : SV_Target {
     int3 p = int3(int2(v.pos.xy) * 2, 0);
-    float3 c = src.Load(p).rgb + src.Load(p + int3(1, 0, 0)).rgb + src.Load(p + int3(0, 1, 0)).rgb +
-               src.Load(p + int3(1, 1, 0)).rgb;
-    return yuv(c * 0.25).yz;
+    int3 left = int3(max(p.x - 1, 0), p.y, 0);
+    int3 down = int3(0, 1, 0);
+    float3 c = src.Load(left).rgb + src.Load(left + down).rgb + 2 * (src.Load(p).rgb + src.Load(p + down).rgb) +
+               src.Load(p + int3(1, 0, 0)).rgb + src.Load(p + int3(1, 1, 0)).rgb;
+    return yuv(c * 0.125).yz;
 }

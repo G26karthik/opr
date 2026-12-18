@@ -27,7 +27,6 @@ struct Area {
 struct Work {
     strip: Vec<u8>,
     scratch: Scratch,
-    tmp: Vec<u8>,
 }
 
 /// Converts output columns `cols` of a screen picture; rows are chosen per call so that threads can share it.
@@ -42,31 +41,21 @@ impl Job<'_> {
     /// Converts output rows `rows` into `y` and `uv`, which start at the first of them.
     fn run(&self, rows: Range<usize>, y: &mut [u8], uv: &mut [u8], work: &mut Work) {
         let (s, stride, w) = (self.screen, self.stride, self.cols.len());
+        // The column before the region, when there is one, is the left neighbour of its first chroma sample.
+        let left = self.cols.start > 0;
+        let cols = self.cols.start - usize::from(left)..self.cols.end;
         let Some((tx, ty)) = self.taps else {
-            let from = rows.start * s.stride + self.cols.start * 4;
-            return color::bgra_to_nv12(
-                &s.data[from..],
-                s.stride,
-                (w, rows.len()),
-                Planes { y, uv, stride },
-                &mut work.tmp,
-            );
+            let from = rows.start * s.stride + cols.start * 4;
+            return color::bgra_to_nv12(&s.data[from..], s.stride, (w, rows.len()), Planes { y, uv, stride }, left);
         };
         for top in rows.clone().step_by(BAND) {
             let band = top..(top + BAND).min(rows.end);
             let off = band.start - rows.start;
-            work.strip.resize(w * 4 * band.len(), 0);
-            resample::<4>(
-                s.data,
-                s.stride,
-                (tx, ty),
-                self.cols.clone(),
-                band.clone(),
-                &mut work.strip,
-                &mut work.scratch,
-            );
+            let sw = cols.len();
+            work.strip.resize(sw * 4 * band.len(), 0);
+            resample::<4>(s.data, s.stride, (tx, ty), cols.clone(), band.clone(), &mut work.strip, &mut work.scratch);
             let planes = Planes { y: &mut y[off * stride..], uv: &mut uv[off / 2 * stride..], stride };
-            color::bgra_to_nv12(&work.strip, w * 4, (w, band.len()), planes, &mut work.tmp);
+            color::bgra_to_nv12(&work.strip, sw * 4, (w, band.len()), planes, left);
         }
     }
 }
@@ -157,8 +146,9 @@ impl Canvas {
             Some((tx, ty)) => (tx.influenced(x), ty.influenced(y)),
         };
         // Whole 2x2 chroma blocks, and columns in blocks of 64 so that the converter's vector loops
-        // handle the same pixels as in a full-frame pass; both keep partial updates exact.
-        let cols = cols.start & !63..((cols.end + 63) & !63).min(self.fit.x.len());
+        // handle the same pixels as in a full-frame pass; both keep partial updates exact. A chroma
+        // sample also reads the column left of its block, so the block after the last one changes too.
+        let cols = cols.start & !63..((cols.end + 64) & !63).min(self.fit.x.len());
         let rows = rows.start & !1..(rows.end + 1) & !1;
         if cols.is_empty() || rows.is_empty() {
             return;
@@ -376,6 +366,28 @@ mod tests {
             }
             let got = picture(&mut canvas, 64, 48, &screen, &dirty, &layers);
             assert!(got == picture(&mut Canvas::new(64, 48), 64, 48, &screen, &[], &layers), "step {step}");
+        }
+    }
+
+    #[test]
+    fn sprites_get_type_0_chroma_too() {
+        // A one pixel wide red sprite on black, as in color.rs: weights 1, 2, 1 over columns 2k-1, 2k, 2k+1.
+        for x in [0usize, 1, 20, 21, 62, 63] {
+            let red =
+                Layer { image: Arc::new(Image { w: 1, h: 8, data: [0, 0, 255, 255].repeat(8) }), x: x as i32, y: 0 };
+            let nv12 = Canvas::new(64, 8).compose(&[red]).data.clone();
+            for k in 0..32usize {
+                let quarters = [(2 * k).saturating_sub(1), 2 * k, 2 * k + 1]
+                    .into_iter()
+                    .zip([1.0, 2.0, 1.0])
+                    .filter(|&(at, _)| at == x)
+                    .map(|(_, w)| w)
+                    .sum::<f32>();
+                let want = [128.0 - 26.0 * quarters / 4.0, 128.0 + 112.0 * quarters / 4.0];
+                for (got, want) in nv12[64 * 8 + 2 * k..][..2].iter().zip(want) {
+                    assert!((f32::from(*got) - want).abs() <= 1.0, "column {x}, sample {k}: {got}, expected {want}");
+                }
+            }
         }
     }
 

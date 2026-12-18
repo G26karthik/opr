@@ -427,6 +427,32 @@ mod tests {
     }
 
     #[test]
+    fn chroma_sits_on_the_even_column() {
+        // H.264 without chroma_loc_info means type 0: a lone red column on black reaches the chroma sample
+        // of its own even column with weight 2/4 and the samples next to it with 1/4; at the left edge
+        // the missing neighbour repeats the first column. Red is Cb 102, Cr 240 against black's 128.
+        for x in [0usize, 1, 20, 21, 63] {
+            let pixels: Vec<u8> =
+                (0..64 * 16).flat_map(|i| if i % 64 == x { [0, 0, 255, 255] } else { [0, 0, 0, 255] }).collect();
+            let (_, chroma) = render((64, 16), &pixels, (64, 16), &[]);
+            for k in 0..32usize {
+                let quarters = [(2 * k).saturating_sub(1), 2 * k, 2 * k + 1]
+                    .into_iter()
+                    .zip([1.0, 2.0, 1.0])
+                    .filter(|&(at, _)| at == x)
+                    .map(|(_, w)| w)
+                    .sum::<f32>();
+                let got = (chroma[4 * 64 + 2 * k], chroma[4 * 64 + 2 * k + 1]);
+                let want = (128.0 - 26.0 * quarters / 4.0, 128.0 + 112.0 * quarters / 4.0);
+                assert!(
+                    (f32::from(got.0) - want.0).abs() <= 2.0 && (f32::from(got.1) - want.1).abs() <= 2.0,
+                    "column {x}, sample {k}: {got:?}, expected {want:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn downscaling_averages_instead_of_skipping_pixels() {
         // A one pixel checkerboard is the worst case for text: one tap per output pixel would keep
         // either all the black or all the white.

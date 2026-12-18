@@ -1,6 +1,6 @@
 //! Conversion between BGRA and limited-range YUV.
 
-use yuv::{BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
+use yuv::{BufferStoreMut, YuvGrayImageMut, YuvRange, YuvStandardMatrix, bgra_to_yuv400};
 
 /// Luma weights of a standard; chroma follows from them.
 pub struct Matrix {
@@ -44,47 +44,48 @@ pub struct Planes<'a> {
 }
 
 /// Converts `w` x `h` BGRA pixels (even sizes) to limited-range BT.709 NV12 planes with the given
-/// byte stride. Chroma comes from 2x2 blocks. `yuv` picks AVX2, SSE or NEON at run time.
-/// `tmp` is scratch space.
+/// byte stride. Chroma is sited like H.264 without chroma_loc_info says (type 0): on the even column,
+/// halfway between its two rows, with the columns either side at half weight. The first column
+/// repeats on its left. `left` says that every source row starts one pixel early, so that the
+/// first sample sees its real neighbour; a region cut out of a picture needs it, or its edge would differ.
+/// `yuv` picks AVX2, SSE or NEON at run time for the luma.
 pub fn bgra_to_nv12(
     src: &[u8],
     src_stride: usize,
     (w, h): (usize, usize),
     Planes { y, uv, stride }: Planes,
-    tmp: &mut Vec<u8>,
+    left: bool,
 ) {
-    // `yuv` walks whole rows of every buffer, so the last row of a region that does not span
-    // them (or a short last source row) would be skipped; such regions go through tight copies.
-    if stride == w && src.len() >= src_stride * h {
-        return convert(src, src_stride, (w, h), &mut y[..w * h], &mut uv[..w * h / 2]);
+    let first = if left { 4 } else { 0 };
+    for (r, luma) in y.chunks_mut(stride).take(h).enumerate() {
+        let row = &src[r * src_stride + first..][..w * 4];
+        let mut gray = YuvGrayImageMut {
+            y_plane: BufferStoreMut::Borrowed(&mut luma[..w]),
+            y_stride: w as u32,
+            width: w as u32,
+            height: 1,
+        };
+        bgra_to_yuv400(&mut gray, row, w as u32 * 4, YuvRange::Limited, YuvStandardMatrix::Bt709)
+            .expect("the buffers cover w pixels");
     }
-    tmp.resize(w * h * 11 / 2, 0);
-    let (tight, planes) = tmp.split_at_mut(w * h * 4);
-    for (d, s) in tight.chunks_exact_mut(w * 4).zip(src.chunks(src_stride)) {
-        d.copy_from_slice(&s[..w * 4]);
+    // shortcut: scalar chroma, about 3 ms per 1080p frame over the old SIMD pass (release, one thread); vectorise if it shows in profiles.
+    // Both rows added up first, so the pass below is plain arithmetic the compiler can vectorise.
+    let mut rows = vec![0u16; first + w * 4];
+    for (r, out) in uv.chunks_mut(stride).take(h / 2).enumerate() {
+        let (a, b) = (&src[2 * r * src_stride..], &src[(2 * r + 1) * src_stride..]);
+        for (d, (a, b)) in rows.iter_mut().zip(a.iter().zip(b)) {
+            *d = *a as u16 + *b as u16;
+        }
+        for (k, d) in out[..w].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let at = first + k * 8;
+            let near = if k == 0 { at.saturating_sub(4) } else { at - 4 };
+            let sum = |c: usize| rows[near + c] as i32 + 2 * rows[at + c] as i32 + rows[at + 4 + c] as i32;
+            let bgr = [sum(0), sum(1), sum(2)];
+            for (c, v) in d.iter_mut().enumerate() {
+                *v = (128 + ((weigh(c + 1, bgr) + (1 << 18)) >> 19)) as u8;
+            }
+        }
     }
-    let (ty, tuv) = planes.split_at_mut(w * h);
-    convert(tight, w * 4, (w, h), ty, tuv);
-    for (d, s) in y.chunks_mut(stride).zip(ty.chunks_exact(w)) {
-        d[..w].copy_from_slice(s);
-    }
-    for (d, s) in uv.chunks_mut(stride).zip(tuv.chunks_exact(w)) {
-        d[..w].copy_from_slice(s);
-    }
-}
-
-fn convert(src: &[u8], src_stride: usize, (w, h): (usize, usize), y: &mut [u8], uv: &mut [u8]) {
-    let mut planes = YuvBiPlanarImageMut {
-        y_plane: BufferStoreMut::Borrowed(y),
-        y_stride: w as u32,
-        uv_plane: BufferStoreMut::Borrowed(uv),
-        uv_stride: w as u32,
-        width: w as u32,
-        height: h as u32,
-    };
-    let mode = YuvConversionMode::Balanced;
-    yuv::bgra_to_yuv_nv12(&mut planes, src, src_stride as u32, YuvRange::Limited, YuvStandardMatrix::Bt709, mode)
-        .expect("the buffers cover w x h pixels");
 }
 
 /// Inverse weights, 16-bit fixed point, for converting limited-range YUV to RGB.
@@ -128,7 +129,7 @@ mod tests {
     fn convert(b: u8, g: u8, r: u8) -> [u8; 3] {
         let src = [[b, g, r, 255]; 4].concat();
         let (mut y, mut uv) = ([0; 4], [0; 2]);
-        bgra_to_nv12(&src, 8, (2, 2), Planes { y: &mut y, uv: &mut uv, stride: 2 }, &mut Vec::new());
+        bgra_to_nv12(&src, 8, (2, 2), Planes { y: &mut y, uv: &mut uv, stride: 2 }, false);
         assert!(y.iter().all(|&v| v == y[0]));
         [y[0], uv[0], uv[1]]
     }
@@ -146,6 +147,29 @@ mod tests {
         }
         assert_eq!(convert(255, 255, 255), [235, 128, 128]);
         assert_eq!(convert(0, 0, 0), [16, 128, 128]);
+    }
+
+    #[test]
+    fn chroma_sits_on_the_even_column() {
+        // See the GPU test of the same name: type 0, weights 1, 2, 1 over columns 2k-1, 2k, 2k+1.
+        for x in [0usize, 1, 20, 21, 63] {
+            let src: Vec<u8> =
+                (0..64 * 4).flat_map(|i| if i % 64 == x { [0, 0, 255, 255] } else { [0, 0, 0, 255] }).collect();
+            let (mut y, mut uv) = ([0; 64 * 4], [0; 64 * 2]);
+            bgra_to_nv12(&src, 64 * 4, (64, 4), Planes { y: &mut y, uv: &mut uv, stride: 64 }, false);
+            for k in 0..32usize {
+                let quarters = [(2 * k).saturating_sub(1), 2 * k, 2 * k + 1]
+                    .into_iter()
+                    .zip([1.0, 2.0, 1.0])
+                    .filter(|&(at, _)| at == x)
+                    .map(|(_, w)| w)
+                    .sum::<f32>();
+                let want = [128.0 - 26.0 * quarters / 4.0, 128.0 + 112.0 * quarters / 4.0];
+                for (got, want) in uv[2 * k..][..2].iter().zip(want) {
+                    assert!((f32::from(*got) - want).abs() <= 1.0, "column {x}, sample {k}: {got}, expected {want}");
+                }
+            }
+        }
     }
 
     #[test]
