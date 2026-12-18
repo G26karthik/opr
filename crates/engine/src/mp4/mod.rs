@@ -275,11 +275,7 @@ impl Mp4Writer {
         let data = &mut self.lanes[0].data;
         let config = match self.video.codec {
             VideoCodec::H264 => Config::Avc(avc::convert(&packet.data, data)?),
-            VideoCodec::Av1 => {
-                let (header, sample) = av1::convert(&packet.data)?;
-                data.extend_from_slice(&sample);
-                Config::Av1(header)
-            }
+            VideoCodec::Av1 => Config::Av1(av1::convert(&packet.data, data)?),
         };
         match &self.started {
             None if !packet.key => return Err(err("the first video packet must be a key frame")),
@@ -293,13 +289,13 @@ impl Mp4Writer {
     }
 
     /// A picture in the form of the file (length-prefixed, no parameter sets), for a writer made by `create_from`.
-    pub fn sample(&mut self, pts: i64, key: bool, data: Vec<u8>) -> Result<()> {
+    pub fn sample(&mut self, pts: i64, key: bool, data: &[u8]) -> Result<()> {
         self.check()?;
         if self.started.is_none() {
             return Err(err("not started from another recording"));
         }
         let mark = self.lanes[0].data.len();
-        self.lanes[0].data.extend_from_slice(&data);
+        self.lanes[0].data.extend_from_slice(data);
         let added = self.add(pts, key, mark);
         if added.is_err() {
             self.lanes[0].data.truncate(mark);

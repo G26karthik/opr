@@ -167,21 +167,24 @@ impl Clip {
         };
         let end = self.frames[self.frames.len() - 1].time + gap;
         let mut next = vec![0; self.sound.len()];
+        let mut buf = Vec::new();
         // Audio goes in as it was due, like in a recording; the first picture comes before any of it.
-        let mut due = |mp4: &mut Mp4Writer, until: i64, inclusive: bool| -> Result<()> {
+        let mut due = |mp4: &mut Mp4Writer, buf: &mut Vec<u8>, until: i64, inclusive: bool| -> Result<()> {
             for (track, packets) in self.sound.iter().enumerate() {
                 while let Some(s) = packets.get(next[track]).filter(|s| s.time < until + i64::from(inclusive)) {
-                    mp4.audio(track, &self.reader.read(s.at, s.size)?)?;
+                    self.reader.read(s.at, s.size, buf)?;
+                    mp4.audio(track, buf)?;
                     next[track] += 1;
                 }
             }
             Ok(())
         };
         for f in &self.frames {
-            mp4.sample(f.time - first, f.key, self.reader.read(f.at, f.size)?)?;
-            due(&mut mp4, f.time, true)?;
+            self.reader.read(f.at, f.size, &mut buf)?;
+            mp4.sample(f.time - first, f.key, &buf)?;
+            due(&mut mp4, &mut buf, f.time, true)?;
         }
-        due(&mut mp4, end, false)?;
+        due(&mut mp4, &mut buf, end, false)?;
         mp4.finish(end - first)
     }
 }
@@ -273,7 +276,9 @@ mod tests {
     }
 
     fn bytes(clip: &Clip, e: &Entry) -> Vec<u8> {
-        clip.reader.read(e.at, e.size).unwrap()
+        let mut buf = Vec::new();
+        clip.reader.read(e.at, e.size, &mut buf).unwrap();
+        buf
     }
 
     #[test]

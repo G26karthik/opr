@@ -39,8 +39,8 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
-/// A change below this share of the picture counts as small.
-const SMALL: f32 = 1.0 / 64.0;
+/// A change below this share of the picture counts as small; above it, a new picture (see `refs`).
+pub(crate) const SMALL: f32 = 1.0 / 64.0;
 
 pub struct Scheduler {
     /// Shortest average distance between two frames.

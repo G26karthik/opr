@@ -14,7 +14,7 @@ use crate::{
         setting_for,
         windows::{MediaFoundation, pack},
     },
-    refs::{Action, Refs},
+    refs::{Action, KEPT, Refs},
     video::{Change, FrameHint, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{
@@ -51,9 +51,6 @@ const BT709: u32 = 1;
 /// effort below. The hardware encoders were measured to 2160p60 and need no limit (windows.md, G).
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
-/// Long-term reference slots. Two cover the alt-tab case; four gave the same bytes and eight were worse
-/// on AMD (measured, docs/research/compression.md).
-const KEPT: u32 = 2;
 
 /// Long-term reference frames in use: which pictures to keep and which to predict from (see `refs`).
 pub(super) struct Ltr {

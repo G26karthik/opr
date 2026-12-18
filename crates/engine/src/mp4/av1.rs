@@ -22,11 +22,11 @@ fn leb128(b: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-/// Splits a temporal unit of low-overhead OBUs into its sequence header (the whole OBU; empty if there is
-/// none) and the sample. The sample is the unit without temporal delimiters and padding, which the MP4
-/// mapping leaves out.
-pub fn convert(unit: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (mut header, mut sample) = (Vec::new(), Vec::with_capacity(unit.len()));
+/// Appends a temporal unit of low-overhead OBUs to `sample` and returns its sequence header (the whole OBU;
+/// empty if there is none). The sample is the unit without temporal delimiters and padding, which the MP4
+/// mapping leaves out. On an error `sample` may hold part of the unit.
+pub fn convert(unit: &[u8], sample: &mut Vec<u8>) -> Result<Vec<u8>> {
+    let (mut header, mark) = (Vec::new(), sample.len());
     let mut rest = unit;
     while let Some(&first) = rest.first() {
         // Without a size field an OBU reaches to the end of the data, which no encoder here produces.
@@ -49,10 +49,10 @@ pub fn convert(unit: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
             }
         }
     }
-    if sample.is_empty() {
+    if sample.len() == mark {
         return Err(bad("temporal unit without picture data"));
     }
-    Ok((header, sample))
+    Ok(header)
 }
 
 /// Reads the first bits of a sequence header OBU payload.
@@ -147,20 +147,22 @@ mod tests {
     fn drops_delimiters_and_padding_but_keeps_the_header_in_the_sample() {
         let frame = [0x32, 3, 7, 8, 9];
         let unit = [&[0x12, 0][..], &HEADER, &[0x7a, 1, 0], &frame].concat();
-        let (header, sample) = convert(&unit).unwrap();
+        let mut sample = Vec::new();
+        let header = convert(&unit, &mut sample).unwrap();
         assert_eq!(header, HEADER);
         assert_eq!(sample, [&HEADER[..], &frame].concat());
-        let (none, delta) = convert(&[0x12, 0, 0x32, 1, 5]).unwrap();
+        let none = convert(&[0x12, 0, 0x32, 1, 5], &mut sample).unwrap();
         assert!(none.is_empty());
-        assert_eq!(delta, [0x32, 1, 5]);
+        assert_eq!(&sample[sample.len() - 3..], [0x32, 1, 5]);
     }
 
     #[test]
     fn refuses_data_that_is_not_low_overhead_obus() {
-        assert!(convert(&[0x30, 1, 5]).is_err(), "no size field");
-        assert!(convert(&[0x32, 9, 5]).is_err(), "truncated");
-        assert!(convert(&[0xb2, 1, 5]).is_err(), "forbidden bit");
-        assert!(convert(&[0x12, 0]).is_err(), "no picture");
+        let mut sample = vec![1];
+        assert!(convert(&[0x30, 1, 5], &mut sample).is_err(), "no size field");
+        assert!(convert(&[0x32, 9, 5], &mut sample).is_err(), "truncated");
+        assert!(convert(&[0xb2, 1, 5], &mut sample).is_err(), "forbidden bit");
+        assert!(convert(&[0x12, 0], &mut sample).is_err(), "no picture, though the lane holds data");
     }
 
     #[test]

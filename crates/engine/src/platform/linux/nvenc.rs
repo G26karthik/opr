@@ -16,7 +16,7 @@
 use crate::{
     Error, Result,
     frame::{Nv12, Rect},
-    refs::{Action, Refs},
+    refs::{Action, KEPT, Refs},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use std::{
@@ -57,9 +57,6 @@ const H264_FLAG_REPEAT_SPSPPS: u32 = 1 << 12;
 const H264_FLAG_ENABLE_LTR: u32 = 1 << 14;
 const CAP_NUM_MAX_LTR_FRAMES: u32 = 40;
 const QP_MAP_DELTA: u32 = 2;
-/// Long-term reference slots wanted: two cover the alt-tab case (the Media Foundation measurement,
-/// docs/research/compression.md section 10).
-const KEPT: u32 = 2;
 /// Quantiser change of the macroblocks under the camera while the QP is raised.
 const CAMERA_DELTA: i8 = -6;
 /// Words of `CodecConfig::rest` (byte offset in `NV_ENC_CONFIG_H264` minus 12, over 4): maxNumRefFrames
