@@ -6,9 +6,10 @@ import { Field, Page, State } from "state.slint";
 
 component Heading inherits Text {
     color: Theme.ink;
+    font-size: 18px;
     font-weight: 650;
-    height: 52px;
-    vertical-alignment: center;
+    height: 64px;
+    vertical-alignment: bottom;
     accessible-role: text;
 }
 
@@ -17,6 +18,8 @@ component Row inherits VerticalLayout {
     in property <string> label;
     in property <string> help;
     spacing: 2px;
+    padding-top: 6px;
+    padding-bottom: 6px;
     HorizontalLayout {
         min-height: 44px;
         spacing: 12px;
@@ -37,7 +40,7 @@ component ShortcutKey inherits Rectangle {
     changed capturing => { State.capturing(root.capturing); }
     width: 150px;
     height: 36px;
-    border-radius: 12px;
+    border-radius: 18px;
     border-width: capturing || fs.has-focus ? 2px : 1px;
     border-color: capturing || fs.has-focus ? Theme.ink : Theme.line;
     background: touch.has-hover ? Theme.hover : Theme.surface;
@@ -108,7 +111,7 @@ component Corner inherits Pressable {
     in property <string> text;
     width: 40px;
     height: 32px;
-    radius: 10px;
+    radius: 16px;
     background: selected ? Theme.on : self.hovered ? Theme.hover : transparent;
     accessible-role: radio-button;
     accessible-label: text;
@@ -140,8 +143,8 @@ export component Settings inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        IconButton { glyph: Glyph.back; label: "Back"; size: 40px; clicked => { State.page = Page.home; } }
-        Text { color: Theme.ink; text: "Settings"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
+        IconButton { glyph: Glyph.back; label: "Back"; size: 44px; clicked => { State.page = Page.home; } }
+        Text { color: Theme.ink; text: "Settings"; font-size: 22px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
     }
     page := Flickable {
         height: 560px;
@@ -154,7 +157,8 @@ export component Settings inherits VerticalLayout {
             Heading { text: "Recording and quality"; }
             VerticalLayout {
                 spacing: 8px;
-                padding-bottom: 8px;
+                padding-top: 6px;
+                padding-bottom: 14px;
                 Text { color: Theme.ink; text: "Quality"; accessible-role: none; }
                 Tabs {
                     label: "Quality";
@@ -185,7 +189,8 @@ export component Settings inherits VerticalLayout {
             }
             VerticalLayout {
                 spacing: 8px;
-                padding-bottom: 8px;
+                padding-top: 6px;
+                padding-bottom: 14px;
                 Text { color: Theme.ink; text: "Resolution"; accessible-role: none; }
                 Tabs {
                     label: "Resolution";

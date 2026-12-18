@@ -8,7 +8,7 @@ component Handle inherits Rectangle {
     border-radius: 7phx;
     background: #ffffff;
     border-width: 3phx;
-    border-color: #17211D;
+    border-color: #14171C;
 }
 
 // One window per display, drawn over a dimmed picture of that display. Positions are physical
@@ -40,10 +40,10 @@ export component Selector inherits Window {
     property <length> right: (sel-x + sel-w) * 1phx;
     property <length> bottom: (sel-y + sel-h) * 1phx;
     Image { source: root.shot; width: root.width; height: root.height; image-fit: fill; accessible-role: none; }
-    Rectangle { x: 0; y: 0; width: root.width; height: has-selection ? root.top : root.height; background: #0b100ea6; }
-    if has-selection: Rectangle { x: 0; y: root.bottom; width: root.width; height: root.height - root.bottom; background: #0b100ea6; }
-    if has-selection: Rectangle { x: 0; y: root.top; width: root.left; height: root.bottom - root.top; background: #0b100ea6; }
-    if has-selection: Rectangle { x: root.right; y: root.top; width: root.width - root.right; height: root.bottom - root.top; background: #0b100ea6; }
+    Rectangle { x: 0; y: 0; width: root.width; height: has-selection ? root.top : root.height; background: #0b0d11a6; }
+    if has-selection: Rectangle { x: 0; y: root.bottom; width: root.width; height: root.height - root.bottom; background: #0b0d11a6; }
+    if has-selection: Rectangle { x: 0; y: root.top; width: root.left; height: root.bottom - root.top; background: #0b0d11a6; }
+    if has-selection: Rectangle { x: root.right; y: root.top; width: root.width - root.right; height: root.bottom - root.top; background: #0b0d11a6; }
     if has-selection: Rectangle {
         x: root.left;
         y: root.top;
