@@ -3,7 +3,7 @@
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
 //! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
-//! [--audio-kbps 96|128|160|192] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! [--audio-kbps 96|128|160|192] [--separate-audio] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
 //! a source the first display is recorded; an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
@@ -30,7 +30,7 @@ fn run() -> Result<(), String> {
     let (mut source, mut camera, mut microphone) = (None, None, None);
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
-    let (mut resolution, mut audio_bitrate) = (Resolution::Automatic, None);
+    let (mut resolution, mut audio_bitrate, mut separate_audio) = (Resolution::Automatic, None, false);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -69,6 +69,7 @@ fn run() -> Result<(), String> {
             "--audio-kbps" => audio_bitrate = Some(value()?.parse::<u32>().map_err(|e| format!("{e}"))? * 1000),
             "--out" => output = value()?.into(),
             "--software" => software = true,
+            "--separate-audio" => separate_audio = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -91,6 +92,7 @@ fn run() -> Result<(), String> {
         microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id)) as _),
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
+        separate_audio,
         cancel: Default::default(),
     };
 

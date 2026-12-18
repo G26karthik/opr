@@ -176,6 +176,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         microphone: None,
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
+        separate_audio: false,
         cancel: Arc::default(),
     }
 }
@@ -227,6 +228,52 @@ fn a_pause_is_cut_out_of_both_streams() {
         // The virtual Macs of GitHub wake a thread about 30 ms late, so frames are missing there.
         let hosted_mac = cfg!(target_os = "macos") && std::env::var_os("GITHUB_ACTIONS").is_some();
         assert!(close(frames, all, 8.0) || (hosted_mac && frames < all), "{video:?}");
+    }
+}
+
+/// Packet count and default flag of every audio stream; `None` without ffprobe.
+fn audio_streams(file: &Path) -> Option<Vec<(usize, u8)>> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-count_packets", "-of", "csv=p=0"])
+        .args(["-show_entries", "stream=nb_read_packets:stream_disposition=default"])
+        .arg(file)
+        .output()
+        .ok()?;
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    Some(
+        text.lines()
+            .map(|l| {
+                let (a, b) = l.trim_end_matches(',').split_once(',').unwrap();
+                (a.parse().unwrap(), b.parse().unwrap()) // the order of the fields is ffprobe's own
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn separate_tracks_follow_the_mix_and_only_with_both_sources() {
+    for (name, mic, system, separate, tracks) in
+        [("mix", true, true, false, 1), ("three", true, true, true, 3), ("one", true, false, true, 1)]
+    {
+        let path = output(name);
+        let config = Config {
+            microphone: mic.then(|| tone(u32::MAX).unwrap()),
+            system_audio: system.then(|| tone(u32::MAX).unwrap()),
+            separate_audio: separate,
+            ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+        };
+        let recorder = Recorder::start(config).unwrap();
+        sleep(Duration::from_millis(1200));
+        recorder.stop().unwrap();
+        let Some(streams) = audio_streams(&path) else { continue };
+        assert_eq!(streams.len(), tracks, "{name}: {streams:?}");
+        assert_eq!(
+            streams.iter().map(|s| s.1).collect::<Vec<_>>(),
+            (0..tracks).map(|i| u8::from(i == 0)).collect::<Vec<_>>()
+        );
+        let first = streams[0].0 as i64;
+        assert!(first > 30 && streams.iter().all(|s| (s.0 as i64 - first).abs() <= 2), "{name}: {streams:?}");
     }
 }
 

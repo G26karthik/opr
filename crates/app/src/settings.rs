@@ -78,6 +78,8 @@ pub struct Settings {
     pub fps: u32,
     /// Bits per second of the sound; `None` follows the quality.
     pub audio_bitrate: Option<u32>,
+    /// Besides the mixed sound, a track each for the microphone and the system sound.
+    pub separate_audio: bool,
     pub folder: Option<PathBuf>,
     pub cursor: bool,
     pub countdown: bool,
@@ -106,6 +108,7 @@ impl Default for Settings {
             resolution: Resolution::Automatic,
             fps: 30,
             audio_bitrate: None,
+            separate_audio: false,
             folder: None,
             cursor: true,
             countdown: true,
@@ -258,6 +261,9 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"fps": 60, "quality": "High"}"#).unwrap();
         let old = Settings::load(&dir);
         assert_eq!((old.resolution, old.audio_bitrate, old.quality), (Resolution::Automatic, None, Quality::High));
+        assert!(!old.separate_audio, "separate audio tracks are opt-in");
+        fs::write(dir.join("settings.json"), r#"{"separate_audio": true}"#).unwrap();
+        assert!(Settings::load(&dir).separate_audio);
         let mut s = Settings { microphone: "usb".into(), ..chosen };
         s.restore_recording_defaults();
         assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });

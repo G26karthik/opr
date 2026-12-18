@@ -161,18 +161,26 @@ fn trak(o: &mut Vec<u8>, t: &Track, (s, movie_ticks): (&Samples, u64)) {
             (own.min(movie_ticks), Some(priming))
         }
     };
-    let (video, name, handler) = match t.kind {
-        Kind::Video { w, h, .. } => (Some((w, h)), "Video", b"vide"),
-        Kind::Audio { .. } => (None, "Audio", b"soun"),
+    // Track 2 is the one players play; the rest are listed in the movie but not enabled, and share its alternate group.
+    let (video, handler) = match t.kind {
+        Kind::Video { w, h, .. } => (Some((w, h)), b"vide"),
+        Kind::Audio { .. } => (None, b"soun"),
     };
+    let name = match (video, t.id) {
+        (Some(_), _) => "Video",
+        (_, 2) => "Audio",
+        (_, 3) => "Microphone",
+        _ => "System audio",
+    };
+    let flags = if t.id > 2 { 2 } else { 3 };
     bx(o, b"trak", |o| {
         let long = track_ticks > u64::from(u32::MAX);
-        full(o, b"tkhd", u32::from(long) << 24 | 3, |o| {
+        full(o, b"tkhd", u32::from(long) << 24 | flags, |o| {
             time(o, long, 0);
             time(o, long, 0);
             put(o, &[t.id, 0]);
             time(o, long, track_ticks);
-            put(o, &[0, 0, 0, if video.is_some() { 0 } else { 0x0100_0000 }]);
+            put(o, &[0, 0, if video.is_some() { 0 } else { 1 }, if video.is_some() { 0 } else { 0x0100_0000 }]);
             put(o, &MATRIX);
             let (w, h) = video.unwrap_or((0, 0));
             put(o, &[u32::from(w) << 16, u32::from(h) << 16]);

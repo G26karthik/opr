@@ -149,6 +149,7 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
                 platform::aac_encoder(bps)
             })
         },
+        separate_audio: false,
         cancel: Arc::default(),
     };
     let result = Recorder::start(config).map(|r| {

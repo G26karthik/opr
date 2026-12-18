@@ -40,6 +40,8 @@ pub use trim::trim;
 const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
 /// Audio that arrives before the first key frame waits in memory, at most this many packets (~21 s).
 const MAX_EARLY_AUDIO: usize = 1024;
+/// The mix, the microphone and the system sound.
+pub const MAX_AUDIO: usize = 3;
 
 #[derive(Clone, Copy)]
 pub struct VideoTrack {
@@ -47,7 +49,9 @@ pub struct VideoTrack {
     pub h: u32,
 }
 
-/// AAC-LC (1024 samples per packet) or Opus (960).
+/// AAC-LC (1024 samples per packet) or Opus (960). The first track of a file is the one players play; the
+/// others (at most `MAX_AUDIO`) are listed but not enabled.
+#[derive(Clone)]
 pub struct AudioTrack {
     pub rate: u32,
     pub channels: u16,
@@ -132,10 +136,10 @@ struct Started {
 pub struct Mp4Writer {
     out: Box<dyn Sink>,
     video: VideoTrack,
-    audio: Option<AudioTrack>,
+    audio: Vec<AudioTrack>,
     started: Option<Started>,
-    /// Video, then audio.
-    lanes: [Lane; 2],
+    /// Video, then the audio tracks.
+    lanes: Vec<Lane>,
     held: Option<Held>,
     last_pts: i64,
     seq: u32,
@@ -151,20 +155,23 @@ impl Drop for Mp4Writer {
 }
 
 impl Mp4Writer {
-    pub fn create(path: &Path, video: VideoTrack, audio: Option<AudioTrack>) -> Result<Self> {
+    pub fn create(path: &Path, video: VideoTrack, audio: Vec<AudioTrack>) -> Result<Self> {
+        if audio.len() > MAX_AUDIO {
+            return Err(err("too many audio tracks"));
+        }
         let file = File::create_new(path)?; // never overwrites a recording
         // Keeps `recover` in another instance of the application away from the live file. Some network drives know no locks.
         let _ = file.try_lock();
         Ok(Self::new(Box::new(file), video, audio))
     }
 
-    fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Option<AudioTrack>) -> Self {
+    fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Vec<AudioTrack>) -> Self {
         Self {
             out,
             video,
-            audio,
             started: None,
-            lanes: Default::default(),
+            lanes: (0..=audio.len()).map(|_| Lane::default()).collect(),
+            audio,
             held: None,
             last_pts: i64::MIN,
             seq: 0,
@@ -201,12 +208,12 @@ impl Mp4Writer {
         Ok(())
     }
 
-    /// One audio packet. Audio is contiguous from media time 0, so packets need no timestamp.
-    pub fn audio(&mut self, packet: &[u8]) -> Result<()> {
+    /// One packet of audio track `track`. Audio is contiguous from media time 0, so packets need no timestamp.
+    pub fn audio(&mut self, track: usize, packet: &[u8]) -> Result<()> {
         self.check()?;
-        let track = self.audio.as_ref().ok_or(err("no audio track"))?;
-        let (rate, frame) = (track.rate, track.codec.frame() as u32);
-        let lane = &mut self.lanes[1];
+        let t = self.audio.get(track).ok_or(err("no audio track"))?;
+        let (rate, frame) = (t.rate, t.codec.frame() as u32);
+        let lane = &mut self.lanes[track + 1];
         if self.started.is_none() && lane.pending.len() >= MAX_EARLY_AUDIO {
             return Err(err("no video key frame arrived"));
         }
@@ -232,8 +239,7 @@ impl Mp4Writer {
         let Some(started) = &self.started else {
             return Err(flushed.err().unwrap_or(err("no video was recorded")));
         };
-        let n = started.tracks.len();
-        let samples: Vec<&Samples> = self.lanes[..n].iter().map(|l| &l.index).collect();
+        let samples: Vec<&Samples> = self.lanes.iter().map(|l| &l.index).collect();
         let sealed = seal(&mut *self.out, &started.tracks, &samples, self.end, self.lanes[0].index.ticks);
         flushed.and(sealed)
     }
@@ -248,12 +254,12 @@ impl Mp4Writer {
         let (w, h) = (size(self.video.w)?, size(self.video.h)?);
         let entry = boxes::avc1(w, h, &avc::avcc(&params)?);
         let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h, skip: 0 }, entry }];
-        if let Some(a) = &self.audio {
+        for (i, a) in self.audio.iter().enumerate() {
             let entry = match a.codec {
                 Codec::Aac => boxes::mp4a(a.rate, a.channels, &a.config),
                 Codec::Opus => boxes::opus(a.rate, a.channels, &a.config),
             };
-            tracks.push(Track { id: 2, scale: a.rate, kind: Kind::Audio { priming: a.priming }, entry });
+            tracks.push(Track { id: i as u32 + 2, scale: a.rate, kind: Kind::Audio { priming: a.priming }, entry });
         }
         let header = boxes::header(&tracks);
         if let Err(e) = write_all(&mut *self.out, 0, &[&header]) {
@@ -295,8 +301,8 @@ impl Mp4Writer {
         let moof = boxes::moof(self.seq + 1, &runs);
         let offsets: Vec<u32> = runs.iter().map(|r| r.offset).collect();
         let head = [&moof[..], &(at - first + 8).to_be_bytes(), b"mdat"].concat();
-        let (v, a) = (&self.lanes[0].data, &self.lanes[1].data);
-        if let Err(e) = write_all(&mut *self.out, self.end, &[&head, v, a]) {
+        let bufs: Vec<&[u8]> = [&head[..]].into_iter().chain(self.lanes.iter().map(|l| &l.data[..])).collect();
+        if let Err(e) = write_all(&mut *self.out, self.end, &bufs) {
             return Err(self.fail(e));
         }
         for (&i, offset) in used.iter().zip(offsets) {
@@ -337,7 +343,7 @@ mod tests {
         let file = File::create_new(&path).unwrap();
         file.try_lock().unwrap();
         let copy = file.try_clone().unwrap();
-        let writer = Mp4Writer::new(Box::new(file), VideoTrack { w: 64, h: 64 }, None);
+        let writer = Mp4Writer::new(Box::new(file), VideoTrack { w: 64, h: 64 }, Vec::new());
         assert!(File::open(&path).unwrap().try_lock().is_err(), "locked while it is being recorded");
         drop(writer);
         assert!(File::open(&path).unwrap().try_lock().is_ok(), "free once the writer is gone");
@@ -408,7 +414,7 @@ mod tests {
     fn a_full_disk_leaves_a_playable_file_that_finish_completes() {
         let (data, room) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(3000)));
         let disk = Disk { data: data.clone(), room: room.clone(), pos: 0 };
-        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, None);
+        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
         let packet = |i: i64| {
             let mut au =
                 if i % 5 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };

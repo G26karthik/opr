@@ -16,7 +16,7 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    fs,
+    fs, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -41,7 +41,7 @@ const WRITER_QUEUE: usize = 256;
 
 pub type OpenVideo = Box<dyn Fn() -> Result<Box<dyn VideoPath>> + Send>;
 pub type OpenAudio = Box<dyn Fn() -> Result<Box<dyn AudioInput>> + Send>;
-pub type OpenAac = Box<dyn FnOnce(u32) -> Result<Box<dyn AacEncoder>> + Send>;
+pub type OpenAac = Box<dyn Fn(u32) -> Result<Box<dyn AacEncoder>> + Send>;
 
 /// Everything a recording needs. Devices come as factories, because each is opened on the thread
 /// that uses it and is reopened there after a failure.
@@ -59,6 +59,8 @@ pub struct Config {
     pub microphone: Option<OpenAudio>,
     pub system_audio: Option<OpenAudio>,
     pub aac: OpenAac,
+    /// Besides the mix (track 1), writes the microphone and the system sound as tracks of their own.
+    pub separate_audio: bool,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
 }
@@ -151,6 +153,7 @@ impl Recorder {
             microphone,
             system_audio,
             aac,
+            separate_audio,
             cancel,
         } = config;
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
@@ -168,7 +171,9 @@ impl Recorder {
         let audio = has_audio.then(|| {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
-            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, bitrate, &packets, ready));
+            spawn("audio", move || {
+                record_audio(&shared, microphone, system_audio, aac, (separate_audio, bitrate), &packets, ready)
+            });
             opened
         });
         let (ready, opened) = sync_channel(1);
@@ -271,12 +276,23 @@ fn spawn<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) 
 enum Packet {
     /// Sent before the first packet of each kind. Video starts again, with the media time from
     /// which it continues, when the capture had to be reopened.
-    AudioStart(AudioTrack),
+    AudioStart(Vec<AudioTrack>),
     VideoStart(VideoTrack, i64),
     Video(VideoPacket),
-    Audio(Vec<u8>),
+    /// The track's index, then one encoded packet.
+    Audio(usize, Vec<u8>),
     AudioEnd,
     VideoEnd,
+}
+
+/// One audio track: a mix of some of the sources, with its own encoder.
+struct Lane {
+    mixer: Mixer,
+    encoder: Box<dyn AacEncoder>,
+    silence: Silence,
+    /// Takes only the microphone (true) or only the system sound (false); `None` takes both.
+    only: Option<bool>,
+    encoded: Vec<Vec<u8>>,
 }
 
 fn record_audio(
@@ -284,12 +300,15 @@ fn record_audio(
     microphone: Option<OpenAudio>,
     system_audio: Option<OpenAudio>,
     aac: OpenAac,
-    bitrate: u32,
+    (separate, bitrate): (bool, u32),
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
     let mut sources = Vec::new();
-    let mut encoder = {
+    // Track 1 is always the full mix; the others only help where the two differ.
+    let (mut lanes, mut tracks) = (Vec::new(), Vec::new());
+    {
+        let separate = separate && microphone.is_some() && system_audio.is_some();
         let opened = (|| {
             if let Some(open) = microphone {
                 sources.push(Source { input: Some(open()?), open, microphone: true, retry_at: 0 });
@@ -299,10 +318,24 @@ fn record_audio(
                 let input = open().inspect_err(|e| shared.warn(e)).ok();
                 sources.push(Source { input, open, microphone: false, retry_at: 0 });
             }
-            aac(bitrate)
+            let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
+            for only in wanted {
+                let encoder = aac(bitrate)?;
+                let (config, priming) = encoder.config();
+                let codec = encoder.codec();
+                tracks.push(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec });
+                lanes.push(Lane {
+                    mixer: Mixer::new(sources.len()),
+                    encoder,
+                    silence: Silence::new(priming, codec),
+                    only,
+                    encoded: Vec::new(),
+                });
+            }
+            Ok(())
         })();
         match opened {
-            Ok(encoder) => encoder,
+            Ok(()) => {}
             // A missing codec library (Linux) is no reason to lose the video: say so and record without sound.
             Err(e @ Error::Unsupported(_)) => {
                 shared.warn(&Error::platform("Recording sound", format!("{e}. The recording has no sound.")));
@@ -315,45 +348,56 @@ fn record_audio(
                 return;
             }
         }
-    };
+    }
     platform::prioritize_thread();
-    let (config, priming) = encoder.config();
-    let codec = encoder.codec();
-    let frame = codec.frame();
-    let _ =
-        packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec }));
+    let frame = tracks[0].codec.frame();
+    let _ = packets.send(Packet::AudioStart(tracks));
     let _ = ready.send(Ok(()));
 
-    let mut mixer = Mixer::new(sources.len());
     let mut block = vec![0.0; frame * CHANNELS];
-    let mut encoded = Vec::new();
-    let mut silence = Silence::new(priming, codec);
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
         for (i, source) in sources.iter_mut().enumerate() {
-            if source.microphone {
-                mixer.set_gain(i, if shared.muted.load(Relaxed) { 0.0 } else { 1.0 });
+            let microphone = source.microphone;
+            let gain = if microphone && shared.muted.load(Relaxed) { 0.0 } else { 1.0 };
+            for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
+                lane.mixer.set_gain(i, gain);
             }
-            source.read(shared, |media_time, samples| mixer.push(i, media_time, samples));
+            source.read(shared, |media_time, samples| {
+                for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
+                    lane.mixer.push(i, media_time, samples);
+                }
+            });
         }
         // At the end, one more packet covers the last incomplete one.
         let margin = if stopping { frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
         let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
-        while mixer.pull(until, &mut block) {
-            silence.block(&block);
-            if let Err(e) = encoder.encode(&block, &mut encoded) {
+        for lane in &mut lanes {
+            while lane.mixer.pull(until, &mut block) {
+                lane.silence.block(&block);
+                if let Err(e) = lane.encoder.encode(&block, &mut lane.encoded) {
+                    shared.warn(&e);
+                    let _ = packets.send(Packet::AudioEnd);
+                    return;
+                }
+            }
+            if stopping && let Err(e) = lane.encoder.finish(&mut lane.encoded) {
                 shared.warn(&e);
-                let _ = packets.send(Packet::AudioEnd);
-                return;
             }
         }
-        if stopping && let Err(e) = encoder.finish(&mut encoded) {
-            shared.warn(&e);
-        }
-        for packet in encoded.drain(..) {
-            if packets.send(Packet::Audio(silence.packet(packet))).is_err() {
-                return;
+        // Interleaved, so that the writer sees the tracks advance together when it switches files.
+        let mut batches: Vec<Vec<Vec<u8>>> = lanes
+            .iter_mut()
+            .map(|lane| mem::take(&mut lane.encoded).into_iter().map(|p| lane.silence.packet(p)).collect())
+            .collect();
+        for k in 0..batches.iter().map(Vec::len).max().unwrap_or(0) {
+            for (track, batch) in batches.iter_mut().enumerate() {
+                if let Some(packet) = batch.get_mut(k)
+                    && packets.send(Packet::Audio(track, mem::take(packet))).is_err()
+                {
+                    return;
+                }
             }
         }
         if stopping {
@@ -590,8 +634,8 @@ struct Writer<'a> {
     part: Option<Part>,
     /// The previous part, until the audio that belongs to it has arrived: audio runs later than video.
     closing: Option<Part>,
-    audio: Option<AudioTrack>,
-    audio_packets: i64,
+    audio: Vec<AudioTrack>,
+    audio_packets: Vec<i64>,
     audio_running: bool,
     video_running: bool,
     check_space_at: i64,
@@ -606,8 +650,8 @@ impl<'a> Writer<'a> {
             files: Vec::new(),
             part: None,
             closing: None,
-            audio: None,
-            audio_packets: 0,
+            audio: Vec::new(),
+            audio_packets: Vec::new(),
             audio_running: has_audio,
             video_running: true,
             check_space_at: 0,
@@ -652,7 +696,10 @@ impl<'a> Writer<'a> {
 
     fn write(&mut self, packet: Packet) -> Result<()> {
         match packet {
-            Packet::AudioStart(track) => self.audio = Some(track),
+            Packet::AudioStart(tracks) => {
+                self.audio_packets = vec![0; tracks.len()];
+                self.audio = tracks;
+            }
             Packet::AudioEnd => {
                 self.audio_running = false;
                 self.close_previous()?;
@@ -672,11 +719,11 @@ impl<'a> Writer<'a> {
                 }
                 part.empty = false;
             }
-            Packet::Audio(data) => {
-                let track = self.audio.as_ref().expect("AudioStart comes first");
-                let time = (self.audio_packets * track.codec.frame() as i64 - track.priming as i64) * SECOND
+            Packet::Audio(index, data) => {
+                let track = &self.audio[index]; // AudioStart comes first
+                let time = (self.audio_packets[index] * track.codec.frame() as i64 - track.priming as i64) * SECOND
                     / track.rate as i64;
-                self.audio_packets += 1;
+                self.audio_packets[index] += 1;
                 if self.part.as_ref().is_some_and(|p| time >= p.start) {
                     self.close_previous()?;
                 }
@@ -684,7 +731,7 @@ impl<'a> Writer<'a> {
                 // to a file that begins after it: it was played while the video had failed.
                 let current = self.part.as_mut().filter(|p| p.start == 0 || time >= p.start);
                 if let Some(part) = self.closing.as_mut().or(current) {
-                    part.mp4.audio(&data)?;
+                    part.mp4.audio(index, &data)?;
                 }
             }
         }
@@ -697,12 +744,14 @@ impl<'a> Writer<'a> {
             self.close_previous()?;
             self.closing = self.part.take();
         }
-        let audio = self.audio.as_ref().map(|a| AudioTrack {
-            config: a.config.clone(),
-            // The encoder delay exists only at the start of the stream.
-            priming: if start == 0 { a.priming } else { 0 },
-            ..*a
-        });
+        let audio = (self.audio.iter())
+            .map(|a| AudioTrack {
+                config: a.config.clone(),
+                // The encoder delay exists only at the start of the stream.
+                priming: if start == 0 { a.priming } else { 0 },
+                ..*a
+            })
+            .collect();
         let path = part_path(self.output, self.files.len());
         self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
         self.files.push(path);

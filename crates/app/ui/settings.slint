@@ -216,6 +216,11 @@ export component Settings inherits VerticalLayout {
                 }
             }
             Row {
+                label: "Separate tracks for microphone and system audio";
+                help: "Adds one track for each after the full mix. Needs both on.";
+                Switch { label: "Separate tracks for microphone and system audio"; checked <=> State.separate-audio; cross-axis-self-alignment: center; toggled => { State.edited(Field.separate-audio); } }
+            }
+            Row {
                 label: "Restore defaults";
                 help: "Quality, resolution, frame rate and sound only.";
                 Button { text: "Restore"; cross-axis-self-alignment: center; clicked => { State.restore-defaults(); } }

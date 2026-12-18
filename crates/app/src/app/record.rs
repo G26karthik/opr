@@ -63,6 +63,7 @@ fn config(
             .then(|| Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio),
         system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),
+        separate_audio: s.separate_audio,
         cancel,
     }
 }

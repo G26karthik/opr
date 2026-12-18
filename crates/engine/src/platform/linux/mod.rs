@@ -221,7 +221,7 @@ mod tests {
 
         let file = std::env::temp_dir().join(format!("opr-x11-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut writer = Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1 }, None).unwrap();
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1 }, Vec::new()).unwrap();
         let half = Rect { x: 0, y: 0, w: SIZE.0 / 2, h: SIZE.1 };
         let whole = Rect { x: 0, y: 0, w: SIZE.0, h: SIZE.1 };
         let mut sent = Vec::new();
