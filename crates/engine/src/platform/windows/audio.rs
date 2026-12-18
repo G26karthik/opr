@@ -14,7 +14,7 @@ use windows::{
         Media::Audio::*,
         System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ},
     },
-    core::{HRESULT, HSTRING},
+    core::{HRESULT, HSTRING, Interface},
 };
 
 /// Device buffer, in 100 ns units: the reader loses nothing while the other source takes seconds to open again.
@@ -43,13 +43,15 @@ pub fn microphones() -> Result<Vec<Device>> {
 }
 
 /// An empty `id` is the default microphone, which the capture then follows.
-pub fn open_microphone(id: &str) -> Result<Box<dyn AudioInput>> {
-    Capture::open(eCapture, id, "microphone").map(|c| Box::new(c) as _)
+/// `reduce_echo` asks the system for its communications processing (echo cancellation where the
+/// device offers it); a device or Windows version without it records plainly.
+pub fn open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
+    Capture::open(eCapture, id, "microphone", reduce_echo).map(|c| Box::new(c) as _)
 }
 
 /// Everything the default output device plays; follows the default device.
 pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
-    Capture::open(eRender, "", "audio device").map(|c| Box::new(c) as _)
+    Capture::open(eRender, "", "audio device", false).map(|c| Box::new(c) as _)
 }
 
 struct Capture {
@@ -67,7 +69,15 @@ struct Capture {
 }
 
 impl Capture {
-    fn open(flow: EDataFlow, id: &str, what: &'static str) -> Result<Self> {
+    fn open(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
+        // A stream the communications processing refuses must not cost the recording its microphone.
+        match Self::start(flow, id, what, reduce_echo) {
+            Err(_) if reduce_echo => Self::start(flow, id, what, false),
+            started => started,
+        }
+    }
+
+    fn start(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
         init_com();
         let fail = |e| to_error(e, what, "Opening the audio device");
         let enumerator = enumerator()?;
@@ -81,6 +91,12 @@ impl Capture {
         .map_err(fail)?;
         let follows = if id.is_empty() { Some(id_of(&device).map_err(fail)?) } else { None };
         let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(fail)?;
+        if reduce_echo {
+            // Without IAudioClient2 or the category the stream is a plain one, which is the fallback.
+            if let Ok(client) = client.cast::<IAudioClient2>() {
+                let _ = unsafe { client.SetClientProperties(&communications()) };
+            }
+        }
         // The system converts whatever the device runs at, so the engine needs no resampler.
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
@@ -97,6 +113,9 @@ impl Capture {
         }
         unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER, 0, &format, None) }.map_err(fail)?;
         let reader = unsafe { client.GetService() }.map_err(fail)?;
+        if reduce_echo {
+            point_echo_reference_at_default_output(&client, &enumerator);
+        }
         unsafe { client.Start() }.map_err(fail)?;
         Ok(Self { enumerator, client, reader, flow, what, follows, next_check: 0, end: 0, block: Vec::new() })
     }
@@ -160,6 +179,28 @@ impl Drop for Capture {
     }
 }
 
+/// Stream properties that select the system's communications processing. The options stay empty:
+/// RAW would bypass the very effects asked for.
+fn communications() -> AudioClientProperties {
+    AudioClientProperties {
+        cbSize: size_of::<AudioClientProperties>() as u32,
+        bIsOffload: false.into(),
+        eCategory: AudioCategory_Communications,
+        Options: AUDCLNT_STREAMOPTIONS_NONE,
+    }
+}
+
+/// Windows 11 22H2 and later let the capture name the output the echo comes from. Every failure
+/// is ignored: the service is missing on older systems and on devices whose echo effect has no such control.
+// shortcut: the reference is the default output at open time, not followed when the default changes; upgrade if that is reported.
+fn point_echo_reference_at_default_output(client: &IAudioClient, enumerator: &IMMDeviceEnumerator) {
+    if let Ok(control) = unsafe { client.GetService::<IAcousticEchoCancellationControl>() }
+        && let Ok(output) = default_id(enumerator, eRender)
+    {
+        let _ = unsafe { control.SetEchoCancellationRenderEndpoint(&HSTRING::from(output)) };
+    }
+}
+
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
         .map_err(|e| Error::platform("Listing audio devices", e))
@@ -218,12 +259,30 @@ mod tests {
     }
 
     #[test]
+    fn echo_reduction_asks_for_the_communications_category_without_raw_mode() {
+        let p = communications();
+        assert_eq!(p.cbSize as usize, size_of::<AudioClientProperties>());
+        assert_eq!(p.eCategory, AudioCategory_Communications);
+        assert_eq!(p.Options, AUDCLNT_STREAMOPTIONS_NONE, "RAW would skip the echo effect");
+        assert!(!p.bIsOffload.as_bool());
+    }
+
+    #[test]
     fn default_microphone_delivers_contiguous_blocks_on_the_host_clock() {
+        contiguous_blocks(false);
+    }
+
+    #[test]
+    fn default_microphone_with_echo_reduction_delivers_contiguous_blocks_at_the_same_rate() {
+        contiguous_blocks(true);
+    }
+
+    fn contiguous_blocks(reduce_echo: bool) {
         let Some(default) = microphones().unwrap().into_iter().next() else {
             eprintln!("skipped: no microphone");
             return;
         };
-        let mut mic = match open_microphone("") {
+        let mut mic = match open_microphone("", reduce_echo) {
             Err(Error::PermissionDenied(_) | Error::DeviceLost(_)) => {
                 return eprintln!("skipped: microphone is not available");
             }
@@ -238,13 +297,18 @@ mod tests {
             let end = w[0].0 + w[0].1 as i64 * SECOND / RATE as i64;
             assert!((w[1].0 - end).abs() < 5_000_000, "gap of {} ns", w[1].0 - end);
         }
-        assert!(open_microphone(&default.id).is_ok(), "the listed id opens");
+        assert!(open_microphone(&default.id, reduce_echo).is_ok(), "the listed id opens");
     }
 
     #[test]
     fn unknown_microphone_is_a_lost_device() {
         assert!(matches!(
-            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}"),
+            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", false),
+            Err(Error::DeviceLost(_))
+        ));
+        // The echo-reduction retry must not turn a missing device into something else.
+        assert!(matches!(
+            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", true),
             Err(Error::DeviceLost(_))
         ));
     }

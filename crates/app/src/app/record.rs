@@ -49,6 +49,7 @@ fn config(
     microphone: String,
     cancel: Arc<AtomicBool>,
 ) -> Config {
+    let reduce_echo = s.reduce_echo;
     Config {
         output,
         fps: s.fps,
@@ -58,9 +59,9 @@ fn config(
         video: Box::new(move || platform::open_video(&request)),
         camera,
         layout: s.layout,
-        microphone: s
-            .microphone_on
-            .then(|| Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio),
+        microphone: s.microphone_on.then(|| {
+            Box::new(move || platform::open_microphone(&microphone, reduce_echo)) as opr_engine::session::OpenAudio
+        }),
         system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),
         separate_audio: s.separate_audio,

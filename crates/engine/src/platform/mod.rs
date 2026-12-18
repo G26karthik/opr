@@ -14,7 +14,8 @@
 //! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;
 //!                                                          `area` is polled for the recorded region, `changed` gets each new layout;
 //!                                                          on macOS opened and `set_layout` on the main thread (the UI thread), dropped on any
-//! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
+//! open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes;
+//!                                                          reduce_echo: echo cancellation of speaker sound, Windows only (ignored elsewhere)
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
 //! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo (Linux: Opus, from the system libopus)
 //! prioritize_thread()                                      best effort: this thread handles live media

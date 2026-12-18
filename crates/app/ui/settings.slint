@@ -220,6 +220,11 @@ export component Settings inherits VerticalLayout {
                 help: "Adds one track for each after the full mix. Needs both on.";
                 Switch { label: "Separate tracks for microphone and system audio"; checked <=> State.separate-audio; cross-axis-self-alignment: center; toggled => { State.edited(Field.separate-audio); } }
             }
+            if Platform.os == OperatingSystemType.windows: Row {
+                label: "Reduce echo from the speakers";
+                help: "Asks Windows to cancel speaker sound out of the microphone, where the microphone supports it. Reduces the echo, does not remove it. Applies to the next recording.";
+                Switch { label: "Reduce echo from the speakers"; checked <=> State.reduce-echo; cross-axis-self-alignment: center; toggled => { State.edited(Field.reduce-echo); } }
+            }
             if !State.portal: Row {
                 label: "Keep the last 30 seconds for instant replay";
                 help: "Press the Save the replay shortcut while recording to keep them as a file. Holds up to 128 MB in memory. Applies to the next recording.";

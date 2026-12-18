@@ -86,6 +86,8 @@ pub struct Settings {
     pub audio_bitrate: Option<u32>,
     /// Besides the mixed sound, a track each for the microphone and the system sound.
     pub separate_audio: bool,
+    /// Ask Windows to cancel the speaker sound out of the microphone. Ignored on other systems.
+    pub reduce_echo: bool,
     /// Keep the last 30 seconds of the recording, to save on a shortcut.
     pub replay: bool,
     pub folder: Option<PathBuf>,
@@ -117,6 +119,7 @@ impl Default for Settings {
             fps: 30,
             audio_bitrate: None,
             separate_audio: false,
+            reduce_echo: false,
             replay: false,
             folder: None,
             cursor: true,
@@ -273,6 +276,9 @@ mod tests {
         assert!(!old.separate_audio, "separate audio tracks are opt-in");
         fs::write(dir.join("settings.json"), r#"{"separate_audio": true}"#).unwrap();
         assert!(Settings::load(&dir).separate_audio);
+        assert!(!old.reduce_echo, "echo reduction is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"reduce_echo": true}"#).unwrap();
+        assert!(Settings::load(&dir).reduce_echo);
         assert!(!old.replay, "the replay buffer is opt-in");
         fs::write(dir.join("settings.json"), r#"{"shortcuts": {"record": "Ctrl+Alt+K"}}"#).unwrap();
         let kept = Settings::load(&dir).shortcuts;

@@ -34,7 +34,7 @@ pub fn microphones() -> Result<Vec<Device>> {
 }
 
 /// An empty `id` is the default microphone, which the capture then follows.
-pub fn open_microphone(id: &str) -> Result<Box<dyn AudioInput>> {
+pub fn open_microphone(id: &str, _reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
     let device = find(Media::Microphone, id, "microphone")?;
     // SAFETY: plain property read.
     let follows = id.is_empty().then(|| unsafe { device.uniqueID() }.to_string());
