@@ -74,6 +74,7 @@ export component IconButton inherits Pressable {
     in property <length> size: 36px;
     width: size;
     height: size;
+    radius: size / 2;
     background: on ? Theme.on : self.pressed || self.hovered ? Theme.hover : resting ? Theme.surface : transparent;
     accessible-role: button;
     accessible-label: label;
@@ -104,6 +105,7 @@ export component Button inherits Pressable {
     property <color> ink: kind == 1 ? Theme.on-ink : kind == 2 ? Theme.record-ink : Theme.ink;
     min-width: content.min-width;
     height: 36px;
+    radius: 18px;
     accessible-role: button;
     accessible-label: text;
     background: kind == 1 ? (self.pressed ? Theme.on.darker(0.2) : self.hovered ? Theme.on.brighter(0.15) : Theme.on)
@@ -208,7 +210,7 @@ export component Field inherits Rectangle {
     callback accepted(string);
     min-width: 120px;
     height: 36px;
-    border-radius: 12px;
+    border-radius: 18px;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.ink : Theme.line;
     background: Theme.surface;
@@ -217,8 +219,8 @@ export component Field inherits Rectangle {
     accessible-label: label;
     accessible-value: text;
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
         input := TextInput {
             text <=> root.text;
             color: Theme.ink;
@@ -231,7 +233,7 @@ export component Field inherits Rectangle {
         }
     }
     if input.text == "": Text {
-        x: 12px;
+        x: 16px;
         text: root.placeholder;
         color: Theme.ink-soft;
         vertical-alignment: center;
@@ -246,8 +248,8 @@ export component Tabs inherits Rectangle {
     in-out property <int> current;
     in property <string> label;
     callback selected(int);
-    height: 40px;
-    border-radius: 14px;
+    height: 44px;
+    border-radius: 22px;
     background: Theme.surface;
     accessible-role: tab-list;
     accessible-label: label;
@@ -255,7 +257,7 @@ export component Tabs inherits Rectangle {
         padding: 3px;
         spacing: 2px;
         for name[i] in root.model: Pressable {
-            radius: 11px;
+            radius: 19px;
             background: i == root.current ? Theme.on : self.hovered ? Theme.hover : transparent;
             accessible-role: tab;
             accessible-label: name;
@@ -308,7 +310,7 @@ export component Menu inherits Rectangle {
       forward-focus: list;
       Rectangle {
         background: Theme.surface;
-        border-radius: 12px;
+        border-radius: 16px;
         border-width: 1px;
         border-color: Theme.line;
         list := FocusScope {
@@ -331,7 +333,7 @@ export component Menu inherits Rectangle {
                 height: root.item-h;
                 x: 4px;
                 width: parent.width - 8px;
-                border-radius: 8px;
+                border-radius: 12px;
                 background: i == root.hot ? Theme.hover : transparent;
                 accessible-role: list-item;
                 accessible-label: item;
