@@ -275,6 +275,7 @@ Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/comp
 - Merged also: replay index on disk (next-ondisk), PipeWire DMA-BUF into VA-API (next-dmabuf, untested on hardware), NVENC long-term references and camera-region QP (next-nvltr, -61.5 % camera-region bytes, synthetic), live zoom check (next-zoom: the GPU path crops the native surface and samples once, no fix needed), allocation and duplication cleanup (next-lean).
 - Camera-region QP on Windows NVIDIA hardware H.264 (next-roi2, merged): -6 over the camera while the quantiser is raised; NVIDIA has no dirty-rect support (E_NOTIMPL), AMD ignores ROI. Open: hybrid laptops encode on the AMD/Intel GPU (no `NvOptimusEnablement` export), so they do not get it.
 - Parked with partial edits, not merged: next-hevc, next-wake.
+- CI: all five jobs green at 55b731a. Flaky on the CI runner only: `cpu_path_leaves_no_stale_pixels_when_only_a_part_changes` once saw 33 white pixels (one 7-px step missing at the leading edge of the last frame); 20 of 20 local runs passed. Likely cause: the last picture's content is a tick ahead of its reported dirty regions and no later frame repairs it. Not fixed: no reproduction to test against.
 
 Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Metric | v0.1.2 (main) | next-engine baedac2 | latest |
