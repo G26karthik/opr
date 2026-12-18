@@ -269,8 +269,8 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   `a_high_dpi_screen_never_exceeds_qp_51_and_is_sharp_at_full_size_at_rest`. Effect on file size not measured yet: typing on a
   200 % screen now encodes at 24 instead of 30, and one refine frame at 24 follows each motion.
 - Running in parallel, each on its own branch from `dev`: dependency updates (PR #2 ported), Windows camera file on the hardware
-  encoder, root causes of the four CI failures, UI redesign with real screenshots, README rebuild (done, branch `readme`, waits for the
-  screenshots).
+  encoder, root causes of the four CI failures, UI redesign with real screenshots, README rebuild. All are merged into `dev`
+  and their branches deleted; the README shows two real captures from `docs/media/ui` (no toolbar or camera capture exists yet).
 - Diagnostics: the encoder name shown during a recording was set once at the start; a DMA-BUF path that fell back to memory still
   showed the GPU name. The session now refreshes it once a second (test `the_reported_backend_follows_a_fallback_during_the_recording`).
 - DMA-BUF fallback: switching to memory capture opened a new CPU path with an empty canvas and encoded it at once, so the file showed
