@@ -7,11 +7,17 @@
 //! driver 470.57 or newer, MIT licence), and pinned by the size test below. All structs are zeroed
 //! first, as the NVENC programming guide requires. The header has no per-frame QP, so a changed QP
 //! is applied with `nvEncReconfigureEncoder` (no reset, no IDR) before the frame that wants it.
+//!
+//! Two things come from `Nv12Encoder::scene`: long-term references (pictures the screen returns to are
+//! marked and predicted from, see `refs`; "LTR per picture" mode, queried with
+//! `NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`) and a quantiser delta over the camera rectangle (`qpDeltaMap`, one
+//! signed byte per macroblock, applied only while the scheduler has raised the QP above its base).
 
 use crate::{
     Error, Result,
-    frame::Nv12,
-    video::{FrameHint, Nv12Encoder, PacketSink, VideoPacket},
+    frame::{Nv12, Rect},
+    refs::{Action, Refs},
+    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -48,6 +54,29 @@ const RC_FLAG_AQ: u32 = 1 << 3;
 const RC_FLAG_LOOKAHEAD: u32 = 1 << 5;
 const RC_FLAG_TEMPORAL_AQ: u32 = 1 << 8;
 const H264_FLAG_REPEAT_SPSPPS: u32 = 1 << 12;
+const H264_FLAG_ENABLE_LTR: u32 = 1 << 14;
+const CAP_NUM_MAX_LTR_FRAMES: u32 = 40;
+const QP_MAP_DELTA: u32 = 2;
+/// Long-term reference slots wanted: two cover the alt-tab case (the Media Foundation measurement,
+/// docs/research/compression.md section 10).
+const KEPT: u32 = 2;
+/// Quantiser change of the macroblocks under the camera while the QP is raised.
+const CAMERA_DELTA: i8 = -6;
+/// Words of `CodecConfig::rest` (byte offset in `NV_ENC_CONFIG_H264` minus 12, over 4): maxNumRefFrames
+/// at byte 60, ltrNumFrames at 184, ltrTrustMode at 188.
+const H264_MAX_REF_FRAMES: usize = 12;
+const H264_LTR_NUM_FRAMES: usize = 43;
+const H264_LTR_TRUST_MODE: usize = 44;
+/// Words of `PicCodec` (`NV_ENC_PIC_PARAMS_H264`): the bit field at byte 20 (ltrMarkFrame is bit 2,
+/// ltrUseFrames bit 3), ltrMarkFrameIdx at byte 56, ltrUseFrameBitmap at byte 60.
+const PIC_LTR_FLAGS: usize = 5;
+const PIC_LTR_MARK: u32 = 1 << 2;
+const PIC_LTR_USE: u32 = 1 << 3;
+const PIC_LTR_MARK_IDX: usize = 14;
+const PIC_LTR_USE_BITMAP: usize = 15;
+/// The picture `refs` compares: rows by columns of mean luma.
+const COLUMNS: usize = 64;
+const ROWS: usize = 18;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -122,6 +151,14 @@ struct Config {
     codec: CodecConfig,
     reserved: [u32; 278],
     reserved2: [*mut c_void; 64],
+}
+
+/// `NV_ENC_CAPS_PARAM`.
+#[repr(C)]
+struct CapsParam {
+    version: u32,
+    caps_to_query: u32,
+    reserved: [u32; 62],
 }
 
 #[repr(C)]
@@ -295,7 +332,7 @@ struct FunctionList {
     get_encode_guids: *const c_void,
     get_input_format_count: *const c_void,
     get_input_formats: *const c_void,
-    get_encode_caps: *const c_void,
+    get_encode_caps: Option<unsafe extern "C" fn(Enc, Guid, *mut CapsParam, *mut c_int) -> Status>,
     get_encode_preset_count: *const c_void,
     get_encode_preset_guids: *const c_void,
     get_encode_preset_config: *const c_void,
@@ -335,6 +372,7 @@ struct FunctionList {
 /// The entry points used, checked non-null once.
 struct Nv {
     open_session_ex: unsafe extern "C" fn(*mut OpenParams, *mut Enc) -> Status,
+    caps: unsafe extern "C" fn(Enc, Guid, *mut CapsParam, *mut c_int) -> Status,
     preset_config_ex: unsafe extern "C" fn(Enc, Guid, Guid, u32, *mut PresetConfig) -> Status,
     initialize: unsafe extern "C" fn(Enc, *mut InitParams) -> Status,
     create_input: unsafe extern "C" fn(Enc, *mut CreateInput) -> Status,
@@ -407,6 +445,7 @@ fn load() -> Result<Api> {
         let slot = |name: &str| unsupported(format!("driver has no {name}"));
         let nv = Nv {
             open_session_ex: list.open_session_ex.ok_or_else(|| slot("nvEncOpenEncodeSessionEx"))?,
+            caps: list.get_encode_caps.ok_or_else(|| slot("nvEncGetEncodeCaps"))?,
             preset_config_ex: list.get_encode_preset_config_ex.ok_or_else(|| slot("nvEncGetEncodePresetConfigEx"))?,
             initialize: list.initialize.ok_or_else(|| slot("nvEncInitializeEncoder"))?,
             create_input: list.create_input_buffer.ok_or_else(|| slot("nvEncCreateInputBuffer"))?,
@@ -466,6 +505,19 @@ pub struct Nvenc {
     fps: u32,
     frame: u32,
     qp: u8,
+    /// Long-term references, when the driver has slots and no call has failed.
+    ltr: Option<Refs>,
+    /// From `scene`, for the next picture.
+    change: Option<Change>,
+    camera: Option<Rect>,
+    /// The lowest QP asked for so far: the scheduler's base, which the camera delta is measured from.
+    // shortcut: the base is learned, not told (a recording that starts on a raised QP counts that as base
+    // until a lower one comes); upgrade when `FrameHint` carries the base.
+    base_qp: u8,
+    /// `qpMapMode` is delta and every picture carries `map`; switched on with the first camera.
+    map_on: bool,
+    map_failed: bool,
+    map: Vec<i8>,
 }
 
 impl Nvenc {
@@ -484,6 +536,13 @@ impl Nvenc {
             fps: fps.max(1),
             frame: 0,
             qp: 26,
+            ltr: None,
+            change: None,
+            camera: None,
+            base_qp: u8::MAX,
+            map_on: false,
+            map_failed: false,
+            map: Vec::new(),
         };
         this.setup().and_then(|()| this.probe()).map_err(|e| match e {
             Error::Unsupported(_) => e,
@@ -511,6 +570,29 @@ impl Nvenc {
         // SAFETY: `ctx` is the context this struct created.
         cuda_check(unsafe { (self.api.cuda.ctx_push)(self.ctx) }, "Making the CUDA context current")?;
         Ok(Current(self.api.cuda.ctx_pop))
+    }
+
+    /// `NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`; 0 when the driver cannot say.
+    fn max_ltr_frames(&self) -> u32 {
+        let mut caps: CapsParam = zeroed();
+        caps.version = STRUCT_VER1;
+        caps.caps_to_query = CAP_NUM_MAX_LTR_FRAMES;
+        let mut value = 0;
+        // SAFETY: `caps` is a versioned struct and `value` an int, both locals.
+        let status = unsafe { (self.api.nv.caps)(self.enc, CODEC_H264, &mut caps, &mut value) };
+        if status == 0 { value.max(0) as u32 } else { 0 }
+    }
+
+    /// "LTR per picture" mode (ltrTrustMode 0): the encoder marks and uses what each picture asks for.
+    /// maxNumRefFrames leaves room for the short-term reference next to the long-term ones.
+    fn long_term_config(&mut self, slots: u32) {
+        let codec = &mut self.config.codec;
+        codec.flags |= H264_FLAG_ENABLE_LTR;
+        codec.rest[H264_LTR_NUM_FRAMES] = slots;
+        codec.rest[H264_LTR_TRUST_MODE] = 0;
+        codec.rest[H264_MAX_REF_FRAMES] = codec.rest[H264_MAX_REF_FRAMES].max(slots + 1);
+        // The preset's drops-unused behaviour is AMD's; NVIDIA keeps the other slots when one is used.
+        self.ltr = Some(Refs::new(slots as usize, false));
     }
 
     fn set_qp(&mut self, qp: u8) {
@@ -566,6 +648,10 @@ impl Nvenc {
         self.config.codec.flags |= H264_FLAG_REPEAT_SPSPPS;
         self.config.codec.idr_period = INFINITE_GOP;
         self.set_qp(26);
+        let slots = KEPT.min(self.max_ltr_frames());
+        if slots > 0 {
+            self.long_term_config(slots);
+        }
 
         let config: *mut Config = &mut *self.config;
         let (fps, nv) = (self.fps, &self.api.nv);
@@ -584,7 +670,15 @@ impl Nvenc {
         init.encode_config = config;
         init.tuning_info = TUNING_ULTRA_LOW_LATENCY;
         init.buffer_format = BUFFER_NV12;
-        let status = unsafe { (nv.initialize)(self.enc, init) };
+        let mut status = unsafe { (nv.initialize)(self.enc, init) };
+        if status != 0 && self.ltr.is_some() {
+            // The one message, as for any other long-term reference call that fails.
+            eprintln!("long-term references are off: {}", self.check(status, "Starting the encoder").unwrap_err());
+            self.ltr = None;
+            self.config.codec.flags &= !H264_FLAG_ENABLE_LTR;
+            self.config.codec.rest[H264_LTR_NUM_FRAMES] = 0;
+            status = unsafe { (self.api.nv.initialize)(self.enc, &mut self.reconfigure.init) };
+        }
         self.check(status, "Starting the encoder")?;
 
         let mut input: CreateInput = zeroed();
@@ -607,9 +701,20 @@ impl Nvenc {
 
     /// A driver that opens but emits no SPS/PPS/IDR key frame falls back instead.
     fn probe(&mut self) -> Result<()> {
+        // The blank picture is no part of the recording: no references, no base QP learned from it.
+        let ltr = self.ltr.take();
         let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
+        self.ltr = ltr;
+        self.base_qp = u8::MAX;
         self.frame = 0;
         if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
+    }
+
+    /// Applies `config` (QP, quantiser map mode) to the running session: no reset, no key frame.
+    fn reconfigure(&mut self) -> Status {
+        self.reconfigure.flags = 0;
+        // SAFETY: `reconfigure.init.encode_config` points at `config`, which this struct owns.
+        unsafe { (self.api.nv.reconfigure)(self.enc, &mut *self.reconfigure) }
     }
 
     /// Copies the picture into the input buffer, row by row at the buffer's pitch.
@@ -637,18 +742,81 @@ impl Nvenc {
     }
 }
 
+/// Mean luma of a `COLUMNS` x `ROWS` grid over the picture, the cheap look `refs` compares; none below that
+/// size. Same sampling as the Media Foundation path (`video/thumb.rs`).
+// shortcut: the grid sees the whole composed picture, camera included, so a moving camera can stop a
+// return to a kept picture from matching; upgrade by sampling the screen layer before composing.
+fn thumbnail(luma: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    if w < COLUMNS || h < ROWS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(COLUMNS * ROWS);
+    for row in 0..ROWS {
+        let line = &luma[(row * 2 + 1) * h / (ROWS * 2) * w..][..w];
+        for col in 0..COLUMNS {
+            let span = &line[col * w / COLUMNS..(col + 1) * w / COLUMNS];
+            out.push((span.iter().map(|&p| u32::from(p)).sum::<u32>() / span.len() as u32) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// `qpDeltaMap`: one signed byte per 16x16 macroblock in raster order, `delta` over the macroblocks the
+/// rectangle touches and 0 elsewhere (nvEncodeAPI.h, `qpDeltaMap`).
+fn delta_map(w: u32, h: u32, rect: Option<Rect>, delta: i8, out: &mut Vec<i8>) {
+    let (cols, rows) = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
+    out.clear();
+    out.resize(cols * rows, 0);
+    let Some(r) = rect.and_then(|r| r.intersect(Rect { x: 0, y: 0, w, h })) else { return };
+    let (x0, x1) = (r.x as usize / 16, (r.x as usize + r.w as usize).div_ceil(16));
+    let (y0, y1) = (r.y as usize / 16, (r.y as usize + r.h as usize).div_ceil(16));
+    for row in y0..y1 {
+        out[row * cols + x0..row * cols + x1].fill(delta);
+    }
+}
+
 impl Nv12Encoder for Nvenc {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         if (frame.w, frame.h) != (self.w, self.h) || frame.data.len() != (self.w * self.h * 3 / 2) as usize {
             return Err(Error::platform("Encoding a picture", "the picture size changed"));
         }
         let _current = self.current()?;
-        if hint.qp != self.qp {
+        let (change, camera) = (self.change.take(), self.camera);
+        self.base_qp = self.base_qp.min(hint.qp);
+        let raised = hint.qp > self.base_qp;
+        // The delta map is switched on with the first raised QP of a recording that has a camera; a
+        // recording without one never changes mode.
+        let enable_map = raised && camera.is_some() && !self.map_on && !self.map_failed;
+        if hint.qp != self.qp || enable_map {
             self.set_qp(hint.qp);
-            self.reconfigure.flags = 0;
-            let status = unsafe { (self.api.nv.reconfigure)(self.enc, &mut *self.reconfigure) };
+            if enable_map {
+                self.config.rc.qp_map_mode = QP_MAP_DELTA;
+            }
+            let mut status = self.reconfigure();
+            if enable_map {
+                if status == 0 {
+                    self.map_on = true;
+                } else {
+                    eprintln!(
+                        "the camera keeps no extra quality: {}",
+                        self.check(status, "Changing the quantiser").unwrap_err()
+                    );
+                    self.map_failed = true;
+                    self.config.rc.qp_map_mode = 0;
+                    status = self.reconfigure();
+                }
+            }
             self.check(status, "Changing the quantiser")?;
         }
+        if self.map_on {
+            let rect = camera.filter(|_| raised);
+            delta_map(self.w, self.h, rect, CAMERA_DELTA, &mut self.map);
+        }
+        let (w, h) = (self.w as usize, self.h as usize);
+        let action = match self.ltr.as_mut() {
+            Some(refs) => refs.step(change, hint.key, &mut || thumbnail(&frame.data[..w * h], w, h)),
+            None => Action::None,
+        };
         let pitch = self.upload(frame)?;
 
         let nv = &self.api.nv;
@@ -665,8 +833,32 @@ impl Nv12Encoder for Nvenc {
         pic.buffer_fmt = BUFFER_NV12;
         pic.picture_struct = PIC_STRUCT_FRAME;
         pic.picture_type = if hint.key { PIC_TYPE_IDR } else { 0 };
+        if self.map_on {
+            pic.qp_delta_map = self.map.as_mut_ptr();
+            pic.qp_delta_map_size = self.map.len() as u32;
+        }
+        match action {
+            Action::None => {}
+            Action::Mark(k) => {
+                pic.codec.0[PIC_LTR_FLAGS] |= PIC_LTR_MARK;
+                pic.codec.0[PIC_LTR_MARK_IDX] = k as u32;
+            }
+            Action::Use(k) => {
+                pic.codec.0[PIC_LTR_FLAGS] |= PIC_LTR_USE;
+                pic.codec.0[PIC_LTR_USE_BITMAP] = 1 << k;
+            }
+        }
         // Synchronous mode without B-frames: NEED_MORE_INPUT (17) cannot be a normal answer here.
-        self.check(unsafe { (nv.encode)(self.enc, &mut *pic) }, "Encoding a picture")?;
+        let mut status = unsafe { (nv.encode)(self.enc, &mut *pic) };
+        if status != 0 && action != Action::None {
+            eprintln!("long-term references are off: {}", self.check(status, "Encoding a picture").unwrap_err());
+            self.ltr = None;
+            pic.codec.0[PIC_LTR_FLAGS] &= !(PIC_LTR_MARK | PIC_LTR_USE);
+            pic.codec.0[PIC_LTR_MARK_IDX] = 0;
+            pic.codec.0[PIC_LTR_USE_BITMAP] = 0;
+            status = unsafe { (nv.encode)(self.enc, &mut *pic) };
+        }
+        self.check(status, "Encoding a picture")?;
         self.frame = self.frame.wrapping_add(1);
 
         let mut lock: Box<LockBitstream> = Box::new(zeroed());
@@ -684,6 +876,10 @@ impl Nv12Encoder for Nvenc {
             sink(VideoPacket { pts, key, data })?;
         }
         Ok(())
+    }
+
+    fn scene(&mut self, change: Option<Change>, camera: Option<Rect>) {
+        (self.change, self.camera) = (change, camera);
     }
 
     /// One frame at a time is encoded, so nothing remains to flush; resources go in `Drop`.
@@ -747,6 +943,16 @@ mod tests {
         assert_eq!(size_of::<LockInput>(), 1544);
         assert_eq!(size_of::<OpenParams>(), 1552);
         assert_eq!(size_of::<FunctionList>(), 2552);
+        assert_eq!(size_of::<CapsParam>(), 256);
+        // NV_ENC_CONFIG_H264: maxNumRefFrames 60, ltrNumFrames 184, ltrTrustMode 188 (the union starts at
+        // flags; `rest` after flags, level and idrPeriod, 12 bytes in).
+        assert_eq!(offset_of!(CodecConfig, rest), 12);
+        assert_eq!(
+            (H264_MAX_REF_FRAMES, H264_LTR_NUM_FRAMES, H264_LTR_TRUST_MODE),
+            ((60 - 12) / 4, (184 - 12) / 4, (188 - 12) / 4)
+        );
+        // NV_ENC_PIC_PARAMS_H264: bit field at 20, ltrMarkFrameIdx 56, ltrUseFrameBitmap 60.
+        assert_eq!((PIC_LTR_FLAGS, PIC_LTR_MARK_IDX, PIC_LTR_USE_BITMAP), (20 / 4, 56 / 4, 60 / 4));
         assert_eq!(offset_of!(Config, rc), 40);
         assert_eq!(offset_of!(Config, codec), 168);
         assert_eq!(offset_of!(Config, reserved2), 3072);
@@ -777,6 +983,31 @@ mod tests {
         assert_eq!(RECONFIGURE_VER, 4043374603);
         assert_eq!(STRUCT_VER1, 1895890955);
         assert_eq!(FUNCTION_LIST_VER, 1895956491);
+    }
+
+    #[test]
+    fn the_thumbnail_is_the_mean_luma_of_a_grid() {
+        assert_eq!(thumbnail(&[0; 63 * 100], 63, 100), None);
+        let (w, h) = (128, 36);
+        let luma: Vec<u8> = (0..w * h).map(|n| if n % w < w / 2 { 10 } else { 200 }).collect();
+        let t = thumbnail(&luma, w, h).unwrap();
+        assert_eq!(t.len(), COLUMNS * ROWS);
+        assert_eq!((t[0], t[COLUMNS / 2 - 1], t[COLUMNS / 2], t[COLUMNS * ROWS - 1]), (10, 10, 200, 200));
+    }
+
+    #[test]
+    fn the_delta_map_covers_the_macroblocks_the_camera_touches() {
+        let mut map = Vec::new();
+        // 40x36 is 3x3 macroblocks; a 20x4 rectangle at (14, 20) touches columns 0..=2 and row 1.
+        delta_map(40, 36, Some(Rect { x: 14, y: 20, w: 20, h: 4 }), -6, &mut map);
+        assert_eq!(map, [0, 0, 0, -6, -6, -6, 0, 0, 0]);
+        // Partly outside is clipped; fully outside or none touches nothing.
+        delta_map(40, 36, Some(Rect { x: 30, y: -5, w: 100, h: 10 }), -6, &mut map);
+        assert_eq!(map, [0, -6, -6, 0, 0, 0, 0, 0, 0]);
+        delta_map(40, 36, Some(Rect { x: 100, y: 0, w: 5, h: 5 }), -6, &mut map);
+        assert!(map.iter().all(|&d| d == 0) && map.len() == 9);
+        delta_map(40, 36, None, -6, &mut map);
+        assert!(map.iter().all(|&d| d == 0));
     }
 
     /// A moving gradient: every frame differs from the last.
@@ -831,5 +1062,216 @@ mod tests {
             std::fs::write(format!("{stem}.h264"), &stream).unwrap();
             std::fs::write(format!("{stem}.nv12"), &source).unwrap();
         }
+    }
+
+    // Measurements on physical NVIDIA hardware (also WSL, where the driver is the Windows one). Both are
+    // ignored; OPR_NVENC_DIR is the directory for the streams, ffmpeg must be on PATH.
+    const MW: usize = 1920;
+    const MH: usize = 1080;
+    const SEGMENT: usize = 30;
+    const N: usize = SEGMENT * 6;
+    const BLOCK: Rect = Rect { x: 1600, y: 900, w: 64, h: 64 };
+
+    fn xorshift(x: &mut u64) -> u64 {
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        *x
+    }
+
+    /// Dense text-like cells on a plain background, so the picture costs what a screen of text costs.
+    fn slide(dark: bool) -> Vec<u8> {
+        let ([bg, fg], mut x) =
+            if dark { ([40u8, 220], 0x1234_5678_9ABC_DEF1u64) } else { ([235, 30], 0x9E37_79B9_7F4A_7C15) };
+        let mut p = vec![bg; MW * MH];
+        for cy in 0..MH / 18 {
+            for cx in 0..MW / 10 {
+                let bits = xorshift(&mut x);
+                for py in 0..18 {
+                    for px in 0..8 {
+                        if !bits.is_multiple_of(4) && bits >> (8 * (py / 3).min(7) + px) & 1 == 1 {
+                            p[(cy * 18 + py) * MW + cx * 10 + px] = fg;
+                        }
+                    }
+                }
+            }
+        }
+        p
+    }
+
+    /// Frame `i` of the sequence: slide A or B by segment, and a 64x64 block that differs on every frame.
+    fn sequence_frame(i: usize, (a, b): (&[u8], &[u8])) -> Vec<u8> {
+        let mut out = if (i / SEGMENT).is_multiple_of(2) { a } else { b }.to_vec();
+        let mut x = 0x2545_F491_0000_0000u64 ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for py in 0..BLOCK.h as usize {
+            for px in 0..BLOCK.w as usize {
+                out[(BLOCK.y as usize + py) * MW + BLOCK.x as usize + px] = 16 + (xorshift(&mut x) % 220) as u8;
+            }
+        }
+        out
+    }
+
+    fn nv12(luma: &[u8]) -> Nv12 {
+        let mut frame = Nv12::new(MW as u32, MH as u32);
+        frame.planes_mut().0.copy_from_slice(luma);
+        frame
+    }
+
+    fn region_psnr(a: &[u8], b: &[u8], r: Rect) -> f64 {
+        let (mut sum, mut n) = (0f64, 0f64);
+        for y in r.y as usize..(r.y as usize + r.h as usize) {
+            for x in r.x as usize..(r.x as usize + r.w as usize) {
+                sum += (f64::from(a[y * MW + x]) - f64::from(b[y * MW + x])).powi(2);
+                n += 1.0;
+            }
+        }
+        10.0 * (255.0 * 255.0 / (sum / n).max(1e-9)).log10()
+    }
+
+    /// Writes the stream, decodes it with ffmpeg and hands every decoded luma plane to `each`; returns the
+    /// number of frames decoded and what ffmpeg said.
+    fn decode(path: &str, stream: &[u8], mut each: impl FnMut(usize, &[u8])) -> (usize, String) {
+        use std::{
+            io::Read,
+            process::{Command, Stdio},
+        };
+        std::fs::write(path, stream).unwrap();
+        let mut child = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "h264", "-i", path, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(format!("{path}.log")).unwrap())
+            .spawn()
+            .expect("ffmpeg");
+        let mut out = child.stdout.take().unwrap();
+        let mut raw = vec![0u8; MW * MH * 3 / 2];
+        let mut n = 0;
+        while out.read_exact(&mut raw).is_ok() {
+            each(n, &raw[..MW * MH]);
+            n += 1;
+        }
+        let _ = child.wait();
+        let log = std::fs::read_to_string(format!("{path}.log")).unwrap_or_default();
+        (n, log.lines().take(3).collect::<Vec<_>>().join(" | "))
+    }
+
+    /// Slides A B A B A B (30 frames each) with a changing block, at QP 26, with and without long-term
+    /// references; every frame must decode. Compare docs/research/compression.md section 10.
+    #[test]
+    #[ignore = "physical NVIDIA hardware; OPR_NVENC_DIR is the output directory"]
+    fn long_term_references_save_bytes_on_returns() {
+        let dir = std::env::var("OPR_NVENC_DIR").expect("OPR_NVENC_DIR is not set");
+        let slides = (slide(false), slide(true));
+        let mut totals = Vec::new();
+        // The last run changes the QP every few frames, which is a reconfigure each time: the kept
+        // pictures must survive it.
+        for (long_term, wobble) in [(false, false), (true, false), (true, true)] {
+            let mut encoder = Nvenc::new(MW as u32, MH as u32, 30).expect("NVENC");
+            if long_term {
+                assert!(encoder.ltr.is_some(), "the driver reports no long-term reference slots");
+            } else {
+                encoder.ltr = None;
+            }
+            let (mut sizes, mut stream, mut keys) = (Vec::new(), Vec::new(), 0);
+            for i in 0..N {
+                let luma = sequence_frame(i, (&slides.0, &slides.1));
+                let change = if i % SEGMENT == 0 { Change::WHOLE } else { Change::of(MW as u32, MH as u32, &[BLOCK]) };
+                encoder.scene(Some(change), None);
+                encoder
+                    .encode(
+                        &nv12(&luma),
+                        i as i64 * 33_333_333,
+                        FrameHint { key: i == 0, qp: 26 + 4 * u8::from(wobble && i / 3 % 2 == 1) },
+                        &mut |p| {
+                            sizes.push(p.data.len());
+                            keys += usize::from(p.key);
+                            stream.extend_from_slice(&p.data);
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+            assert_eq!(encoder.ltr.is_some(), long_term, "a long-term reference call failed");
+            let mut psnr = Vec::new();
+            let (decoded, errors) = decode(&format!("{dir}/ltr_{long_term}_{wobble}.h264"), &stream, |i, got| {
+                let want = sequence_frame(i, (&slides.0, &slides.1));
+                psnr.push(region_psnr(&want, got, Rect { x: 0, y: 0, w: MW as u32, h: MH as u32 }));
+            });
+            let returns: Vec<usize> = (2..6).map(|s| sizes[s * SEGMENT]).collect();
+            println!(
+                "{} long-term {long_term}, QP changes {wobble}: {} bytes, {keys} key, return frames {returns:?} (sum {}), decoded {decoded}/{N}, PSNR min {:.2} mean {:.2} dB, ffmpeg: {}",
+                encoder.name(),
+                sizes.iter().sum::<usize>(),
+                returns.iter().sum::<usize>(),
+                psnr.iter().cloned().fold(f64::MAX, f64::min),
+                psnr.iter().sum::<f64>() / psnr.len().max(1) as f64,
+                if errors.is_empty() { "no errors" } else { &errors },
+            );
+            assert_eq!(decoded, N, "every frame decodes");
+            assert!(errors.is_empty(), "{errors}");
+            totals.push(sizes.iter().sum::<usize>());
+        }
+        assert!(totals[1] < totals[0] && totals[2] < totals[0], "long-term references should save bytes: {totals:?}");
+    }
+
+    /// A scrolling text picture at a raised QP: the camera rectangle against an equal rectangle elsewhere,
+    /// with the delta map and without. Frames 0..10 are at the base QP 24, the rest at 36.
+    #[test]
+    #[ignore = "physical NVIDIA hardware; OPR_NVENC_DIR is the output directory"]
+    fn the_camera_keeps_quality_at_a_raised_qp() {
+        let dir = std::env::var("OPR_NVENC_DIR").expect("OPR_NVENC_DIR is not set");
+        let page = slide(false);
+        let camera = Rect { x: 1472, y: 768, w: 384, h: 208 };
+        let control = Rect { x: 64, y: 768, w: 384, h: 208 };
+        // The page scrolls; both rectangles are video-like: a gradient with fresh noise on every frame.
+        let shown = |i: usize| -> Vec<u8> {
+            let shift = (i * 3) % MW;
+            let mut out: Vec<u8> =
+                page.chunks(MW).flat_map(|row| row[shift..].iter().chain(&row[..shift])).copied().collect();
+            let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ (i as u64 + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
+            for r in [camera, control] {
+                for y in 0..r.h as usize {
+                    for px in 0..r.w as usize {
+                        let noise = (xorshift(&mut x) % 41) as usize;
+                        out[(r.y as usize + y) * MW + r.x as usize + px] = (60 + (px + y) / 4 + noise) as u8;
+                    }
+                }
+            }
+            out
+        };
+        let mut results = Vec::new();
+        for with_map in [false, true] {
+            let mut encoder = Nvenc::new(MW as u32, MH as u32, 30).expect("NVENC");
+            let (mut bytes, mut stream) = (0, Vec::new());
+            for i in 0..40 {
+                encoder.scene(Some(Change::WHOLE), with_map.then_some(camera));
+                let hint = FrameHint { key: i == 0, qp: if i < 10 { 24 } else { 36 } };
+                encoder
+                    .encode(&nv12(&shown(i)), i as i64 * 33_333_333, hint, &mut |p| {
+                        if i >= 10 {
+                            bytes += p.data.len();
+                        }
+                        stream.extend_from_slice(&p.data);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            assert_eq!(encoder.map_on, with_map, "the delta map is on exactly when asked for");
+            let (mut inside, mut outside) = (0.0, 0.0);
+            let (decoded, errors) = decode(&format!("{dir}/qp_map_{with_map}.h264"), &stream, |i, got| {
+                if i >= 10 {
+                    let want = shown(i);
+                    inside += region_psnr(&want, got, camera) / 30.0;
+                    outside += region_psnr(&want, got, control) / 30.0;
+                }
+            });
+            println!(
+                "delta map {with_map}: {bytes} bytes at QP 36, camera {inside:.2} dB, equal region elsewhere {outside:.2} dB, decoded {decoded}/40, ffmpeg: {}",
+                if errors.is_empty() { "no errors" } else { &errors },
+            );
+            assert_eq!(decoded, 40);
+            results.push((bytes, inside, outside));
+        }
+        assert!(results[1].1 > results[0].1 + 0.5, "the camera gains quality: {results:?}");
+        assert!((results[1].2 - results[0].2).abs() < 0.5, "the rest does not change: {results:?}");
     }
 }

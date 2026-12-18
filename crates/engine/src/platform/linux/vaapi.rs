@@ -9,8 +9,8 @@
 use super::portal::DmaFrame;
 use crate::{
     Error, Result,
-    frame::Nv12,
-    video::{FrameHint, Nv12Encoder, PacketSink, VideoPacket},
+    frame::{Nv12, Rect},
+    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -29,11 +29,16 @@ const RT_FORMAT_YUV420: u32 = 0x0000_0001;
 const RC_CQP: u32 = 0x0000_0010;
 const ATTRIB_RT_FORMAT: i32 = 0;
 const ATTRIB_RATE_CONTROL: i32 = 5;
+const ATTRIB_ENC_ROI: i32 = 25;
 const FOURCC_NV12: u32 = u32::from_le_bytes(*b"NV12");
 const BUF_CODED: u32 = 21;
 const BUF_SEQUENCE: u32 = 22;
 const BUF_PICTURE: u32 = 23;
 const BUF_SLICE: u32 = 24;
+const BUF_MISC: u32 = 27; // VAEncMiscParameterBufferType
+const MISC_ROI: u32 = 10; // VAEncMiscParameterTypeROI
+/// Quantiser change of the macroblocks under the camera while the QP is raised.
+const CAMERA_DELTA: i8 = -6;
 const INIT_QP: u8 = 26;
 const PIC_SHORT_TERM_REF: u32 = 0x0000_0008;
 // Video processing (VPP) and DRM PRIME 2 import, from va.h / va_vpp.h / va_drmcommon.h.
@@ -56,6 +61,46 @@ const FILTER_SCALING_HQ: u32 = 0x0000_0200;
 const BLACK: u32 = 0xff00_0000;
 const MODIFIER_LINEAR: u64 = 0;
 const MODIFIER_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+/// VAEncROI (va.h): the rectangle and, in constant-QP mode, always a QP delta.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RoiRegion {
+    x: i16,
+    y: i16,
+    w: u16,
+    h: u16,
+    value: i8,
+}
+
+/// VAEncMiscParameterBuffer { u32 type; u32 data[] } holding a VAEncMiscParameterBufferROI at
+/// byte 4, as the header lays it out (the pointer sits 8 bytes into the payload). Packed to 4
+/// so the 8-byte pointer lands where the C struct has it; libva copies the 44 bytes.
+#[repr(C, packed(4))]
+struct MiscRoi {
+    kind: u32,
+    num_roi: u32,
+    max_delta_qp: i8, // ignored in constant-QP mode
+    min_delta_qp: i8,
+    pad: [u8; 2],
+    roi: *mut RoiRegion,
+    /// bit 0 roi_value_is_qp_delta; ignored in constant-QP mode, set anyway.
+    flags: u32,
+    reserved: [u32; 5], // va_reserved[4] plus the tail the 8-byte alignment adds
+}
+
+/// The camera rectangle in the picture, clipped to it, in VA's 16-bit fields.
+fn roi_rect(camera: Rect, w: u32, h: u32) -> Option<RoiRegion> {
+    let r = camera.intersect(Rect { x: 0, y: 0, w, h })?;
+    let fits = |v: u32| u16::try_from(v).ok().filter(|&v| v <= i16::MAX as u16);
+    Some(RoiRegion {
+        x: fits(r.x as u32)? as i16,
+        y: fits(r.y as u32)? as i16,
+        w: fits(r.w)?,
+        h: fits(r.h)?,
+        value: CAMERA_DELTA,
+    })
+}
 
 type Fn1 = unsafe extern "C" fn(Display) -> i32;
 
@@ -418,6 +463,13 @@ pub struct VaApi {
     idr: u16,
     /// Surface holding the previous frame, the only reference (screen content, no B-frames).
     reference: Option<u32>,
+    /// The driver takes a region of interest in constant-QP mode (VAConfigAttribEncROI).
+    roi: bool,
+    camera: Option<Rect>,
+    /// The lowest QP asked for so far: the scheduler's base. The camera gets its delta only
+    /// above it. shortcut: learned, not told; a recording that starts already raised keeps no
+    /// camera quality until the scheduler first reaches base; pass the base in FrameHint to fix.
+    base_qp: u8,
 }
 
 impl VaApi {
@@ -479,6 +531,9 @@ impl VaApi {
             frame: 0,
             idr: 0,
             reference: None,
+            roi: false,
+            camera: None,
+            base_qp: u8::MAX,
         })
     }
 
@@ -702,6 +757,10 @@ impl VaApi {
             status == SUCCESS && attribs[0].value & RT_FORMAT_YUV420 != 0 && attribs[1].value & RC_CQP != 0
         })
         .ok_or_else(|| unsupported("no H.264 encoder with YUV420 surfaces and constant-QP rate control"))?;
+        // Optional: the number of regions is in the low byte, 0 when unsupported. A failed query is "no".
+        let mut roi = [ConfigAttrib { kind: ATTRIB_ENC_ROI, value: 0 }];
+        let status = unsafe { (api.get_attributes)(dpy, PROFILE_H264_HIGH, entry, roi.as_mut_ptr(), 1) };
+        self.roi = status == SUCCESS && roi[0].value & 0xff > 0;
         let vendor = unsafe { (api.vendor)(dpy) };
         if !vendor.is_null() {
             self.vendor = unsafe { CStr::from_ptr(vendor) }.to_string_lossy().into_owned();
@@ -759,7 +818,7 @@ impl VaApi {
     /// A driver that opens but emits no SPS/PPS/IDR key frame falls back instead.
     fn probe(&mut self) -> Result<()> {
         let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
-        (self.frame, self.idr, self.reference) = (0, 0, None);
+        (self.frame, self.idr, self.reference, self.base_qp) = (0, 0, None, u8::MAX);
         if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
     }
 
@@ -1024,6 +1083,10 @@ impl Nv12Encoder for VaApi {
         self.encode_converted(next, pts, hint, sink)
     }
 
+    fn scene(&mut self, _change: Option<Change>, camera: Option<Rect>) {
+        self.camera = camera;
+    }
+
     /// One frame at a time is encoded, so nothing remains to flush; resources go in `Drop`.
     fn finish(&mut self, _sink: PacketSink) -> Result<()> {
         Ok(())
@@ -1045,6 +1108,8 @@ impl VaApi {
     ) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
         let Converted { surface, key } = next;
+        self.base_qp = self.base_qp.min(hint.qp);
+        let rect = self.camera.filter(|_| self.roi && hint.qp > self.base_qp).and_then(|c| roi_rect(c, self.w, self.h));
         let (mut sequence, mut picture, mut slice) = params(Plan {
             w: self.w,
             h: self.h,
@@ -1059,21 +1124,45 @@ impl VaApi {
         });
         // CQP takes the QP from the slice header alone; like FFmpeg, send no rate-control buffer,
         // whose changing initial QP could make a driver reset and emit new headers.
-        let mut buffers = self.buffers([
+        let mut region = rect.unwrap_or_default();
+        // The array and the buffer holding its address stay alive until after end_picture.
+        let mut misc = MiscRoi {
+            kind: MISC_ROI,
+            num_roi: 1,
+            max_delta_qp: 0,
+            min_delta_qp: 0,
+            pad: [0; 2],
+            roi: &raw mut region,
+            flags: 1,
+            reserved: [0; 5],
+        };
+        let mut buffers = [INVALID_ID; 4];
+        buffers[..3].copy_from_slice(&self.buffers([
             (BUF_SEQUENCE, (&raw mut sequence).cast(), size_of::<SequenceParam>() as u32),
             (BUF_PICTURE, (&raw mut picture).cast(), size_of::<PictureParam>() as u32),
             (BUF_SLICE, (&raw mut slice).cast(), size_of::<SliceParam>() as u32),
-        ])?;
+        ])?);
+        let mut count = 3;
+        if rect.is_some() {
+            match self.buffer(BUF_MISC, (&raw mut misc).cast(), size_of::<MiscRoi>() as u32) {
+                Ok(id) => (buffers[3], count) = (id, 4),
+                // The picture is still encodable without it: stop asking and say so once.
+                Err(e) => {
+                    eprintln!("the camera keeps no extra quality: {e}");
+                    self.roi = false;
+                }
+            }
+        }
         let rendered = (|| {
             check(unsafe { (api.begin_picture)(dpy, self.context, surface) }, "Starting a VA picture")?;
             check(
-                unsafe { (api.render_picture)(dpy, self.context, buffers.as_mut_ptr(), 3) },
+                unsafe { (api.render_picture)(dpy, self.context, buffers.as_mut_ptr(), count) },
                 "Sending VA parameters",
             )?;
             check(unsafe { (api.end_picture)(dpy, self.context) }, "Encoding a VA picture")?;
             check(unsafe { (api.sync_surface)(dpy, surface) }, "Waiting for the VA encoder")
         })();
-        for id in buffers {
+        for &id in &buffers[..count as usize] {
             let _ = unsafe { (api.destroy_buffer)(dpy, id) };
         }
         rendered?;
@@ -1133,6 +1222,13 @@ mod tests {
     }
 
     #[test]
+    fn the_roi_is_the_camera_clipped_to_the_picture() {
+        let r = roi_rect(Rect { x: 1700, y: 900, w: 384, h: 208 }, 1920, 1080).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h, r.value), (1700, 900, 220, 180, CAMERA_DELTA));
+        assert!(roi_rect(Rect { x: 2000, y: 0, w: 10, h: 10 }, 1920, 1080).is_none());
+    }
+
+    #[test]
     fn struct_layouts_match_the_c_headers() {
         // sizeof() from va/va.h and va/va_enc_h264.h (VA-API 1.20), see docs/research/linux-vaapi.md.
         assert_eq!(size_of::<SequenceParam>(), 1132);
@@ -1185,6 +1281,16 @@ mod tests {
         assert_eq!(region(4, 6, 1920, 1080).unwrap(), Region { x: 4, y: 6, w: 1920, h: 1080 });
         assert!(region(0, 0, 70_000, 10).is_err());
         assert!(region(-40_000, 0, 10, 10).is_err());
+    }
+
+    #[test]
+    fn the_roi_buffers_have_the_va_layout() {
+        // VAEncROI is 10 bytes; the misc buffer is the 4-byte type plus the 40-byte
+        // VAEncMiscParameterBufferROI, with its pointer 8 bytes into the payload.
+        assert_eq!(size_of::<RoiRegion>(), 10);
+        assert_eq!(size_of::<MiscRoi>(), 44);
+        assert_eq!(std::mem::offset_of!(MiscRoi, roi), 12);
+        assert_eq!(std::mem::offset_of!(MiscRoi, flags), 20);
     }
 
     fn plan(w: u32, h: u32, n: u32, key: bool) -> Plan {

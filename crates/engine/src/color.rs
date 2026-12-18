@@ -1,5 +1,6 @@
 //! Conversion between BGRA and limited-range YUV.
 
+use std::cell::RefCell;
 use yuv::{BufferStoreMut, YuvGrayImageMut, YuvRange, YuvStandardMatrix, bgra_to_yuv400};
 
 /// Luma weights of a standard; chroma follows from them.
@@ -57,16 +58,28 @@ pub fn bgra_to_nv12(
     left: bool,
 ) {
     let first = if left { 4 } else { 0 };
-    let mut sums = vec![0u32; 2 * (w + 2)];
-    // Bands of rows, so the rows luma has just read are still in cache when chroma reads them.
-    for top in (0..h).step_by(32) {
-        let rows = 32.min(h - top);
-        luma(&src[top * src_stride + first..], src_stride, (w, rows), &mut y[top * stride..], stride);
-        for (r, out) in uv[top / 2 * stride..].chunks_mut(stride).take(rows / 2).enumerate() {
-            let (a, b) = (&src[(top + 2 * r) * src_stride..], &src[(top + 2 * r + 1) * src_stride..]);
-            chroma_row(a, b, first, &mut out[..w], &mut sums);
+    let avx2 = has_avx2();
+    // Callers convert in strips, so the scratch outlives the call.
+    thread_local!(static SUMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
+    SUMS.with_borrow_mut(|sums| {
+        sums.resize(2 * (w + 2), 0);
+        // Bands of rows, so the rows luma has just read are still in cache when chroma reads them.
+        for top in (0..h).step_by(32) {
+            let rows = 32.min(h - top);
+            luma(&src[top * src_stride + first..], src_stride, (w, rows), &mut y[top * stride..], stride);
+            for (r, out) in uv[top / 2 * stride..].chunks_mut(stride).take(rows / 2).enumerate() {
+                let (a, b) = (&src[(top + 2 * r) * src_stride..], &src[(top + 2 * r + 1) * src_stride..]);
+                chroma_row(a, b, first, &mut out[..w], sums, avx2);
+            }
         }
-    }
+    });
+}
+
+fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
 }
 
 /// `yuv` skips a last row that is shorter than its stride, so that row goes on its own.
@@ -88,10 +101,38 @@ fn luma(src: &[u8], src_stride: usize, (w, h): (usize, usize), y: &mut [u8], str
 
 /// One row of chroma samples from a pair of source rows; `first` and `sums` as in `chroma_swar`.
 #[inline]
-fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32], avx2: bool) {
     #[cfg(target_arch = "x86_64")]
-    x86::chroma(a, b, first, out, sums, is_x86_feature_detected!("avx2"));
-    #[cfg(not(target_arch = "x86_64"))]
+    x86::chroma(a, b, first, out, sums, avx2);
+    #[cfg(target_arch = "aarch64")]
+    arm::chroma(a, b, first, out, sums);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    chroma_swar(a, b, first, out, sums);
+}
+
+// SIMD kernels read the weights as i16, the colour sums (at most 8 * 255) as i16 as well.
+const _: () = {
+    let mut i = 1;
+    while i < 3 {
+        let mut j = 0;
+        while j < 3 {
+            assert!(FWD[i][j] >= i16::MIN as i32 && FWD[i][j] <= i16::MAX as i32);
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// After a SIMD kernel converted the first `done` samples of a row, the portable code takes the tail, starting one
+/// pixel early so its first sample sees the same left neighbour.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn finish(done: usize, a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+    if done == out.len() {
+        return;
+    }
+    let at = if done > 0 { first + 4 * done - 4 } else { 0 };
+    let (a, b, first, out) = if done > 0 { (&a[at..], &b[at..], 4, &mut out[done..]) } else { (a, b, first, out) };
     chroma_swar(a, b, first, out, sums);
 }
 
@@ -134,19 +175,6 @@ fn chroma_swar(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32
 mod x86 {
     use super::FWD;
     use std::arch::x86_64::*;
-
-    // pmaddwd reads the weights as i16; the colour sums (at most 8 * 255) as i16 as well.
-    const _: () = {
-        let mut i = 1;
-        while i < 3 {
-            let mut j = 0;
-            while j < 3 {
-                assert!(FWD[i][j] >= i16::MIN as i32 && FWD[i][j] <= i16::MAX as i32);
-                j += 1;
-            }
-            i += 1;
-        }
-    };
 
     #[target_feature(enable = "sse2")]
     fn load(p: &[u8; 16]) -> __m128i {
@@ -203,13 +231,7 @@ mod x86 {
             // SAFETY: SSE2 is part of the x86_64 baseline.
             unsafe { chroma_sse2(a, b, first, out) }
         };
-        if done == out.len() {
-            return;
-        }
-        // The portable code takes the tail, starting one pixel early so its first sample sees the same left neighbour.
-        let at = if done > 0 { first + 4 * done - 4 } else { 0 };
-        let (a, b, first, out) = if done > 0 { (&a[at..], &b[at..], 4, &mut out[done..]) } else { (a, b, first, out) };
-        super::chroma_swar(a, b, first, out, sums);
+        super::finish(done, a, b, first, out, sums);
     }
 
     #[target_feature(enable = "sse2")]
@@ -297,6 +319,60 @@ mod x86 {
         let (t, u) = (_mm256_castsi256_ps(t), _mm256_castsi256_ps(u));
         let (even, odd) = (_mm256_shuffle_ps::<0x88>(t, u), _mm256_shuffle_ps::<0xDD>(t, u));
         _mm256_add_epi32(_mm256_castps_si256(even), _mm256_castps_si256(odd))
+    }
+}
+
+/// NEON (baseline on aarch64) chroma: the same arithmetic as `chroma_swar` on 16-bit vertical sums, so the results
+/// are equal bit for bit.
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    use super::FWD;
+    use std::arch::aarch64::*;
+
+    /// Rounded Cb (`ROW` 1) or Cr (2) minus 128 of four samples, from their b, g, r sums.
+    #[target_feature(enable = "neon")]
+    fn plane<const ROW: usize>([b, g, r]: [int16x4_t; 3]) -> int16x4_t {
+        let w = FWD[ROW].map(|v| v as i16);
+        let acc = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(r, w[0]), g, w[1]), b, w[2]);
+        // (x + 2^18) >> 19, as in the portable row.
+        vmovn_s32(vrshrq_n_s32::<19>(acc))
+    }
+
+    pub fn chroma(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+        // SAFETY: NEON is part of the aarch64 baseline.
+        let done = unsafe { chroma_neon(a, b, first, out) };
+        super::finish(done, a, b, first, out, sums);
+    }
+
+    /// Converts the leading whole groups of 8 pixels (4 samples) of a row pair and returns how many pixels it did.
+    #[target_feature(enable = "neon")]
+    fn chroma_neon(a: &[u8], b: &[u8], first: usize, out: &mut [u8]) -> usize {
+        let (ca, cb) = (a[first..].as_chunks::<32>().0, b[first..].as_chunks::<32>().0);
+        let groups = (out.len() / 8).min(ca.len()).min(cb.len());
+        if groups == 0 {
+            return 0;
+        }
+        // The pixel left of the first column (that column itself when `first` is 0), as lane 3 of the odd pixels before.
+        let mut odd = [0, 1, 2].map(|c| vdup_n_u16(u16::from(a[c]) + u16::from(b[c])));
+        for ((ca, cb), out) in ca.iter().zip(cb).zip(out.as_chunks_mut::<8>().0).take(groups) {
+            // SAFETY: each chunk is 32 readable bytes, 8 pixels of b, g, r, a.
+            let (pa, pb) = unsafe { (vld4_u8(ca.as_ptr()), vld4_u8(cb.as_ptr())) };
+            let (pa, pb) = ([pa.0, pa.1, pa.2], [pb.0, pb.1, pb.2]);
+            let mut sum = [vdup_n_s16(0); 3];
+            for c in 0..3 {
+                let v = vaddl_u8(pa[c], pb[c]);
+                let (even, new) = (vget_low_u16(vuzp1q_u16(v, v)), vget_low_u16(vuzp2q_u16(v, v)));
+                let left = vext_u16::<3>(odd[c], new);
+                odd[c] = new;
+                // Sample k: twice its own column, plus the columns either side.
+                sum[c] = vreinterpret_s16_u16(vadd_u16(vadd_u16(even, even), vadd_u16(new, left)));
+            }
+            let (cb, cr) = (plane::<1>(sum), plane::<2>(sum));
+            let packed = vqmovun_s16(vaddq_s16(vcombine_s16(vzip1_s16(cb, cr), vzip2_s16(cb, cr)), vdupq_n_s16(128)));
+            // SAFETY: `out` is 8 writable bytes.
+            unsafe { vst1_u8(out.as_mut_ptr(), packed) };
+        }
+        8 * groups
     }
 }
 
@@ -461,7 +537,7 @@ mod tests {
                     let mut sums = vec![0u32; 2 * (w + 2)];
                     let (mut want, mut got) = (vec![0xA5; w], vec![0xA5; w]);
                     chroma_swar(&a, &b, first, &mut want, &mut sums);
-                    chroma_row(&a, &b, first, &mut got, &mut sums);
+                    chroma_row(&a, &b, first, &mut got, &mut sums, has_avx2());
                     assert_eq!(got, want, "width {w} first {first} fill {fill:?}");
                     #[cfg(target_arch = "x86_64")]
                     for avx2 in [false, true].into_iter().filter(|&v| !v || is_x86_feature_detected!("avx2")) {

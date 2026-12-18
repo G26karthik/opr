@@ -10,7 +10,7 @@ use crate::{
     Result,
     frame::Layer,
     soft::SoftwarePath,
-    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPath},
+    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPath, merge},
 };
 
 // One value per recording, so its size costs nothing.
@@ -21,6 +21,8 @@ enum Mode {
         capture: portal::Capture,
         encoder: VaApi,
         current: DmaFrame,
+        /// Screen damage since the last encoded frame, for the encoder's scene hook like `SoftwarePath`.
+        change: Option<Change>,
     },
     Cpu(SoftwarePath<portal::Capture, VaApi>),
     /// Only while `switch` moves the parts from one mode to the other.
@@ -46,7 +48,9 @@ pub(super) fn open(mut capture: portal::Capture, mut encoder: VaApi, w: u32, h: 
         Err(e) => Err(e.to_string()),
     };
     match tried {
-        Ok(current) => Box::new(DmabufPath { mode: Mode::Gpu { capture, encoder, current }, size: (w, h) }),
+        Ok(current) => {
+            Box::new(DmabufPath { mode: Mode::Gpu { capture, encoder, current, change: None }, size: (w, h) })
+        }
         Err(why) => {
             capture.use_shm();
             Box::new(SoftwarePath::new(capture, encoder, w, h).because(format!("DMA-BUF capture not used: {why}")))
@@ -63,7 +67,9 @@ fn cpu_reason(layers: &[Layer]) -> Option<&'static str> {
 
 impl DmabufPath {
     fn switch(&mut self, why: String) {
-        let Mode::Gpu { mut capture, encoder, current } = std::mem::replace(&mut self.mode, Mode::Gone) else { return };
+        let Mode::Gpu { mut capture, encoder, current, .. } = std::mem::replace(&mut self.mode, Mode::Gone) else {
+            return;
+        };
         drop(current);
         capture.use_shm();
         let (w, h) = self.size;
@@ -75,10 +81,11 @@ impl DmabufPath {
 impl VideoPath for DmabufPath {
     fn update(&mut self) -> Result<Option<Change>> {
         match &mut self.mode {
-            Mode::Gpu { capture, current, .. } => Ok(capture.take_dma()?.map(|frame| {
-                let change = frame.change.unwrap_or(Change::WHOLE);
+            Mode::Gpu { capture, current, change, .. } => Ok(capture.take_dma()?.map(|frame| {
+                let now = frame.change.unwrap_or(Change::WHOLE);
+                *change = merge(*change, Some(now));
                 *current = frame; // the old picture drops here and its buffer goes back
-                change
+                now
             })),
             Mode::Cpu(path) => path.update(),
             Mode::Gone => Ok(None),
@@ -87,10 +94,14 @@ impl VideoPath for DmabufPath {
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         let why = match &mut self.mode {
-            Mode::Gpu { encoder, current, .. } => match cpu_reason(layers) {
+            Mode::Gpu { encoder, current, change, .. } => match cpu_reason(layers) {
                 Some(why) => why.to_string(),
                 None => match encoder.convert_dmabuf(current, hint) {
-                    Ok(next) => return encoder.encode_converted(next, pts, hint, sink),
+                    Ok(next) => {
+                        // No overlays on this path, so no camera rectangle.
+                        encoder.scene(change.take(), None);
+                        return encoder.encode_converted(next, pts, hint, sink);
+                    }
                     Err(e) => format!("conversion failed: {e}"),
                 },
             },

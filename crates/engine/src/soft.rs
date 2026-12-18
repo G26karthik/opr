@@ -202,6 +202,24 @@ impl Canvas {
         }
     }
 
+    /// The screen as ScreenCaptureKit rendered it, already NV12 at the output size (each plane with its row stride),
+    /// with `layers` blended in. Rows are copied as they are: no conversion, and no stale tracking since every call
+    /// overwrites the whole picture.
+    pub fn compose_nv12(&mut self, luma: (&[u8], usize), chroma: (&[u8], usize), layers: &[Layer]) -> &Nv12 {
+        let w = self.comp.w as usize;
+        let rows = self.comp.h as usize;
+        let (dst_y, dst_uv) = self.comp.planes_mut();
+        for (dst, (src, stride), rows) in [(dst_y, luma, rows), (dst_uv, chroma, rows / 2)] {
+            for (d, s) in dst.chunks_exact_mut(w).zip(src.chunks(stride)).take(rows) {
+                d.copy_from_slice(&s[..w]);
+            }
+        }
+        for layer in layers {
+            blend::blend(&mut self.comp, layer);
+        }
+        &self.comp
+    }
+
     /// The screen with `layers` blended in, in order.
     pub fn compose(&mut self, layers: &[Layer]) -> &Nv12 {
         // Only what the last frame's layers and the new screen content touched needs restoring.
@@ -232,13 +250,23 @@ pub struct SoftwarePath<C, E> {
     capture: C,
     encoder: E,
     canvas: Canvas,
+    /// Screen change since the last encoded frame, for the encoder's long-term references.
+    change: Option<Change>,
     /// Why the hardware encoder was not used, shown with the name; empty when it was not tried.
     why: String,
 }
 
+/// Where the camera is: the bounds of the layers.
+// shortcut: the camera is the only layer today (session.rs); upgrade when annotations or masks become
+// layers, so that the encoder keeps quality on the camera alone.
+fn camera_rect(layers: &[Layer]) -> Option<Rect> {
+    let rects: Vec<_> = layers.iter().map(|l| Rect { x: l.x, y: l.y, w: l.image.w, h: l.image.h }).collect();
+    (!rects.is_empty()).then(|| Rect::bounds(&rects))
+}
+
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
     pub fn new(capture: C, encoder: E, w: u32, h: u32) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(w, h), why: String::new() }
+        Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new() }
     }
 
     pub fn because(self, why: String) -> Self {
@@ -253,10 +281,12 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
             change = Some(Change::of(frame.w, frame.h, frame.dirty));
             canvas.set_screen(&frame);
         })?;
+        self.change = crate::video::merge(self.change, change);
         Ok(change)
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.encoder.scene(self.change.take(), camera_rect(layers));
         self.encoder.encode(self.canvas.compose(layers), pts, hint, sink)
     }
 
@@ -333,6 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn nv12_screen_is_copied_without_its_row_padding() {
+        let (w, h, pad) = (6, 4, 10);
+        let rows = |n: usize, fill: u8| -> Vec<u8> {
+            (0..n).flat_map(|r| (0..pad).map(move |c| if c < w { fill + r as u8 } else { 0xEE })).collect()
+        };
+        let mut canvas = Canvas::new(w as u32, h as u32);
+        let got = canvas.compose_nv12((&rows(h, 20), pad), (&rows(h / 2, 100), pad), &[]);
+        let want: Vec<u8> =
+            (0..h).flat_map(|r| [20 + r as u8; 6]).chain((0..h / 2).flat_map(|r| [100 + r as u8; 6])).collect();
+        assert_eq!(got.data, want);
+    }
+
+    #[test]
     fn whole_refresh_repairs_unreported_changes() {
         let mut canvas = Canvas::new(8, 8);
         let one = Rect { x: 0, y: 0, w: 1, h: 1 };
@@ -375,6 +418,14 @@ mod tests {
             x: rng.next(100) as i32 - 30,
             y: rng.next(80) as i32 - 30,
         }
+    }
+
+    #[test]
+    fn the_camera_rect_is_the_bounds_of_the_layers() {
+        let at = |x, y| Layer { image: Arc::new(Image { w: 4, h: 2, data: vec![0; 32] }), x, y };
+        assert_eq!(camera_rect(&[]), None);
+        assert_eq!(camera_rect(&[at(10, -3)]), Some(Rect { x: 10, y: -3, w: 4, h: 2 }));
+        assert_eq!(camera_rect(&[at(10, 5), at(0, 0)]), Some(Rect { x: 0, y: 0, w: 14, h: 7 }));
     }
 
     #[test]

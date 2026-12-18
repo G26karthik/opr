@@ -11,6 +11,32 @@ pub fn capture_size(source: (u32, u32), output: (u32, u32)) -> (u32, u32) {
     if a.abs_diff(b) * 100 <= a { output } else { source }
 }
 
+/// Whether ScreenCaptureKit can deliver the encoder's own picture: NV12 (420v, BT.709, the format the compression
+/// session is created for) at exactly the output size, so that no pass is left to convert or scale. Anything else
+/// (the compositor's letterbox, odd sizes that 4:2:0 cannot hold) keeps the BGRA path.
+pub fn surface_capture(capture: (u32, u32), output: (u32, u32)) -> bool {
+    capture == output && output.0.is_multiple_of(2) && output.1.is_multiple_of(2)
+}
+
+/// Frames ScreenCaptureKit may keep for us in surface mode: the ones the encoder holds, the newest picture kept for
+/// repeats and overlays, one being filled and one of slack; its limits are 3 and 8.
+pub fn queue_depth(in_flight: usize) -> isize {
+    (in_flight as isize + 3).clamp(3, 8)
+}
+
+/// What a frame needs on its way to the encoder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The capture surface goes to the encoder as it is.
+    Direct,
+    /// The surface is copied into the canvas, layers are blended and the canvas is encoded.
+    Overlay,
+}
+
+pub fn route(has_layers: bool) -> Route {
+    if has_layers { Route::Overlay } else { Route::Direct }
+}
+
 /// A region in physical pixels as ScreenCaptureKit wants it: points, relative to the display.
 pub fn region_points(r: Rect, scale: f64) -> (f64, f64, f64, f64) {
     (r.x as f64 / scale, r.y as f64 / scale, r.w as f64 / scale, r.h as f64 / scale)
@@ -114,6 +140,27 @@ mod tests {
 
     const fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn surfaces_need_the_exact_even_output_size() {
+        assert!(surface_capture((1920, 1080), (1920, 1080)));
+        assert!(!surface_capture((2560, 1440), (1920, 1080)), "scaling stays with the BGRA path");
+        assert!(!surface_capture((1921, 1080), (1921, 1080)), "4:2:0 cannot hold an odd width");
+        assert!(!surface_capture((1920, 1079), (1920, 1079)));
+    }
+
+    #[test]
+    fn queue_depth_covers_the_encoder_and_stays_in_the_stream_limits() {
+        assert_eq!(queue_depth(3), 6);
+        assert_eq!(queue_depth(0), 3);
+        assert_eq!(queue_depth(100), 8);
+    }
+
+    #[test]
+    fn only_layerless_frames_are_zero_copy() {
+        assert_eq!(route(false), Route::Direct);
+        assert_eq!(route(true), Route::Overlay);
     }
 
     #[test]

@@ -255,13 +255,12 @@ impl Capture {
 
     /// Sets `dirty` from the regions noted since the last picture: in crop coordinates, cut to `inside`.
     fn take_dirty(&mut self, (ox, oy): (u32, u32), inside: Rect) {
-        let damage = std::mem::take(&mut self.damage);
-        self.dirty = if std::mem::take(&mut self.whole) {
-            Vec::new()
-        } else {
-            let shifted = damage.iter().map(|r| Rect { x: r.x - ox as i32, y: r.y - oy as i32, ..*r });
-            shifted.filter_map(|r| r.intersect(inside)).collect() // none left: all of it
-        };
+        self.dirty.clear();
+        if !std::mem::take(&mut self.whole) {
+            let shifted = self.damage.iter().map(|r| Rect { x: r.x - ox as i32, y: r.y - oy as i32, ..*r });
+            self.dirty.extend(shifted.filter_map(|r| r.intersect(inside))); // none left: all of it
+        }
+        self.damage.clear();
     }
 
     /// Takes the newest frame, if any, as the screen and says what it changed. `SourceClosed` ends the recording.

@@ -209,9 +209,18 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Durability: while recording, the MP4 writer forces its fragments to the disk every 10 s of video (`fsync`), so a power cut
   is not left to the system's own write-back delay. Unit test counts the syncs. Cost of the sync on a slow USB disk or HDD not measured;
   the 256-packet writer queue absorbs the stall.
-- Instant replay (Settings, off by default; not on Wayland): keeps the last 30 s of encoded video and sound in memory (cap 128 MiB) and
+- Instant replay (Settings, off by default; not on Wayland): keeps only an index (offset, size, time, key flag) of the last 30 s already written to the recording file, and
   saves them on Ctrl+Alt+S as "Replay <date>.mp4" while the recording goes on. A real WGC+AMD recording saved a clip that decodes.
   A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
+  Synthetic packets, debug build, 60 s at 25 fps, 30 s window: at 8 MB/s the old in-memory ring hit its cap (held 16 s of 30 s, peak working set
+  145 MiB); the index holds the full window at 30 MiB peak (clip+save 215 ms to 283 ms, warm page cache). At 2.5 MB/s: 93 MiB to 17.5 MiB, save 142 ms to 94 ms.
+  The clip ends at the last flushed frame (up to about 1 s behind live). Not run on a physical GPU.
+- Linux NVENC long-term references (same `refs.rs` as Windows) and a -6 quantiser delta over the camera rectangle while the scheduler has raised the QP
+  (NVENC `qpDeltaMap`; VA-API `VAEncMiscParameterTypeROI` only if the driver reports `VAConfigAttribEncROI`). Measured on the RTX 4060 through WSL (physical
+  NVIDIA hardware via the WSL driver, not a native Linux desktop; debug build, synthetic 1080p, one run): returns A B A B 3 662 278 -> 10 258 bytes, file
+  6 092 324 -> 2 342 858 (-61.5 %), 180/180 frames decode in ffmpeg, also with QP changing between mark and use; camera PSNR 26.62 -> 31.73 dB at QP 36 with
+  the control region unchanged, but 82 635 -> 444 616 bytes on a noisy camera. VA-API ROI is compiled and layout-tested only (no /dev/dri in WSL). Not done:
+  native Linux NVENC, real content, tuning of -6, Windows MFT (ignores ROI, section 9.2). Numbers: docs/research/compression.md section 10.1.
 - Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
   then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
 - Echo reduction (Windows, off by default, Settings → "Reduce echo from the speakers"): the microphone stream asks for the Communications category (no RAW mode) and, where Windows 11 offers it, points the echo reference at the default output. A stream that refuses falls back to plain recording. Measured on the laptop: the properties are accepted and the echo control exists. How much echo it removes is NOT measured; the reference does not follow a later change of default output. Linux and macOS ignore the setting.
@@ -241,12 +250,31 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   - §4 compression: HEVC and HDR are not done; AV1 is Windows-only and opt-in; hardware-aware frame rate is not done.
   - §5 features: echo reduction is Windows-only; restore token, global shortcuts and PipeWire damage are not run on a real desktop.
 - CI: one Windows run (50301465319, at 7b70c19) hung in four Media Foundation tests for 43 min and was cancelled; the re-run on 0dcef68, same encoder code, passed (Windows 4 min). Intermittent, cause not found. If it returns, look for a Media Foundation call waiting on a hosted runner without a GPU.
+- aarch64 NEON chroma row (`color.rs`, `arm::chroma`): 8 pixels per step, `vld4` deinterleave, 16-bit vertical sums, widening multiply-accumulate and a rounding narrow, same arithmetic as the portable row; no run-time detection (NEON is baseline); the tail goes through the same `finish` as the x86 kernels. The luma row needed nothing: it is the `yuv` crate, which already has NEON. Compile-checked only (clippy -D warnings clean for aarch64-apple-darwin and aarch64-unknown-linux-gnu; the Linux target through a scratch crate including `color.rs`, because the engine's PipeWire build script needs pkg-config); tests run in CI on Apple silicon (`chroma_row_matches_the_portable_row` already runs the dispatched row there); no speed measured, no aarch64 hardware or qemu here. Other x86-only hot loops: none found in `crates/engine` (the only other x86 mention is a library name in `h264lib.rs`).
+- macOS zero-copy capture (`platform/macos/surface.rs`): when the capture size equals the output size, ScreenCaptureKit delivers 420v video-range NV12 tagged BT.709 (the format the VideoToolbox session is created for) and a frame without layers goes to `VTCompressionSession` as the capture surface, no copy; frames with layers copy the planes into the CPU canvas (`Canvas::compose_nv12`, no BGRA conversion), blend and encode. Scaled or letterboxed captures, odd sizes and a first picture that does not arrive within 2 s keep the BGRA path; queue depth 6 (encoder 3 in flight + newest kept + one filling + slack). No Metal in this pass. CPU saving: not measured (no Mac here); reasoned estimate: no layers drops the BGRA-to-NV12 conversion, the capture copy and the pool copy (about 3 full-frame passes, the conversion the largest, 0.86 ms min at 1080p on the x86 test machine, synthetic), layers drop the conversion and the capture copy. Compile-checked with clippy -D warnings for aarch64 and x86_64 apple-darwin; the route, queue depth and size rules and the strided plane copy have unit tests (Windows, synthetic); the real stream is untested until a Mac runs it.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. next-engine, in order: run PipeWire damage and the camera file on real hardware; long-term references on NVENC (fields exist; Media Foundation done); Linux DMA-BUF import; then a PR to main (owner's call).
+2. next-engine: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.
 
 3. The "Never verified" list, on real computers.
+
+## Corrective direction (from 2026-12-18; next-engine frozen for new features)
+An outside review of next-engine at 0b24138 found regressions; the review file is not in the repo, so its points were checked against the code at baedac2.
+Confirmed in code: High (and Custom) stop at 2160 lines while hardware Automatic records at native size, so High is blurrier on 5K/6K screens; the Windows encoder's speed/quality setting is skipped above a fixed 1920x1080x60 pixel rate; the bitrate cap grows linearly with pixels and the base QP is the same at every resolution and DPI. The camera size and macOS copy regressions are being measured.
+Branches in progress, each from baedac2 (merged into next-engine only when the numbers hold): next-quality (the three above), next-camsize (camera bytes, adaptive denoise, camera conversions), next-ondisk (replay read back from the recording file instead of RAM), next-macnv12 (ScreenCaptureKit NV12, IOSurface to VideoToolbox, NEON), next-dmabuf (PipeWire DMA-BUF into VA-API with GPU conversion), next-nvltr (NVENC long-term references and a camera region hint).
+Parked with partial edits, not merged: next-hevc, next-wake.
+
+Cumulative metrics (each row says how it was measured; "-" = not measured yet):
+| Metric | v0.1.2 (main) | next-engine baedac2 | latest |
+|---|---|---|---|
+| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
+| Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | - |
+| File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
+| CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | - |
+| Peak memory while recording (replay on / off) | - | replay cap 128 MiB | replay index, no cap: 30 MiB at 8 MB/s for a full 30 s (was 145 MiB holding 16 s; synthetic, debug) |
+| Dropped / duplicated frames (bench live) | BENCHMARKS.md | - | - |
+| Start and finish latency | - | - | - |
 
 ## Conventions
 - Build outside OneDrive with `CARGO_TARGET_DIR`.
