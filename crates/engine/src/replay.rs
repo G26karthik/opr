@@ -115,7 +115,8 @@ impl Ring {
         let (Some(video), Some(first)) = (self.video, self.lanes[0].done.front()) else {
             return Err(nothing("nothing has been recorded yet"));
         };
-        let reader = (self.source.as_ref().and_then(Source::reader)).ok_or_else(|| nothing("the recording has ended"))?;
+        let reader =
+            (self.source.as_ref().and_then(Source::reader)).ok_or_else(|| nothing("the recording has ended"))?;
         let v0 = first.time;
         let frames = self.lanes[0].done.iter().copied().collect();
         let mut tracks = self.tracks.clone();
@@ -388,7 +389,8 @@ mod tests {
         drop(rec);
         assert!(recover(&recording).unwrap(), "the unfinished recording is completed");
         let Some(ffprobe) = crate::testing::tool("ffprobe") else { return };
-        let count = ["-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"];
+        let count =
+            ["-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"];
         let n = |p: &Path| probe(&ffprobe, p, &count).trim().parse::<usize>().unwrap();
         assert_eq!(n(&saved), clip.frames.len());
         assert_eq!(n(&recording), 25 * 25 - 1, "every picture but the one the writer still held");
