@@ -112,6 +112,16 @@ impl Scheduler {
         Self::new(quality, size, fps.min(30))
     }
 
+    /// For a screen viewed at `scale` (the display's, 2.0 for 200 %): from 2x up the video is looked at
+    /// at half its size, where QP +6 on Automatic costs no sharpness against a 1080p encode of the same
+    /// screen (docs/research/compression.md section 11). Measured on Automatic at 2160 only.
+    pub fn viewed_at(mut self, scale: f32) -> Self {
+        if self.adaptive && self.easy_steps > 0.0 && scale >= 2.0 {
+            self.base_qp += 6;
+        }
+        self
+    }
+
     /// How long from `now` no new frame is needed. A frame may come up to half a step early: content
     /// with the same frame rate as the recording arrives with jitter, and a strict clock would then
     /// record some of its frames twice and miss others.
@@ -378,6 +388,21 @@ mod tests {
         // Unchanged frames are still skipped: one repeat per second.
         let frames = run(Quality::Maximum, 60, |now| now == 0, |_, _| 1000.0);
         assert!((58..=60).contains(&frames.len()), "{}", frames.len());
+    }
+
+    #[test]
+    fn automatic_on_a_screen_viewed_at_half_size_spends_six_steps_less() {
+        let first = |quality, scale| {
+            let mut s = Scheduler::new(quality, (3840, 2160), 30).viewed_at(scale);
+            s.tick(0, Some(Change::WHOLE), false).unwrap().qp
+        };
+        assert_eq!((first(Quality::Automatic, 1.0), first(Quality::Automatic, 1.5)), (24, 24));
+        assert_eq!((first(Quality::Automatic, 2.0), first(Quality::Automatic, 3.0)), (30, 30));
+        // Only Automatic was measured; the others keep their quantiser.
+        assert_eq!(
+            (first(Quality::High, 2.0), first(Quality::Compact, 2.0), first(Quality::Custom(50), 2.0)),
+            (24, 32, 28)
+        );
     }
 
     #[test]

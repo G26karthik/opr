@@ -161,16 +161,42 @@ fn mean(v: &[f64]) -> f64 {
     if s.is_empty() { f64::NAN } else { s.iter().sum::<f64>() / s.len() as f64 }
 }
 
+/// Half-size NV12 by averaging 2 x 2 blocks of luma and of chroma pairs.
+fn halve(p: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (hw, hh) = (w / 2, h / 2);
+    let mut o = vec![0u8; hw * hh * 3 / 2];
+    // (i: first sample of the 2 x 2 block, step: distance to the next sample of the same plane)
+    let avg = |s: &[u8], i: usize, step: usize| ((s[i] as u32 + s[i + step] as u32 + s[i + w] as u32 + s[i + w + step] as u32 + 2) / 4) as u8;
+    let (y, c) = p.split_at(w * h);
+    let (oy, oc) = o.split_at_mut(hw * hh);
+    for j in 0..hh {
+        for i in 0..hw {
+            oy[j * hw + i] = avg(y, 2 * j * w + 2 * i, 1);
+        }
+    }
+    for j in 0..hh / 2 {
+        for i in 0..hw {
+            // interleaved U,V: pair i / 2, component i % 2
+            oc[j * hw + i] = avg(c, 2 * j * w + i / 2 * 4 + i % 2, 2);
+        }
+    }
+    o
+}
+
 fn cmd_metric(a: &Args) {
     let scene = a.scene();
     let (w, h) = (scene.w as usize, scene.h as usize);
     let (fps, secs): (f64, f64) = (a.p(3), a.p(4));
     let range = a.range();
     let n = (fps * secs).round() as u64;
-    let fsz = frame_size(Pix::Nv12, w, h);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     let (changed, numbers) = timeline(&scene, fps, n);
     let numbers = a.flags.contains_key("marker").then_some(numbers);
+    // --view: score at half the encoded size (a 4K encode seen on a 200 % screen), both pictures box-filtered the same way
+    // (--view half: stdin already holds half-size frames, e.g. a 1080 encode of the downscaled picture)
+    let view = a.flags.contains_key("view");
+    let decoded_half = a.flags.get("view").is_some_and(|v| v == "half");
+    let fsz = if decoded_half { frame_size(Pix::Nv12, w / 2, h / 2) } else { frame_size(Pix::Nv12, w, h) };
     // Time of every decoded frame in ns. Without it frame k is the picture of tick k.
     let pts: Option<Vec<i64>> = a.flags.get("pts").map(|p| {
         std::fs::read_to_string(p).unwrap().lines().map(|l| l.trim().parse().expect("a time in ns")).collect()
@@ -219,12 +245,16 @@ fn cmd_metric(a: &Args) {
                     let (scene, numbers) = (&scene, &numbers);
                     s.spawn(move || {
                         let mut bgra = vec![0u8; w * h * 4];
-                        let mut yuv = vec![0u8; fsz];
+                        let mut yuv = vec![0u8; frame_size(Pix::Nv12, w, h)];
                         scene.render(base + i as u64, fps, &mut bgra, w * 4);
                         if let Some(numbers) = numbers {
                             opr_bench::marker::draw(&mut bgra, w * 4, numbers[(base as usize) + i]);
                         }
                         bgra_to_yuv(&bgra, w * 4, w, h, range, false, &mut yuv);
+                        if view {
+                            let half = if decoded_half { dec.to_vec() } else { halve(dec, w, h) };
+                            return metrics::frame_metrics(&halve(&yuv, w, h), &half, w / 2, h / 2);
+                        }
                         metrics::frame_metrics(&yuv, dec, w, h)
                     })
                 })

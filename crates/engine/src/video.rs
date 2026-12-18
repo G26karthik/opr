@@ -124,6 +124,11 @@ pub trait VideoPath {
     /// For diagnostics, e.g. "WGC, D3D11, AMD H.264".
     fn name(&self) -> String;
 
+    /// The display's scale (2.0 for 200 %) when the picture is shown at that size; 1.0 where unknown.
+    fn display_scale(&self) -> f32 {
+        1.0
+    }
+
     /// Shows only `view` of the screen from the next picture; true if this path can.
     // shortcut: only the Windows GPU path crops; add a crop to the CPU, Linux and macOS paths when wanted.
     fn set_view(&mut self, _view: crate::zoom::View) -> bool {

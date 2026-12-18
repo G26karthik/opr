@@ -661,7 +661,7 @@ impl VideoLoop<'_> {
         let mut renderer = CameraRenderer::new((w, h));
         let (mut layout_version, mut camera_version) = (0, 0);
         let mut layers = Vec::new();
-        let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
+        let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps).viewed_at(path.display_scale());
         // The camera changes almost every frame; only screen changes hold back the sharp pass.
         let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
         let mut wait = 0;

@@ -45,19 +45,25 @@ impl Drop for Physical {
     }
 }
 
+/// The monitor's scale: its DPI over 96.
+pub(super) fn monitor_scale(monitor: HMONITOR) -> f32 {
+    let _physical = Physical::enter();
+    let (mut dpi, mut _y) = (96, 0);
+    let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
+    dpi as f32 / 96.0
+}
+
 pub fn displays() -> Result<Vec<Display>> {
     let _physical = Physical::enter();
     let names = friendly_names();
     let mut displays = Vec::new();
     for (i, (monitor, info)) in monitors()?.into_iter().enumerate() {
         let id = utf16(&info.szDevice);
-        let (mut dpi, mut _y) = (96, 0);
-        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
         displays.push(Display {
             name: names.get(&id).cloned().unwrap_or_else(|| format!("Display {}", i + 1)),
             id,
             rect: rect(info.monitorInfo.rcMonitor),
-            scale: dpi as f32 / 96.0,
+            scale: monitor_scale(monitor),
             primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         });
     }

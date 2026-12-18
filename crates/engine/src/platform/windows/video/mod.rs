@@ -45,7 +45,9 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let mut failure = None;
     if let Some(gpu) = gpu {
         let size = output_size(source, request.quality, request.resolution, false);
-        match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request)) {
+        // Only a picture at the screen's own pixels is seen at half its size on a 200 % display.
+        let scale = if size == source { super::sources::monitor_scale(output.monitor) } else { 1.0 };
+        match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request, scale)) {
             Ok(pipeline) => return Ok(Box::new(pipeline)),
             Err(e @ (Error::SourceClosed | Error::PermissionDenied(_))) => return Err(e),
             Err(e) => failure = Some(e),
@@ -111,6 +113,7 @@ fn open_gpu(
     crop: Option<Rect>,
     size: (u32, u32),
     request: &VideoRequest,
+    scale: f32,
 ) -> Result<Pipeline> {
     // The encoder needs the longest; the capture and the compositor open meanwhile.
     let (encoder, rest) = both(
@@ -132,6 +135,8 @@ fn open_gpu(
     let (encoder, (capture, composer)) = (encoder?, rest?);
     Ok(Pipeline {
         name: format!("WGC, {}, {}", gpu.name, encoder.name),
+        // Measured with H.264 only.
+        scale: if encoder.format == VideoCodec::H264 { scale } else { 1.0 },
         encoder,
         composer,
         capture,
@@ -170,6 +175,8 @@ struct Pipeline {
     capture: Capture,
     gpu: Gpu,
     size: (u32, u32),
+    /// The display's scale, for the quality.
+    scale: f32,
     /// The screen changed since the last frame was drawn.
     fresh: bool,
     /// What the screen changed since the last frame was encoded, for the long-term references.
@@ -207,6 +214,10 @@ impl VideoPath for Pipeline {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+
+    fn display_scale(&self) -> f32 {
+        self.scale
     }
 
     fn set_view(&mut self, view: crate::zoom::View) -> bool {

@@ -637,4 +637,47 @@ Variant tried: base QP raised at 2160 (a temporary switch in `Scheduler::new`, r
 | browserscroll | -17 %, -.0018 | -30 %, -.0034 | -39 %, -.0057 | -17 %, -.0016 | -29 %, -.0033 |
 | rapidmotion | -8 %, -.0052 | -18 %, -.0116 | -23 %, -.0197 | -7 %, -.0040 | -15 %, -.0090 |
 
-(change in bytes, change in edge-SSIM.) The variant only moves along one rate-quality curve: every 2 QP buys 10 to 17 % of bytes and costs 0.001 to 0.005 SSIM, and no single offset equals the 1080 quality on every scene (+4 matches it on codetyping, .99352 against .99356, but leaves browserscroll at .99081 against .99613 on AMD and staticdoc at .99602 against .99736). That is a choice of quality, not a gain beyond noise, so Automatic is **unchanged**. Not measured: how the 2160 pictures look on a 4K display, real screen content, HEVC.
+(change in bytes, change in edge-SSIM.) The variant only moves along one rate-quality curve: every 2 QP buys 10 to 17 % of bytes and costs 0.001 to 0.005 SSIM, and no single offset equals the 1080 quality on every scene (+4 matches it on codetyping, .99352 against .99356, but leaves browserscroll at .99081 against .99613 on AMD and staticdoc at .99602 against .99736). That is a choice of quality when the 2160 picture is seen at its own pixels, so that comparison alone left Automatic unchanged. Not measured: real screen content, HEVC. The next two subsections compare at the size the picture is viewed at and re-check the encoders' own adaptive quantisation.
+
+
+### 11.1 Compared at the viewed size (physical hardware, synthetic scenes, 2026-12-19)
+
+A 2160 recording of a 200 % screen is looked at at half its size, so the fair comparison is a 2160 encode at base QP +k scored after a 2x2 box downsize to 1080, against the 1080 encode the recorder would make instead (the 2160 scene area-downscaled to 1080, encoded at base QP 24). Scoring against the 1080 scene render is not valid: it is a different render (even a lossless 2160 stream downscaled scores edge-SSIM 0.567 against it). So `opr-bench metric --view` box-downsizes the 2160 reference and the decode identically (control: lossless 2160 gives edge-SSIM 1.00000), and `--view half` scores the 1080 alternative against that same view. Automatic, 30 fps, 8 s, AMD Radeon 780M and NVIDIA RTX 4060 Laptop (test exe exporting `NvOptimusEnablement`), debug build, one run per cell. Cells are kbit/s, viewed-size edge-SSIM (the 1080 column also edge-PSNR in dB):
+
+| scene | AMD 1080 | AMD 2160 +0 | +4 | +6 | +8 |
+|---|---|---|---|---|---|
+| staticdoc | 59.3, .9974, 39.85 | 128.4, .99964 | 107.2, .99922 | 93.9, .99879 | 84.3, .99821 |
+| codetyping | 67.2, .99345, 41.14 | 155.0, .99881 | 123.8, .99774 | 109.7, .99653 | 95.9, .99479 |
+| slides | 49.2, .99673, 40.58 | 163.0, .99899 | 86.2, .99849 | 71.6, .99803 | 63.6, .99738 |
+| browserscroll | 1615, .99547, 38.14 | 3491, .99896 | 2445, .99832 | 2113, .99779 | 1853, .99695 |
+| rapidmotion | 2695, .98102, 38.17 | 8259, .99206 | 6784, .98870 | 6369, .98618 | 5745, .98255 |
+
+| scene | NVIDIA 1080 | NVIDIA 2160 +0 | +4 | +6 | +8 |
+|---|---|---|---|---|---|
+| staticdoc | 59.3, .99747, 39.72 | 127.9, .99967 | 104.6, .99928 | 92.7, .99895 | 84.0, .99844 |
+| codetyping | 67.4, .99394, 41.15 | 153.7, .99897 | 117.4, .99760 | 102.3, .99623 | 88.8, .99421 |
+| slides | 48.9, .99695, 41.23 | 166.0, .99921 | 87.5, .99868 | 73.2, .99831 | 64.3, .99779 |
+| browserscroll | 1000, .99558, 38.19 | 2187, .99906 | 1563, .99843 | 1386, .99799 | 1218, .99730 |
+| rapidmotion | 2234, .98306, 38.93 | 7190, .99285 | 6083, .99041 | 5712, .98819 | 5222, .98503 |
+
+At the viewed size 2160 at +6 scores at or above the 1080 encode on every scene on both GPUs, in edge-SSIM and in edge-PSNR (+6 AMD codetyping .99653 against .99345, 43.16 dB against 41.14 dB; +8 passes too but its margin is thin: AMD codetyping 41.29 against 41.14 dB, NVIDIA codetyping .99421 against .99394). +6 saves against +0: AMD -27 / -29 / -56 / -39 / -23 %, NVIDIA -28 / -33 / -56 / -37 / -21 % (staticdoc / codetyping / slides / browserscroll / rapidmotion). It still spends more than the 1080 alternative (AMD staticdoc 93.9 against 59.3 kbit/s, rapidmotion 6369 against 2695), because it keeps the detail a 200 % screen has.
+
+Cost if that 2160 picture is seen at its own pixels (a 4K display at 100 %): the +6 rows of the table above, AMD edge-SSIM down up to .0065 (codetyping), .0057 (browserscroll), .0197 (rapidmotion); +4 on NVIDIA down .0035 and .0090. The display's scale is the only thing the recorder knows about that, so the rule is applied only when it reads 2x or more.
+
+**Applied:** `Scheduler::viewed_at(scale)` adds 6 to Automatic's base QP when the display scale is at least 2.0. Windows hardware H.264 only, when the recording is at the screen's own size (a capped picture is not seen at half size); the scale comes from `GetDpiForMonitor` through `VideoPath::display_scale` (default 1.0: software, AV1, Linux and macOS are unchanged). High, Compact and Maximum are unchanged (not measured). A window source on a 200 % monitor with an output at the window's size is treated like the screen. Not measured: a live capture on a real 200 % display, release-build numbers, Intel.
+
+### 11.2 The encoders' own adaptive quantisation at 2160 (physical hardware, synthetic scenes, 2026-12-19)
+
+`IsSupported` through the MFT's ICodecAPI: AMD answers yes to AVEncAdaptiveMode, AVEncVideoROIEnabled and AVEncVideoContentType's neighbour AVScenarioInfo, no to content type, display content type, dirty rect, mean absolute difference and film content. NVIDIA answers yes to ROIEnabled, MeanAbsoluteDifference and ScenarioInfo; AdaptiveMode is rejected (0x80070057 on set). Set before the first frame, Automatic at 2160, kbit/s (edge-SSIM of the whole stream), one run per cell:
+
+| GPU | setting | codetyping | rapidmotion |
+|---|---|---|---|
+| AMD | off | 155.0, .99685 | 8259, .9689 |
+| AMD | AdaptiveMode 1 | 155.0, .99685 | 8259.3, .9689 |
+| AMD | AdaptiveMode 2 | 155.0, .99685 | 8292.0, .96888 |
+| AMD | ScenarioInfo 1 | 155.0, .99685 | 8292.0, .96888 |
+| AMD | ROIEnabled 1, no rectangles | 155.0, .99685 | 8259.3, .9689 |
+| NVIDIA | off (= ROIEnabled 1) | 153.7, .99688 | 7190.2, .97217 |
+| NVIDIA | ScenarioInfo 1 | 155.5, .99661 | 7339.9, .97173 |
+
+No setting moves bytes or quality in a useful direction (identical, +0.4 %, or +1.2 / +2.1 % bytes with slightly lower SSIM on NVIDIA's scenario). This agrees with windows.md section G (1080): the engine encodes in CQP with an explicit QP per frame, so the encoder has no rate decision left to adapt. **No change.** The one open path is ROIEnabled with our own rectangles (a QP map that lowers QP on text regions); it is supported on both GPUs but was not tried here.
