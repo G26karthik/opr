@@ -1,7 +1,7 @@
 # Publishing OPR: checks, codec terms and the public beta
 
 Status on 2026-12-18: the repository is public; v0.1.0 is published as a pre-release with the Windows and
-macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed a draft) (owner decision, section 4).
+macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed an unpublished draft, deleted 2026-12-19; its tag stays) (owner decision, section 4).
 
 ## Direction (owner, 2026-12-14)
 
@@ -82,7 +82,7 @@ version. Never move or delete a published tag.
 ## 7. Remaining before public
 
 1. Done 2026-12-15: history secrets scan and large-blob scan (sections 1–2).
-2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.2 (v0.1.1 stayed a draft).
+2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.2 (v0.1.1 stayed a draft; the draft was deleted 2026-12-19, its tag kept).
 3. `cargo deny check` and a full CI run on the exact commit to be tagged.
 4. GitHub repository settings: no secrets; `main` takes pull requests only, with the CI checks required; `dev` cannot be force-pushed or deleted; merged branches are deleted automatically.
 5. The user-facing checklist and bug-report text: docs/USER-TESTS.md.

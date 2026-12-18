@@ -173,7 +173,7 @@ Simulated or read from the code (not physical):
 - Fixed: ALPC port per capture-support check, abort when memory runs out at recording start (now an error message), bubble
   restore position, partial OpenH264 file on a failed install. The encoder fallback reason is shown in Settings, About.
 - opr.exe 11.25 to 10.61 MB. New real-recording tests check that quality, resolution, frame rate and sound bitrate reach the file.
-- Published as a pre-release on 2026-12-18 with six downloads; v0.1.0 and the v0.1.1 draft untouched.
+- Published as a pre-release on 2026-12-18 with six downloads; v0.1.0 and the v0.1.1 draft untouched at the time (the draft was deleted on 2026-12-19, see below).
 - Afterwards measured and dropped, nothing merged (Windows numbers on the laptop, Linux in WSL/Xvfb):
   - PGO: `opr.exe` recording 25 s scrolling at 1080p30, hardware path, 6 runs each: CPU 0.0609 ± 0.0057 s per recorded
     second plain, 0.0610 ± 0.0062 with PGO; start 0.59 vs 0.58 s (noise); exe +0.3 %. Not measured: the software encoder path.
@@ -338,3 +338,14 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   'mount -t tmpfs none /tmp/.X11-unix && xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace'`.
 - Minutes of hosted Macs count ten times on a private repository: the Mac runs only for pull requests, tags and by hand.
 - No release or publication without the owner's approval. No AI attribution in commits.
+
+## Session 2026-12-19 (consolidation on dev)
+
+- Deleted the unpublished v0.1.1 draft release. v0.1.2 replaces it, and nothing linked to it. The tag v0.1.1 is kept (annotated tag 0d4dbd67, commit 0d5a732), and release.yml can rebuild the files from it. Digests of the deleted files:
+  - `OPR-0.1.1-linux-aarch64.AppImage 8796680 sha256:e89ed3b979f8ca639c1b50670edfbfe9bb713086bccb84b96bcbd9d2a748a8b8`
+  - `OPR-0.1.1-linux-x86_64.AppImage 9251320 sha256:d8db9a484033bca1a3dbe1969c11b78f3331836e6b3ec7d85b3c192fd272847d`
+  - `OPR-0.1.1-macos-arm64.dmg 6336326 sha256:fea4eb46ee3ff00e2db410d9f0abeacf6a8f47338f955339c2c5ac5b0e742c6b`
+  - `OPR-0.1.1-macos-x64.dmg 6954985 sha256:2c5d3de110fb5fadb6e6c2109b28e4d2d8b1c5f78a4c522a9e649a666193272d`
+  - `OPR-0.1.1-windows-arm64.zip 5868172 sha256:426e0bc92d10cd491068180970a7a9a2c804e2f90a8884e36e5290243ae0c6f7`
+  - `OPR-0.1.1-windows-x64.zip 6140513 sha256:b79b827f95687eb11fda090db38ffffd2ad5b4fbc23f5de3fec05fc3309595d1`
+  - `SHA256SUMS 565 sha256:54a85bf79b3d3760b3a38c87101c772115bc5e8f869bcc47b6f2a9ca4d6dd1ad`
