@@ -296,6 +296,7 @@ impl App {
         st.set_cursor(s.cursor);
         st.set_countdown(s.countdown);
         st.set_separate_audio(s.separate_audio);
+        st.set_replay(s.replay);
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
             BORDER_COLORS.iter().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).collect::<Vec<_>>(),
@@ -411,6 +412,7 @@ impl App {
             }
             Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
             Field::SeparateAudio => self.update(|s| s.separate_audio = st.get_separate_audio()),
+            Field::Replay => self.update(|s| s.replay = st.get_replay()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
             Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),
             Field::Border => {

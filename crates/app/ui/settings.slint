@@ -220,6 +220,11 @@ export component Settings inherits VerticalLayout {
                 help: "Adds one track for each after the full mix. Needs both on.";
                 Switch { label: "Separate tracks for microphone and system audio"; checked <=> State.separate-audio; cross-axis-self-alignment: center; toggled => { State.edited(Field.separate-audio); } }
             }
+            if !State.portal: Row {
+                label: "Keep the last 30 seconds for instant replay";
+                help: "Press the Save the replay shortcut while recording to keep them as a file. Holds up to 128 MB in memory. Applies to the next recording.";
+                Switch { label: "Keep the last 30 seconds for instant replay"; checked <=> State.replay; cross-axis-self-alignment: center; toggled => { State.edited(Field.replay); } }
+            }
             Row {
                 label: "Restore defaults";
                 help: "Quality, resolution, frame rate and sound only.";
@@ -304,7 +309,7 @@ export component Settings inherits VerticalLayout {
                 IconButton { glyph: Glyph.trash; label: "Delete " + name; cross-axis-self-alignment: center; clicked => { State.delete-preset(i); } }
             }
             if !State.portal: Heading { text: "Shortcuts"; }
-            for label[i] in State.portal ? [] : ["Start or stop recording", "Pause or resume", "Show or hide the camera"]: Row {
+            for label[i] in State.portal ? [] : ["Start or stop recording", "Pause or resume", "Show or hide the camera", "Save the replay"]: Row {
                 label: label;
                 help: State.shortcut-problems[i];
                 ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }

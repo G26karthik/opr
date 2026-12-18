@@ -64,9 +64,13 @@ fn config(
         system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),
         separate_audio: s.separate_audio,
+        replay: if s.replay { REPLAY } else { Duration::ZERO },
         cancel,
     }
 }
+
+/// How much of the recording the replay buffer keeps.
+const REPLAY: Duration = Duration::from_secs(30);
 
 /// How often the recorder is asked for its status.
 const POLL: Duration = Duration::from_millis(220);
@@ -171,7 +175,27 @@ impl App {
             Action::Record => self.toggle(),
             Action::Pause => self.dispatch(Event::Pause),
             Action::Camera => self.toggle_camera(),
+            Action::Replay => self.save_replay(),
         }
+    }
+
+    /// Saves the buffered seconds next to the recordings; the recording goes on. The snapshot is taken here,
+    /// the file is written on another thread.
+    fn save_replay(self: &Rc<Self>) {
+        let clip = match self.recording.borrow().recorder.as_ref().map(Recorder::replay_clip) {
+            Some(Ok(clip)) => clip,
+            Some(Err(e)) => return self.toolbar.set_warning(format!("{e}").into()),
+            None => return,
+        };
+        let stem = files::stem(files::now()).replacen("Recording", "Replay", 1);
+        let path = files::unused(&self.folder(), &stem, "mp4");
+        thread::spawn(move || {
+            let text = match clip.save(&path) {
+                Ok(()) => format!("Saved the last {} seconds as {}.", REPLAY.as_secs(), files::short_path(&path)),
+                Err(e) => format!("The replay could not be saved: {e}"),
+            };
+            on_ui(move |app| app.toolbar.set_warning(text.into()));
+        });
     }
 
     pub(super) fn dispatch(self: &Rc<Self>, event: Event) {

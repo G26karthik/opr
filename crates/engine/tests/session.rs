@@ -177,6 +177,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
         separate_audio: false,
+        replay: Duration::ZERO,
         cancel: Arc::default(),
     }
 }
@@ -261,6 +262,7 @@ fn separate_tracks_follow_the_mix_and_only_with_both_sources() {
             microphone: mic.then(|| tone(u32::MAX).unwrap()),
             system_audio: system.then(|| tone(u32::MAX).unwrap()),
             separate_audio: separate,
+            replay: Duration::ZERO,
             ..config(&path, Box::new(|| Ok(Box::new(replay()))))
         };
         let recorder = Recorder::start(config).unwrap();
@@ -650,4 +652,37 @@ fn a_hanging_driver_cannot_keep_the_file_open() {
     let begin = std::time::Instant::now();
     let _ = recorder.stop(); // nothing was encoded, so there is no video to save
     assert!(begin.elapsed() < Duration::from_secs(8), "{:?}", begin.elapsed());
+}
+
+#[test]
+fn the_replay_saves_the_last_seconds_while_the_recording_goes_on() {
+    let start = |name, seconds| {
+        let path = output(name);
+        let config = Config {
+            microphone: tone(u32::MAX),
+            replay: Duration::from_secs(seconds),
+            ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+        };
+        (path, Recorder::start(config).unwrap())
+    };
+    let (path, off) = start("replay-off", 0);
+    sleep(Duration::from_millis(300));
+    assert!(off.save_replay(&path.with_file_name("none.mp4")).unwrap_err().to_string().contains("off"));
+    off.stop().unwrap();
+
+    let (path, recorder) = start("replay", 1);
+    sleep(Duration::from_millis(1800));
+    let clip = path.with_file_name("clip.mp4");
+    recorder.save_replay(&clip).unwrap();
+    assert!(recorder.save_replay(&clip).is_err(), "an existing file is not overwritten");
+    let before = recorder.status().duration;
+    sleep(Duration::from_millis(300));
+    assert!(recorder.status().duration > before, "the recording goes on");
+    recorder.stop().unwrap();
+    if let (Some(video), Some(audio)) = (probe(&clip, "v"), probe(&clip, "a")) {
+        // The 1 s window plus the group that starts before it (one frame here).
+        // The audio trails the clock by AUDIO_LATENCY (0.2 s) and one packet, so the clip ends without it.
+        assert!(close(video.0, 1.0, 0.15) && close(audio.0, video.0 - 0.25, 0.1), "{video:?} {audio:?}");
+        assert!(close(video.1 as f64, 30.0, 6.0), "{video:?}");
+    }
 }
