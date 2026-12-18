@@ -600,7 +600,7 @@ impl VideoLoop<'_> {
     fn run(&mut self, path: &mut dyn VideoPath) -> Result<()> {
         let (shared, step) = (self.shared, SECOND / self.fps as i64);
         let (w, h) = path.size();
-        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }, self.start));
+        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h, codec: path.codec() }, self.start));
         let started = self.start / 1_000_000;
         log_pointer(&mut self.pointer, shared, |p| p.size(started, (w, h)));
         let (packets, delivered) = (self.packets, &self.delivered);

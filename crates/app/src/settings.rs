@@ -5,6 +5,7 @@ use opr_engine::{
     camera::{Border, CameraLayout},
     frame::Rect,
     platform::{Quality, Resolution, Source},
+    video::VideoCodec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,6 +79,8 @@ pub struct Settings {
     pub microphone: String,
     pub system_audio: bool,
     pub quality: Quality,
+    /// H.264 shares anywhere; AV1 makes smaller files where the graphics chip encodes it.
+    pub codec: VideoCodec,
     /// Never larger than the source; see `Resolution`.
     pub resolution: Resolution,
     /// One of `FRAME_RATES`.
@@ -117,6 +120,7 @@ impl Default for Settings {
             microphone: String::new(),
             system_audio: true,
             quality: Quality::Automatic,
+            codec: VideoCodec::H264,
             resolution: Resolution::Automatic,
             fps: 30,
             audio_bitrate: None,
@@ -181,8 +185,8 @@ impl Settings {
     /// Puts quality, size, frame rate and sound back to their defaults and leaves the rest alone.
     pub fn restore_recording_defaults(&mut self) {
         let d = Self::default();
-        (self.quality, self.resolution, self.fps, self.audio_bitrate) =
-            (d.quality, d.resolution, d.fps, d.audio_bitrate);
+        (self.quality, self.codec, self.resolution, self.fps, self.audio_bitrate) =
+            (d.quality, d.codec, d.resolution, d.fps, d.audio_bitrate);
     }
 
     pub fn border(&mut self, on: bool) {
@@ -285,6 +289,9 @@ mod tests {
         assert!(!old.pointer, "the pointer log is opt-in");
         fs::write(dir.join("settings.json"), r#"{"pointer": true}"#).unwrap();
         assert!(Settings::load(&dir).pointer);
+        assert_eq!(old.codec, VideoCodec::H264, "AV1 is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"codec": "Av1"}"#).unwrap();
+        assert_eq!(Settings::load(&dir).codec, VideoCodec::Av1);
         assert!(!old.replay, "the replay buffer is opt-in");
         fs::write(dir.join("settings.json"), r#"{"shortcuts": {"record": "Ctrl+Alt+K"}}"#).unwrap();
         let kept = Settings::load(&dir).shortcuts;

@@ -13,7 +13,7 @@ use opr_engine::{
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
     session::{Config, Recorder, Recording},
-    video::Camera,
+    video::{Camera, VideoCodec},
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
@@ -37,7 +37,17 @@ fn present(id: &str) -> &str {
 
 /// What the screen is captured with: the settings as the window saved them.
 fn video_request(s: &Settings, source: Source) -> VideoRequest {
-    VideoRequest { source, quality: s.quality, resolution: s.resolution, fps: s.fps, cursor: s.cursor, software: false }
+    // The chosen codec may have gone with a driver or a graphics card; H.264 always works.
+    let codec = if platform::av1_available() { s.codec } else { VideoCodec::H264 };
+    VideoRequest {
+        source,
+        quality: s.quality,
+        codec,
+        resolution: s.resolution,
+        fps: s.fps,
+        cursor: s.cursor,
+        software: false,
+    }
 }
 
 fn config(

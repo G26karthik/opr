@@ -17,13 +17,13 @@ use crate::{
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
     soft::SoftwarePath,
-    video::{FrameHint, PacketSink, VideoPath, output_size},
+    video::{FrameHint, PacketSink, VideoCodec, VideoPath, output_size},
 };
 use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
-use std::thread;
+use std::{sync::OnceLock, thread};
 use windows::{Graphics::Capture::GraphicsCaptureItem, Win32::Foundation::HWND};
 
 /// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
@@ -67,6 +67,18 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     }))
 }
 
+/// Whether the adapter of the first display has a hardware AV1 encoder. Asked once: it takes a Direct3D
+/// device. shortcut: a display on another adapter finds out when it opens, and then records H.264 on that
+/// adapter; upgrade when a computer with two adapters needs better.
+pub fn av1_available() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        init_com();
+        let gpu = device::outputs().ok().and_then(|o| o.into_iter().next()).and_then(|o| Gpu::on(&o.adapter).ok());
+        gpu.is_some_and(|gpu| encode::has_av1(&gpu))
+    })
+}
+
 /// Runs two independent steps of opening at once.
 fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
     /// SAFETY: every thread belongs to the multithreaded apartment, where these objects are
@@ -94,9 +106,14 @@ fn open_gpu(
     // The encoder needs the longest; the capture and the compositor open meanwhile.
     let (encoder, rest) = both(
         || -> Result<_> {
-            let mut encoder = Encoder::open(Some(&gpu), size, request.fps, false)?;
-            encoder.test()?;
-            Ok(encoder)
+            let open = |codec| -> Result<_> {
+                let mut encoder = Encoder::open(Some(&gpu), codec, size, request.fps, false)?;
+                encoder.test()?;
+                Ok(encoder)
+            };
+            // An AV1 encoder that does not start leaves H.264 on the same chip, not the CPU path.
+            open(request.codec)
+                .or_else(|e| if request.codec == VideoCodec::H264 { Err(e) } else { open(VideoCodec::H264) })
         },
         || -> Result<_> {
             let capture = Capture::open(&gpu, target, item, crop, request.cursor, request.fps, false)?;
@@ -149,6 +166,10 @@ struct Pipeline {
 }
 
 impl VideoPath for Pipeline {
+    fn codec(&self) -> VideoCodec {
+        self.encoder.format
+    }
+
     fn update(&mut self) -> Result<bool> {
         let new = self.capture.update(&self.gpu)?;
         self.fresh |= new;

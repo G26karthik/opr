@@ -5,7 +5,7 @@ use opr_engine::{
     Error,
     audio::{Codec, opus_config},
     mp4::{AudioTrack, Mp4Writer, VideoTrack, recover, trim},
-    video::VideoPacket,
+    video::{VideoCodec, VideoPacket},
 };
 use std::{
     fs::{self, File},
@@ -89,7 +89,7 @@ fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
     let audio =
         AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
     let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
-    Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, vec![audio]).unwrap()
+    Mp4Writer::create(path, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap()
 }
 
 /// Feeds every frame, and before each the audio packets that were due, like the session does.
@@ -427,7 +427,8 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
         let path = dir().join(name);
         let _ = fs::remove_file(&path);
         let audio = AudioTrack { rate: 48_000, channels: 2, config: config.clone(), priming: 312, codec: Codec::Opus };
-        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, vec![audio]).unwrap();
+        let mut w =
+            Mp4Writer::create(&path, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap();
         let mut next = 0;
         for (i, (data, key)) in clip.video.iter().enumerate() {
             while next < packets.len() && (next as i64) * 960 * 1_000_000_000 / 48_000 <= pts(i) {
@@ -477,7 +478,12 @@ fn extra_audio_tracks_are_listed_decoded_and_recovered_but_only_the_first_is_ena
             priming: PRIMING,
             codec: Codec::Aac,
         };
-        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, vec![track(), track(), track()]).unwrap();
+        let mut w = Mp4Writer::create(
+            &path,
+            VideoTrack { w: 96, h: 64, codec: Default::default() },
+            vec![track(), track(), track()],
+        )
+        .unwrap();
         let mut next = 0;
         let due = |next: usize, i: usize| (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i);
         for (i, (data, key)) in clip.video.iter().enumerate() {
@@ -622,6 +628,47 @@ fn recovery_leaves_foreign_and_finished_files_alone() {
         assert_eq!(fs::read(&path).unwrap(), content);
     }
     assert!(recover(&dir().join("missing.mp4")).is_err());
+}
+
+#[test]
+fn av1_files_keep_their_samples_and_brand_through_finish_recovery_and_trim() {
+    // Not decodable pictures: the writer only looks at the OBU structure. The key frames repeat the header.
+    let header = [0x0a, 0x0b, 0x00, 0, 0, 0, 0x04, 0, 0, 0, 0x7b, 0, 0];
+    let frame = |i: u8| vec![0x32, 2, i, i];
+    let unit = |i: u8, key: bool| [&[0x12, 0][..], if key { &header } else { &[] }, &frame(i)].concat();
+    let sample = |i: u8, key: bool| [if key { &header[..] } else { &[] }, &frame(i)].concat();
+    let t = |i: usize| i as i64 * 33_333_333;
+    let av1 = VideoTrack { w: 96, h: 64, codec: VideoCodec::Av1 };
+    let (done, cut, out) = (dir().join("av1.mp4"), dir().join("av1-crash.mp4"), dir().join("av1-trim.mp4"));
+    let _ = (fs::remove_file(&done), fs::remove_file(&cut), fs::remove_file(&out));
+    for (path, finish) in [(&done, true), (&cut, false)] {
+        let mut w = Mp4Writer::create(path, av1, Vec::new()).unwrap();
+        for i in 0..8 {
+            w.video(&VideoPacket { pts: t(i), key: i % 3 == 0, data: unit(i as u8, i % 3 == 0) }).unwrap();
+        }
+        if finish {
+            w.finish(t(8)).unwrap();
+        } else {
+            drop(w);
+        }
+    }
+    assert!(recover(&cut).unwrap());
+    for path in [&done, &cut] {
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(&bytes[16..32], b"isomiso5av01mp41", "brands of {path:?}");
+        assert!(bytes.windows(4).any(|w| w == b"av1C"));
+        let v = &parse(path).tracks[0];
+        // A crash loses the frames after the last complete fragment, which ends before the key frame at 6.
+        assert_eq!(v.sync[..2], [1, 4], "{path:?}");
+        for (i, &(at, size)) in v.at.iter().enumerate() {
+            assert_eq!(read(path, at, size), sample(i as u8, i % 3 == 0), "frame {i} of {path:?}");
+        }
+    }
+    trim(&done, &out, t(3), t(5)).unwrap();
+    assert_eq!(&fs::read(&out).unwrap()[16..32], b"isomiso5av01mp41");
+    let v = &parse(&out).tracks[0];
+    assert_eq!((v.at.len(), v.sync.clone()), (2, vec![1]));
+    assert_eq!(read(&out, v.at[0].0, v.at[0].1), sample(3, true));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 export enum Page { home, settings, result, draw }
 
 // Names the control that changed; the application reads its value from State.
-export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, strength, resolution, audio, fps, cursor, countdown, separate-audio, reduce-echo, pointer, replay, mirror, border, border-color, zoom, corner }
+export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, codec, strength, resolution, audio, fps, cursor, countdown, separate-audio, reduce-echo, pointer, replay, mirror, border, border-color, zoom, corner }
 
 // Which device list the user is about to look at, so that it can be refreshed.
 export enum List { displays, windows, cameras, microphones }
@@ -70,6 +70,8 @@ export global State {
     in-out property <bool> separate-audio: false;
     in-out property <bool> reduce-echo: false;
     in-out property <bool> pointer: false;
+    in property <bool> av1-available: false;
+    in-out property <bool> av1: false;
     in-out property <bool> replay: false;
     in-out property <bool> mirror: true;
     in-out property <bool> border;

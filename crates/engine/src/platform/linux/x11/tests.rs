@@ -174,6 +174,7 @@ fn request(source: Source, cursor: bool) -> VideoRequest {
         fps: 30,
         cursor,
         software: true,
+        codec: Default::default(),
     }
 }
 

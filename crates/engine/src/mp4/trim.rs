@@ -110,7 +110,7 @@ fn source(trak: &[u8], data: &Range<u64>) -> Option<Source> {
         return None;
     }
     let kind = match entry.get(4..8)? {
-        b"avc1" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)?, skip: 0 },
+        b"avc1" | b"av01" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)?, skip: 0 },
         b"mp4a" | b"Opus" => Kind::Audio { priming: 0 },
         _ => return None,
     };
@@ -240,7 +240,7 @@ fn write(f: &mut File, out: File, tracks: &[Track], kept: &[Vec<Item>], ticks: u
     chunks.sort_by_key(|c| (c.0, c.1));
 
     let mut o = BufWriter::with_capacity(1 << 20, out);
-    o.write_all(&boxes::header(&[])[..FTYP_LEN as usize])?;
+    o.write_all(&boxes::header(tracks)[..FTYP_LEN as usize])?;
     o.write_all(&[0; 16])?;
     let mut pos = FTYP_LEN + 16;
     let mut lanes: Vec<Samples> = tracks.iter().map(|_| Samples::default()).collect();

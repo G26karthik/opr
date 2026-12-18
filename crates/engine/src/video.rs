@@ -5,6 +5,7 @@ use crate::{
     frame::{FrameView, Layer, Nv12, PixelFormat},
     platform::{Quality, Resolution},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -36,12 +37,21 @@ pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution,
     (even(source.0), even(source.1))
 }
 
+/// The video format of the recording. H.264 plays everywhere; AV1 makes smaller files and needs a
+/// hardware encoder, and a player that can decode it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Av1,
+}
+
 /// What the scheduler wants from one encoded frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameHint {
     /// Start a new independently decodable group of pictures.
     pub key: bool,
-    /// H.264 quantiser for this frame, 0..=51, lower is better.
+    /// H.264 quantiser for this frame, 0..=51, lower is better. The AV1 encoders take the same number.
     pub qp: u8,
 }
 
@@ -50,7 +60,7 @@ pub struct VideoPacket {
     /// Media time in nanoseconds.
     pub pts: i64,
     pub key: bool,
-    /// H.264 Annex B. Key frames carry SPS and PPS in band.
+    /// H.264: Annex B, key frames carry SPS and PPS in band. AV1: low-overhead OBUs of one temporal unit.
     pub data: Vec<u8>,
 }
 
@@ -75,6 +85,11 @@ pub trait VideoPath {
 
     /// Output size in pixels; constant for the lifetime of the path.
     fn size(&self) -> (u32, u32);
+
+    /// What the packets are; a path that fell back to software says H.264 whatever was asked.
+    fn codec(&self) -> VideoCodec {
+        VideoCodec::H264
+    }
 
     /// For diagnostics, e.g. "WGC, D3D11, AMD H.264".
     fn name(&self) -> String;

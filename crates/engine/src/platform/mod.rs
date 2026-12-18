@@ -29,11 +29,12 @@
 //! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
 //! can_hide_windows() -> bool                               false: nothing keeps our windows out of the recording, so the application
 //!                                                          keeps them away from the recorded area (X11, Wayland)
+//! av1_available() -> bool                                  a hardware AV1 encoder exists on the adapter that records (Windows only); the AV1 output is offered then
 //! check_media() -> Result<()>                              the system libraries the media path loads on demand exist
 //! single_instance(window title) -> bool                    false if the application runs already, after bringing its window to the front
 //! ```
 
-use crate::frame::Rect;
+use crate::{frame::Rect, video::VideoCodec};
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
@@ -188,6 +189,8 @@ pub struct VideoRequest {
     pub cursor: bool,
     /// Skips the GPU, for diagnosis and for drivers that misbehave.
     pub software: bool,
+    /// AV1 needs a hardware encoder; without one the recording is H.264 and the path says so.
+    pub codec: VideoCodec,
 }
 
 /// The nearest directory of `path` that exists: the output file is not there yet.

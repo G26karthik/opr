@@ -17,13 +17,18 @@
 //! 0.86 MB (video sizes) + 0.68 MB (audio sizes) + about 0.1 MB (chunks, key frames) per hour, plus 8 bytes
 //! per frame whose duration differs from its predecessor's (at most 1.7 MB per hour).
 
+mod av1;
 mod avc;
 mod boxes;
 mod index;
 mod recover;
 mod trim;
 
-use crate::{Error, Result, audio::Codec, video::VideoPacket};
+use crate::{
+    Error, Result,
+    audio::Codec,
+    video::{VideoCodec, VideoPacket},
+};
 use avc::Params;
 use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
@@ -49,6 +54,23 @@ pub const MAX_AUDIO: usize = 3;
 pub struct VideoTrack {
     pub w: u32,
     pub h: u32,
+    pub codec: VideoCodec,
+}
+
+/// What a key frame says about the stream: the SPS and PPS, or the sequence header OBU.
+#[derive(PartialEq)]
+enum Config {
+    Avc(Params),
+    Av1(Vec<u8>),
+}
+
+impl Config {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Avc(p) => p.is_empty(),
+            Self::Av1(h) => h.is_empty(),
+        }
+    }
 }
 
 /// AAC-LC (1024 samples per packet) or Opus (960). The first track of a file is the one players play; the
@@ -132,7 +154,7 @@ struct Lane {
 /// Exists once the first key frame has fixed the stream parameters and the header is on disk.
 struct Started {
     tracks: Vec<Track>,
-    params: Params,
+    config: Config,
 }
 
 pub struct Mp4Writer {
@@ -191,11 +213,14 @@ impl Mp4Writer {
         if packet.pts <= self.last_pts {
             return Err(err("video timestamps must increase"));
         }
-        let (params, data) = avc::convert(&packet.data)?;
+        let (config, data) = match self.video.codec {
+            VideoCodec::H264 => avc::convert(&packet.data).map(|(p, d)| (Config::Avc(p), d))?,
+            VideoCodec::Av1 => av1::convert(&packet.data).map(|(h, d)| (Config::Av1(h), d))?,
+        };
         match &self.started {
             None if !packet.key => return Err(err("the first video packet must be a key frame")),
-            None => self.start(params)?,
-            Some(s) if packet.key && !params.is_empty() && params != s.params => return Err(Error::StreamChanged),
+            None => self.start(config)?,
+            Some(s) if packet.key && !config.is_empty() && config != s.config => return Err(Error::StreamChanged),
             Some(_) => {}
         }
         // The first frame starts at media time 0 whatever its pts. Rounded absolute times keep the
@@ -254,10 +279,13 @@ impl Mp4Writer {
     }
 
     /// Writes the header once the first key frame has fixed the stream parameters.
-    fn start(&mut self, params: Params) -> Result<()> {
+    fn start(&mut self, config: Config) -> Result<()> {
         let size = |v: u32| u16::try_from(v).map_err(|_| err("video size too large"));
         let (w, h) = (size(self.video.w)?, size(self.video.h)?);
-        let entry = boxes::avc1(w, h, &avc::avcc(&params)?);
+        let entry = match &config {
+            Config::Avc(p) => boxes::avc1(w, h, &avc::avcc(p)?),
+            Config::Av1(header) => boxes::av01(w, h, &av1::av1c(header)?),
+        };
         let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h, skip: 0 }, entry }];
         for (i, a) in self.audio.iter().enumerate() {
             let entry = match a.codec {
@@ -271,7 +299,7 @@ impl Mp4Writer {
             return Err(self.fail(e));
         }
         self.end = header.len() as u64;
-        self.started = Some(Started { tracks, params });
+        self.started = Some(Started { tracks, config });
         Ok(())
     }
 
@@ -353,7 +381,7 @@ mod tests {
         let file = File::create_new(&path).unwrap();
         file.try_lock().unwrap();
         let copy = file.try_clone().unwrap();
-        let writer = Mp4Writer::new(Box::new(file), VideoTrack { w: 64, h: 64 }, Vec::new());
+        let writer = Mp4Writer::new(Box::new(file), VideoTrack { w: 64, h: 64, codec: Default::default() }, Vec::new());
         assert!(File::open(&path).unwrap().try_lock().is_err(), "locked while it is being recorded");
         drop(writer);
         assert!(File::open(&path).unwrap().try_lock().is_ok(), "free once the writer is gone");
@@ -426,7 +454,7 @@ mod tests {
     fn a_full_disk_leaves_a_playable_file_that_finish_completes() {
         let (data, room) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(3000)));
         let disk = Disk { data: data.clone(), room: room.clone(), pos: 0, syncs: Rc::default() };
-        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
+        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16, codec: Default::default() }, Vec::new());
         let packet = |i: i64| {
             let mut au =
                 if i % 5 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };
@@ -458,7 +486,7 @@ mod tests {
     fn fragments_reach_the_disk_every_few_seconds_while_recording() {
         let syncs = Rc::new(Cell::new(0));
         let disk = Disk { data: Rc::default(), room: Rc::new(Cell::new(usize::MAX)), pos: 0, syncs: syncs.clone() };
-        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
+        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16, codec: Default::default() }, Vec::new());
         for i in 0..25 * 25 {
             let mut au =
                 if i % 25 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };

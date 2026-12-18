@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     frame::{FrameView, Nv12, PixelFormat, Rect},
-    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink},
+    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec},
 };
 use std::time::{Duration, Instant};
 use windows::{
@@ -73,7 +73,7 @@ fn is_slow(spent: Duration, frames: u32, fps: u32) -> bool {
 }
 
 fn start(size: (u32, u32), fps: u32, cheaper: bool) -> Result<Encoder> {
-    let mut encoder = Encoder::open(None, size, fps, cheaper)?;
+    let mut encoder = Encoder::open(None, VideoCodec::H264, size, fps, cheaper)?;
     encoder.test()?;
     Ok(encoder)
 }
@@ -145,7 +145,7 @@ mod tests {
         let mut encoder = SoftMft::open((w, h), 30).unwrap();
         let file = std::env::temp_dir().join(format!("opr-replace-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h }, Vec::new()).unwrap();
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h, codec: Default::default() }, Vec::new()).unwrap();
         let mut keys = Vec::new();
         let mut sink = |p: VideoPacket| {
             keys.push(p.key);

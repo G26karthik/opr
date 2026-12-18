@@ -178,6 +178,11 @@ export component Settings inherits VerticalLayout {
                     changed => { State.edited(Field.strength); }
                 }
             }
+            if State.av1-available: Row {
+                label: "Smaller files with AV1";
+                help: "Uses the AV1 encoder of this computer's graphics chip. Files are smaller, but some players, chat apps and editors cannot open AV1 yet. Applies to the next recording.";
+                Switch { label: "Smaller files with AV1"; checked <=> State.av1; cross-axis-self-alignment: center; toggled => { State.edited(Field.codec); } }
+            }
             VerticalLayout {
                 spacing: 8px;
                 padding-bottom: 8px;
