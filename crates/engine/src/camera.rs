@@ -9,7 +9,7 @@ mod mask;
 
 use crate::{
     Error, Result,
-    color::{BT601, BT709, Inverse},
+    color::{BT601, BT601_TO_709, BT709, Inverse},
     frame::{FrameView, Image, Layer, PixelFormat},
     scale::{Scratch as Resampler, Taps, resample},
     video::{Camera, CpuCapture},
@@ -285,20 +285,21 @@ fn clamped(layout: &CameraLayout) -> Result<CameraLayout> {
 }
 
 /// The camera picture alone, full size, for the camera's own file.
-// shortcut: only NV12 of exactly the file's size skips the BGRA detour (15 ms a 720p picture); YUY2 and
-// odd sizes still convert, add a YUY2 path if a camera of that kind is slow.
+// shortcut: only NV12 and YUY2 of exactly the file's size skip the BGRA detour (15 ms a 720p picture);
+// other sizes still convert, which only a camera that changes size mid-recording hits.
 pub(crate) struct CameraFeed {
     camera: Arc<dyn Camera>,
     /// The file's picture size.
     size: (u32, u32),
     version: u64,
     bgra: Vec<u8>,
+    nv12: Vec<u8>,
     scratch: Scratch,
 }
 
 impl CameraFeed {
     pub(crate) fn new(camera: Arc<dyn Camera>, size: (u32, u32)) -> Self {
-        Self { camera, size, version: 0, bgra: Vec::new(), scratch: Scratch::default() }
+        Self { camera, size, version: 0, bgra: Vec::new(), nv12: Vec::new(), scratch: Scratch::default() }
     }
 }
 
@@ -317,6 +318,12 @@ impl CpuCapture for CameraFeed {
             lend(cam);
             return Ok(true);
         }
+        if cam.format == PixelFormat::Yuy2 && (cam.w, cam.h) == self.size {
+            yuy2_to_nv12(&cam, &mut self.nv12);
+            let (w, h) = (cam.w, cam.h);
+            lend(FrameView { format: PixelFormat::Nv12, w, h, stride: w as usize, data: &self.nv12, dirty: &[] });
+            return Ok(true);
+        }
         let (w, h) = (cam.w as usize, cam.h as usize);
         self.bgra.resize(w * h * 4, 0);
         sample(&cam, [0.0, 0.0, w as f64, h as f64], false, (w, h), &mut self.bgra, &mut self.scratch);
@@ -326,6 +333,34 @@ impl CpuCapture for CameraFeed {
 
     fn name(&self) -> String {
         "camera".into()
+    }
+}
+
+/// BT.601 YUY2 (a readable one) as BT.709 NV12 with the width as stride: each luma uses its pair's
+/// chroma, and each chroma sample is the average of its two rows (an odd last row pairs with itself).
+fn yuy2_to_nv12(f: &FrameView, out: &mut Vec<u8>) {
+    let (w, h) = (f.w as usize, f.h as usize);
+    out.resize(w * (h + h.div_ceil(2)), 0);
+    let (ys, uvs) = out.split_at_mut(w * h);
+    let m = BT601_TO_709;
+    let q = |x: i32, offset: i32| (((x + 32768) >> 16) + offset).clamp(0, 255) as u8;
+    let row = |r: usize| &f.data[r * f.stride..][..w * 2];
+    for (r, dst) in ys.chunks_exact_mut(w).enumerate() {
+        for (p, d) in row(r).as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<2>().0) {
+            let (u, v) = (p[1] as i32 - 128, p[3] as i32 - 128);
+            let c = m[0][1] * u + m[0][2] * v;
+            d[0] = q(m[0][0] * (p[0] as i32 - 16) + c, 16);
+            d[1] = q(m[0][0] * (p[2] as i32 - 16) + c, 16);
+        }
+    }
+    for (r, dst) in uvs.chunks_exact_mut(w).enumerate() {
+        let (a, b) = (row(2 * r), row((2 * r + 1).min(h - 1)));
+        for ((pa, pb), d) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).zip(dst.as_chunks_mut::<2>().0) {
+            // The sum of two rows, so twice the value: half the weights.
+            let (u, v) = (pa[1] as i32 + pb[1] as i32 - 256, pa[3] as i32 + pb[3] as i32 - 256);
+            d[0] = q((m[1][1] * u + m[1][2] * v) / 2, 128);
+            d[1] = q((m[2][1] * u + m[2][2] * v) / 2, 128);
+        }
     }
 }
 
@@ -481,11 +516,38 @@ mod tests {
             latest.publish(Arc::new(CameraFrame { format, w, h, stride, data }));
             let mut seen = None;
             assert!(feed.latest(&mut |f| seen = Some((f.format, f.w, f.h, f.data.iter().all(|&v| v >= 254)))).unwrap());
-            // NV12 of the file's size is lent as it is, the rest as white BGRA.
-            let want = if format == PixelFormat::Nv12 { (format, false) } else { (PixelFormat::Bgra, true) };
+            // YUV of the file's size is lent as NV12, BGRA as it is.
+            let want = if format == PixelFormat::Bgra { (format, true) } else { (PixelFormat::Nv12, false) };
             assert_eq!(seen, Some((want.0, w, h, want.1)), "{format:?}");
             assert!(!feed.latest(&mut |_| panic!("same picture lent twice")).unwrap());
         }
+    }
+
+    #[test]
+    fn yuy2_is_lent_as_bt709_nv12() {
+        use crate::video::{CameraFrame, Latest};
+        struct Fake(Arc<Latest>);
+        impl Camera for Fake {
+            fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+                self.0.get()
+            }
+        }
+        // Red is Y 81, Cb 90, Cr 240 in limited-range BT.601 and Y 63, Cb 102, Cr 240 in BT.709.
+        let (w, h) = (16u32, 6u32);
+        let latest = Arc::new(Latest::default());
+        let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
+        let data = [81, 90, 81, 240].repeat((w * h / 2) as usize);
+        latest.publish(Arc::new(CameraFrame { format: PixelFormat::Yuy2, w, h, stride: w as usize * 2, data }));
+        let mut seen = None;
+        assert!(feed.latest(&mut |f| seen = Some((f.format, f.stride, f.data.to_vec()))).unwrap());
+        let (format, stride, data) = seen.unwrap();
+        assert_eq!((format, stride), (PixelFormat::Nv12, w as usize));
+        let (y, uv) = data.split_at((w * h) as usize);
+        assert_eq!(uv.len(), y.len() / 2);
+        let near = |got: &[u8], want: &[u8]| {
+            got.chunks(want.len()).all(|c| c.iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 1))
+        };
+        assert!(near(y, &[63]) && near(uv, &[102, 240]), "{:?} {:?}", &y[..2], &uv[..2]);
     }
 
     #[test]

@@ -37,6 +37,22 @@ pub fn weigh(row: usize, [b, g, r]: [i32; 3]) -> i32 {
     FWD[row][0] * r + FWD[row][1] * g + FWD[row][2] * b
 }
 
+/// Limited-range BT.601 Y'CbCr to BT.709, on values without their 16/128 offset: [Y, Cb, Cr] x
+/// [Y, Cb, Cr] in 16-bit fixed point. Grey stays grey, so the Cb and Cr rows ignore Y.
+pub const BT601_TO_709: [[i32; 3]; 3] = {
+    /// Where one limited-range BT.601 component vector lands in BT.709.
+    const fn to709(y: f64, pb: f64, pr: f64) -> [f64; 3] {
+        let (kr, kb) = (BT601.kr, BT601.kb);
+        let (r, b) = (y + 2.0 * (1.0 - kr) * pr, y + 2.0 * (1.0 - kb) * pb);
+        let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+        let (kr, kb) = (BT709.kr, BT709.kb);
+        let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+        [y * 219.0, (b - y) / (2.0 * (1.0 - kb)) * 224.0, (r - y) / (2.0 * (1.0 - kr)) * 224.0]
+    }
+    let (y, cb, cr) = (to709(1.0 / 219.0, 0.0, 0.0), to709(0.0, 1.0 / 224.0, 0.0), to709(0.0, 0.0, 1.0 / 224.0));
+    [[fx(y[0]), fx(cb[0]), fx(cr[0])], [fx(y[1]), fx(cb[1]), fx(cr[1])], [fx(y[2]), fx(cb[2]), fx(cr[2])]]
+};
+
 /// NV12 planes to write to, starting at the first converted pixel, with their shared byte stride.
 pub struct Planes<'a> {
     pub y: &'a mut [u8],
@@ -413,6 +429,12 @@ impl Inverse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bt601_to_709_keeps_grey_and_luma_scale() {
+        let m = BT601_TO_709;
+        assert_eq!((m[0][0], m[1][0], m[2][0]), (65536, 0, 0));
+    }
 
     /// Sample k sits on column 2k with weights 1,2,1 across and a plain average down; the picture's left edge repeats.
     #[test]
