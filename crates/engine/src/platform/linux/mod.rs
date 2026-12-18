@@ -175,7 +175,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     // X11 has one scale for the whole screen (Xft.dpi); Wayland's portal gives none.
     let scale = if wayland() { 1.0 } else { displays().ok().and_then(|d| d.first().map(|d| d.scale)).unwrap_or(1.0) };
     if !request.software {
-        let (w, h) = output_size(size, request.quality, request.resolution, false);
+        let (w, h) = output_size(size, request.quality, request.resolution, false, crate::video::VideoCodec::H264);
         let scale = seen_scale(size, (w, h), scale);
         match vaapi::VaApi::new(w, h, request.fps) {
             Ok(encoder) => {
@@ -195,7 +195,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
             Err(e) => why.push(format!("NVENC: {e}")),
         }
     }
-    let (w, h) = output_size(size, request.quality, request.resolution, true);
+    let (w, h) = output_size(size, request.quality, request.resolution, true, crate::video::VideoCodec::H264);
     // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
     let scale = seen_scale(size, (w, h), scale);

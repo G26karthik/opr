@@ -8,7 +8,7 @@ use opr_engine::{
     frame::PixelFormat,
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
-    video::{Camera, CameraFrame, Latest, output_size},
+    video::{Camera, CameraFrame, Latest, VideoCodec, output_size},
 };
 use std::{
     path::PathBuf,
@@ -207,7 +207,7 @@ fn the_resolution_setting_sets_the_size_of_the_picture_and_never_enlarges() {
         [(Resolution::P2160, 2160), (Resolution::P1440, 1440), (Resolution::P1080, 1080), (Resolution::P720, 720)]
     {
         let Some(clip) = record("resolution", Quality::High, resolution, 30, None) else { return };
-        let expected = output_size(source, Quality::High, resolution, false);
+        let expected = output_size(source, Quality::High, resolution, false, VideoCodec::H264);
         assert_eq!(clip.size, expected, "{resolution:?} of {source:?}");
         assert!(
             clip.size.0 <= source.0 && clip.size.1 <= source.1,

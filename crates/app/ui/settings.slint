@@ -193,7 +193,7 @@ export component Settings inherits VerticalLayout {
                     current <=> State.resolution;
                     selected => { State.edited(Field.resolution); }
                 }
-                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side the picture is reduced to fit the encoder. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side (8192 in AV1) the picture is reduced to fit the encoder. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
             }
             Row {
                 label: "Frames per second";

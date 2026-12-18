@@ -12,8 +12,14 @@ use std::{
 };
 
 /// Output size for a source: never enlarged, capped by the resolution choice (Automatic: by quality),
-/// at most 4096 on the long side, even in both dimensions.
-pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution, software: bool) -> (u32, u32) {
+/// at most [`VideoCodec::max_side`] on the long side, even in both dimensions.
+pub fn output_size(
+    source: (u32, u32),
+    quality: Quality,
+    resolution: Resolution,
+    software: bool,
+    codec: VideoCodec,
+) -> (u32, u32) {
     // Lines, for a landscape picture; the long side may be up to twice that (21:9 and wider fit).
     let cap = match resolution {
         Resolution::Automatic => match quality {
@@ -31,8 +37,7 @@ pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution,
         Resolution::P720 => 720.0,
     };
     let (short, long) = (source.0.min(source.1) as f32, source.0.max(source.1) as f32);
-    // Hardware H.264 encoders stop at 4096 pixels.
-    let scale = (cap / short).min((cap * 2.0).min(4096.0) / long).min(1.0);
+    let scale = (cap / short).min((cap * 2.0).min(codec.max_side()) / long).min(1.0);
     let even = |v: u32| ((v as f32 * scale / 2.0).round() as u32 * 2).max(2);
     (even(source.0), even(source.1))
 }
@@ -44,6 +49,17 @@ pub enum VideoCodec {
     #[default]
     H264,
     Av1,
+}
+
+impl VideoCodec {
+    /// The longest side the encoders take. H.264: 4096 (an AMD encoder refused 5120 x 1440 and took
+    /// 4096 x 2304). AV1: 8192 in the vendors' specifications; 7680 x 2160 was measured on an AMD encoder.
+    pub fn max_side(self) -> f32 {
+        match self {
+            VideoCodec::H264 => 4096.0,
+            VideoCodec::Av1 => 8192.0,
+        }
+    }
 }
 
 /// What the scheduler wants from one encoded frame.
@@ -260,7 +276,7 @@ mod tests {
     #[test]
     fn output_is_even_capped_and_never_enlarged() {
         use Quality::*;
-        let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft);
+        let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft, VideoCodec::H264);
         assert_eq!(size((1920, 1080), Automatic, false), (1920, 1080));
         assert_eq!(size((1001, 701), High, false), (1002, 702)); // half rounds away from zero
         // Hardware keeps the screen's own pixels (text stays sharp); software stops at 1080 lines.
@@ -279,8 +295,17 @@ mod tests {
     }
 
     #[test]
+    fn av1_keeps_screens_larger_than_the_h264_limit() {
+        let size = |s, c| output_size(s, Quality::High, Resolution::Automatic, false, c);
+        assert_eq!(size((5120, 1440), VideoCodec::Av1), (5120, 1440));
+        assert_eq!(size((7680, 4320), VideoCodec::Av1), (7680, 4320));
+        assert_eq!(size((10240, 4320), VideoCodec::Av1), (8192, 3456));
+        assert_eq!(size((5120, 1440), VideoCodec::H264), (4096, 1152));
+    }
+
+    #[test]
     fn the_resolution_choice_overrides_the_quality_but_never_enlarges() {
-        let size = |s, q, r| output_size(s, q, r, false);
+        let size = |s, q, r| output_size(s, q, r, false, VideoCodec::H264);
         // A fixed choice applies to every quality, Compact and Maximum included.
         assert_eq!(size((3840, 2160), Quality::Compact, Resolution::P2160), (3840, 2160));
         assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::P720), (1280, 720));
@@ -290,7 +315,7 @@ mod tests {
             assert_eq!(size((1280, 720), Quality::Maximum, r), (1280, 720), "{r:?}");
         }
         assert_eq!(size((1920, 1080), Quality::Compact, Resolution::P2160), (1920, 1080));
-        // Maximum is the source's size; only the 4096 limit of the encoders reduces it, keeping the shape.
+        // Maximum is the source's size; only the 4096 limit of the H.264 encoders reduces it, keeping the shape.
         assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::Automatic), (3840, 2160));
         assert_eq!(size((7680, 4320), Quality::Maximum, Resolution::Native), (4096, 2304));
         assert_eq!(size((1080, 1920), Quality::Maximum, Resolution::Native), (1080, 1920));

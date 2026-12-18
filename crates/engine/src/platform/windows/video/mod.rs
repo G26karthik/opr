@@ -44,7 +44,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let source = crop.map_or(full, |c| (c.w, c.h));
     let mut failure = None;
     if let Some(gpu) = gpu {
-        let size = output_size(source, request.quality, request.resolution, false);
+        let size = output_size(source, request.quality, request.resolution, false, request.codec);
         // Only a picture at the screen's own pixels is seen at half its size on a 200 % display.
         let scale = seen_scale(source, size, super::sources::monitor_scale(output.monitor));
         match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request, scale)) {
@@ -53,7 +53,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
             Err(e) => failure = Some(e),
         }
     }
-    let size = output_size(source, request.quality, request.resolution, true);
+    let size = output_size(source, request.quality, request.resolution, true, VideoCodec::H264);
     let (capture, encoder) = both(
         || cpu::WgcCpu::open(target, item, crop, request.cursor, request.fps),
         || cpu::SoftMft::open(size, request.fps),
@@ -125,6 +125,8 @@ fn open_gpu(
                 Ok(encoder)
             };
             // An AV1 encoder that does not start leaves H.264 on the same chip, not the CPU path.
+            // shortcut: at the AV1 size, so above 4096 pixels H.264 fails too and the CPU path records at
+            // 4096; reopen the GPU path at the H.264 size if a chip that lists AV1 refuses large pictures.
             open(request.codec)
                 .or_else(|e| if request.codec == VideoCodec::H264 { Err(e) } else { open(VideoCodec::H264) })
         },

@@ -133,7 +133,7 @@ pub enum Quality {
     Automatic,
     Compact,
     High,
-    /// A fixed low quantiser at the source's size (up to 4096 pixels). No bitrate cap and no quality
+    /// A fixed low quantiser at the source's size (up to 4096 pixels in H.264, 8192 in AV1). No bitrate cap and no quality
     /// drop in heavy motion; unchanged frames are still not encoded. Lossy, not lossless.
     Maximum,
     /// A fixed quantiser from a compression strength in percent, see [`Quality::custom_qp`]; no caps either.
@@ -166,7 +166,7 @@ impl Quality {
 }
 
 /// How large the picture is recorded. A choice larger than the source records at the source's size:
-/// nothing is ever enlarged. Above 4096 pixels on the long side hardware H.264 encoders stop, so the
+/// nothing is ever enlarged. Above 4096 pixels on the long side (8192 in AV1) the encoders stop, so the
 /// picture is reduced to fit, keeping its shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {

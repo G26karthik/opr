@@ -118,7 +118,7 @@ fn opaque_copy(frame: &FrameView) -> Image {
 pub fn open_video(req: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let content = sck::content()?;
     let target = Target::resolve(&req.source, &content)?;
-    let (w, h) = output_size(target.pixels, req.quality, req.resolution, req.software);
+    let (w, h) = output_size(target.pixels, req.quality, req.resolution, req.software, crate::video::VideoCodec::H264);
     let size = capture_size(target.pixels, (w, h));
     let encoder = VideoToolbox::new((w, h), req.fps, req.software)?;
     let scale = seen_scale(target.pixels, (w, h), target.scale as f32);
