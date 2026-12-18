@@ -12,7 +12,7 @@ Requirements, in priority order when they conflict:
 6. **Camera that is easy to place and style.** Drag, resize and reshape during recording; new shapes and filters plug into the camera compositor.
 7. **Small download, few runtime dependencies,** compact code a single maintainer can keep correct.
 8. **Recordings survive crashes.** A killed app leaves a playable file.
-9. **Honest numbers.** Every published claim names the machine and the measurement; limits are listed in the README.
+9. **Honest numbers.** Every published claim names the machine and the measurement; limits are listed in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
 
 Codec licensing can override 3 on Linux: see PUBLISHING.md.
 

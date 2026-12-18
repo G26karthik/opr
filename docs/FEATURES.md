@@ -1,0 +1,44 @@
+# Features and what was tested where
+
+## What is recorded, and where it goes
+
+- The screen, a window or an area that you choose.
+- The camera picture, only when you turn the camera on.
+- Your microphone and the system sound, each only when you turn it on.
+
+Files are written to your computer only: `Videos/OPR`. OPR has no account and does not upload anything. Sharing is up to you: send the file yourself.
+The only network use is optional: on Linux, the download of Cisco's OpenH264 library, which happens only when you press Download
+(Settings can turn it off).
+
+## Status per platform
+
+| Platform | Status | What has been run |
+|---|---|---|
+| Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
+| Windows on ARM | Built, never run | The release workflow builds it on an ARM computer |
+| Linux, X11 | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 on Xorg: screen, single window, one of two monitors (a split virtual screen), camera and system sound, started and stopped with the shortcut while another window had the focus; area capture, microphone and file copy to the clipboard in tests |
+| Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
+| macOS 13 and later (Apple silicon, Intel) | Tested on hosted virtual Macs | macOS 15 and 26 on Apple silicon, macOS 15 on Intel: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |
+
+Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
+microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
+Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
+
+What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS.md).
+
+## Quality, resolution, frame rate and sound
+
+Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only these four.
+
+- **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
+  quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;
+  unchanged frames are still skipped. It is not lossless, and its files are the largest.
+- **Custom** has a "compression strength" from 0 to 100%. It maps linearly onto the H.264 quantiser: quantiser = 16 + round(strength x 24 / 100),
+  so 0% is 16, 50% is 28 and 100% is 40. A higher number is a stronger compression and a coarser picture. No file size is promised: it depends on the content.
+  On Windows without per-frame quantiser control, the encoder's own quality scale is used instead, and below 16 it gives no finer picture.
+- **Resolution:** Automatic (follows the quality; with Automatic, High or Custom quality on a hardware encoder it keeps the screen's own size), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
+  smaller, OPR records at the screen's size. H.264 encoders stop at 4096 pixels on the long side (AV1: 8192), so a larger picture is reduced to fit.
+- **Frames per second:** 24, 30 or 60. 120 is not offered because it has not been measured as sustained on any computer here, and 4K at 120 is beyond H.264 levels.
+  The file has a variable frame rate: still screens are not encoded again.
+- **Sound quality:** Automatic (follows the quality: 96, 128, 160 or 192 kbit/s) or one of 96, 128, 160 and 192 kbit/s, which every platform's encoder takes.
+- **Lossless** is not offered. See [research/lossless.md](research/lossless.md).
