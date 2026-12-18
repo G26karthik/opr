@@ -1,6 +1,6 @@
 # Install and first start
 
-Download the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases).
+Download the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases). The latest release is 0.1.2. This page describes it; the development branch `dev` has no download ([FEATURES.md](FEATURES.md) lists the difference).
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
@@ -37,9 +37,9 @@ extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it w
 `./OPR-...AppImage --appimage-extract-and-run`.
 
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
-does not start without them. On Wayland the desktop asks you to choose what to share the first time; OPR keeps
-that choice for later runs (pick "Choose again in the system dialog" to change it), and the Window and Area tabs
-are not offered.
+does not start without them. On Wayland the desktop asks you to choose what to share each time OPR starts (0.1.2), and the
+Window and Area tabs are not offered. The development version keeps that choice for later runs (pick "Choose again in the
+system dialog" to change it); it has no download yet.
 
 Video is encoded with VA-API (Intel, AMD), then NVENC (NVIDIA), then OpenH264. See
 [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) for the OpenH264 download and for sound in Opus.

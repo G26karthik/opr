@@ -1,5 +1,33 @@
 # Features and what was tested where
 
+## Which version has what
+
+- **0.1.2** is the latest release (a pre-release; tag `v0.1.2`). It has downloads for Windows, macOS and Linux.
+- **In development** means it is on the `dev` branch only: no download, not in any release. Build `dev` from source to try it ([BUILDING.md](BUILDING.md)).
+
+The check column says how far a development feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).
+
+| Feature | Status | Checked |
+|---|---|---|
+| Display, window and area capture; camera picture; microphone and system sound; pause; global shortcuts; MP4 with H.264 and AAC (Opus on Linux) | Released in 0.1.2 | See the platform table below |
+| Quality presets, resolution, frame rate, sound quality, Settings, About shows capture and encoder | Released in 0.1.2 | Windows laptop, tests |
+| Linux AppImages (VA-API, NVENC, OpenH264) | Released in 0.1.2 (first Linux release) | Virtual machines only |
+| "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
+| Instant replay of the last 30 seconds (Settings, off; not on Wayland) | In development | One Windows recording; shortcut and switch not driven end to end |
+| Cut: trim a recording without re-encoding (button on the result screen) | In development | Unit and file tests; layout not checked by eye |
+| Separate tracks for microphone and system sound (off) | In development | Windows; Linux (Opus) not run |
+| Separate camera file at the camera's own size (off) | In development | Fake camera in tests; no real camera |
+| Click zoom and pointer log (off; zoom on Windows only) | In development | Tests and a Windows run; zoom not checked by eye in a live recording |
+| AV1 (off; only when the graphics chip has a hardware AV1 encoder, Windows) | In development | One AMD laptop |
+| Reduce echo from the speakers (Windows, off) | In development | Accepted by Windows; how much echo it removes was not measured |
+| Camera noise reduction | In development, code only, not in Settings | Synthetic clips |
+| Change information from capture (still screens cost less), file synced to disk every 10 s | In development | Windows laptop, tests; Wayland and macOS not run on real hardware |
+| Capture without a copy: Windows capture surface, Wayland DMA-BUF into VA-API, macOS NV12 surfaces | In development | Windows laptop; Linux and macOS compile-checked and unit-tested only |
+| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC) | In development | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
+| Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | In development | Windows laptop, synthetic scenes |
+| Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | In development | Unit tests; not run on a Wayland desktop |
+| Redesigned window (the screenshots in the README) | In development | Windows 11 |
+
 ## What is recorded, and where it goes
 
 - The screen, a window or an area that you choose.
@@ -20,9 +48,11 @@ The only network use is optional: on Linux, the download of Cisco's OpenH264 lib
 | Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
 | macOS 13 and later (Apple silicon, Intel) | Tested on hosted virtual Macs | macOS 15 and 26 on Apple silicon, macOS 15 on Intel: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |
 
-Features in the code: record a display, a window or an area; a camera picture in a round or other shape;
+Released in 0.1.2: record a display, a window or an area; a camera picture in a round or other shape;
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
 Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
+
+The table above describes the runs of the released line. The development-only parts were checked as the first table says.
 
 What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS.md).
 
@@ -36,8 +66,10 @@ Settings has a "Recording and quality" group. Each choice is remembered; "Restor
 - **Custom** has a "compression strength" from 0 to 100%. It maps linearly onto the H.264 quantiser: quantiser = 16 + round(strength x 24 / 100),
   so 0% is 16, 50% is 28 and 100% is 40. A higher number is a stronger compression and a coarser picture. No file size is promised: it depends on the content.
   On Windows without per-frame quantiser control, the encoder's own quality scale is used instead, and below 16 it gives no finer picture.
-- **Resolution:** Automatic (follows the quality; with Automatic, High or Custom quality on a hardware encoder it keeps the screen's own size), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
-  smaller, OPR records at the screen's size. H.264 encoders stop at 4096 pixels on the long side (AV1: 8192), so a larger picture is reduced to fit.
+- **Resolution:** Automatic (follows the quality), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
+  smaller, OPR records at the screen's size. H.264 encoders stop at 4096 pixels on the long side, so a larger picture is reduced to fit.
+  In 0.1.2 Automatic records up to 1440 lines on a hardware encoder (1080 on the software encoder) and High and Custom up to 2160.
+  In development, Automatic, High and Custom keep the screen's own size on a hardware encoder, and AV1 (also in development) goes up to 8192 pixels.
 - **Frames per second:** 24, 30 or 60. 120 is not offered because it has not been measured as sustained on any computer here, and 4K at 120 is beyond H.264 levels.
   The file has a variable frame rate: still screens are not encoded again.
 - **Sound quality:** Automatic (follows the quality: 96, 128, 160 or 192 kbit/s) or one of 96, 128, 160 and 192 kbit/s, which every platform's encoder takes.

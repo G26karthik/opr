@@ -4,7 +4,7 @@
 - X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
   there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
-- Wayland has no global shortcuts in OPR. Stop by opening OPR from the dock, or end the sharing in the
+- Wayland has no global shortcuts in OPR 0.1.2 (the development branch has an opt-in setting that asks the desktop; not yet run on a Wayland desktop). Stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
@@ -15,6 +15,15 @@
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
 - Windows on ARM was built but never run. Real webcams, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Development branch only
+
+These apply to features that are not in 0.1.2 (see [FEATURES.md](FEATURES.md)).
+
+- Wayland DMA-BUF capture, VA-API region quality, macOS capture without a copy and the separate camera file were never run on real hardware or a real camera.
+- AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
+- Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
+- The development window design was checked on Windows 11 only.
 
 ## Troubleshooting
 

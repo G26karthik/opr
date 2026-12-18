@@ -252,7 +252,7 @@ export component Settings inherits VerticalLayout {
             }
             if !State.portal: Row {
                 label: "Keep the last 30 seconds for instant replay";
-                help: "Press the Save the replay shortcut while recording to keep them as a file. Holds up to 128 MB in memory. Applies to the next recording.";
+                help: "Press the Save the replay shortcut while recording to keep them as a file. It reads them back from the recording file, so it needs little memory. Applies to the next recording.";
                 Switch { label: "Keep the last 30 seconds for instant replay"; checked <=> State.replay; cross-axis-self-alignment: center; toggled => { State.edited(Field.replay); } }
             }
             Row {
