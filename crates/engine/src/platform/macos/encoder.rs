@@ -33,6 +33,7 @@ use objc2_video_toolbox::{
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
+    slice,
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
 };
@@ -195,9 +196,24 @@ impl VideoToolbox {
 
     /// A pool buffer holding the picture; the pool's buffers are what the encoder reads fastest.
     fn buffer_of(&self, frame: &Nv12) -> Result<CFRetained<CVPixelBuffer>> {
+        let (w, h) = (frame.w as usize, frame.h as usize);
+        let (luma, chroma) = frame.data.split_at(w * h);
+        self.pool_buffer(|y, uv| {
+            copy_plane(y, (luma, w), w, h);
+            copy_plane(uv, (chroma, w), w, h / 2);
+        })
+    }
+
+    /// A pool buffer whose planes `fill` writes, each given with its row stride.
+    pub fn pool_buffer(
+        &self,
+        fill: impl FnOnce((&mut [u8], usize), (&mut [u8], usize)),
+    ) -> Result<CFRetained<CVPixelBuffer>> {
         let fail = |what: &str| Error::platform("Encoding video", what.to_string());
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let mut raw = ptr::null_mut();
-        // SAFETY: the output is written on success; the buffer is locked while its planes are written.
+        // SAFETY: the output is written on success; the buffer is locked while its planes are written, each plane holds
+        // its rows of `stride` bytes, the last one at least `w` long, and the slices are not used after the unlock.
         unsafe {
             if CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut raw)) != 0 {
                 return Err(fail("no pixel buffer"));
@@ -206,16 +222,15 @@ impl VideoToolbox {
             if CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) != 0 {
                 return Err(fail("pixel buffer lock"));
             }
-            let (w, h) = (frame.w as usize, frame.h as usize);
-            let (luma, chroma) = frame.data.split_at(w * h);
-            for (plane, data, rows) in [(0, luma, h), (1, chroma, h / 2)] {
-                let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>();
-                let stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, plane);
-                for (row, line) in data.chunks_exact(w).take(rows).enumerate() {
-                    ptr::copy_nonoverlapping(line.as_ptr(), base.add(row * stride), w);
-                }
-            }
+            let plane = |i: usize, rows: usize| {
+                let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, i).cast::<u8>();
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, i);
+                (!base.is_null()).then(|| (slice::from_raw_parts_mut(base, (rows - 1) * stride + w), stride))
+            };
+            let planes = plane(0, h).zip(plane(1, h / 2));
+            let filled = planes.map(|(y, uv)| fill(y, uv));
             CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
+            filled.ok_or_else(|| fail("pixel buffer without planes"))?;
             Ok(buffer)
         }
     }
@@ -237,6 +252,18 @@ impl VideoToolbox {
             sink(p)?;
         }
         error.map_or(Ok(()), |e| Err(Error::platform("Encoding video", e)))
+    }
+}
+
+/// Copies `rows` rows of `w` bytes between planes with their own row strides.
+pub(super) fn copy_plane(
+    (dst, dst_stride): (&mut [u8], usize),
+    (src, src_stride): (&[u8], usize),
+    w: usize,
+    rows: usize,
+) {
+    for r in 0..rows {
+        dst[r * dst_stride..][..w].copy_from_slice(&src[r * src_stride..][..w]);
     }
 }
 

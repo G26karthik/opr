@@ -1,14 +1,18 @@
 //! The zero-copy video path: ScreenCaptureKit's NV12 picture goes to VideoToolbox as it is. Pictures with layers
-//! (pointer highlight, camera, annotations) are copied into the CPU canvas, blended and encoded; the conversion
-//! from BGRA, the costly pass of the CPU path, is gone in both cases. Dirty rectangles stay unused as in the BGRA
+//! (pointer highlight, camera, annotations) are copied once into an encoder buffer and only the parts the layers cover
+//! are blended; the conversion from BGRA, the costly pass of the CPU path, is gone in both cases. Dirty rectangles stay unused as in the BGRA
 //! capture (see `SckCapture::latest`), so every new picture counts as whole.
 
-use super::{Unchecked, encoder::VideoToolbox, screen::SckCapture};
+use super::{
+    Unchecked,
+    encoder::{VideoToolbox, copy_plane},
+    screen::SckCapture,
+};
 use crate::{
     Error, Result,
     frame::Layer,
     platform::macos_logic::{Route, route},
-    soft::Canvas,
+    soft::blend_planes,
     video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
 };
 use objc2_core_foundation::CFRetained;
@@ -20,8 +24,6 @@ use std::slice;
 pub struct SurfacePath {
     capture: SckCapture,
     encoder: VideoToolbox,
-    /// Where pictures with layers are put together.
-    canvas: Canvas,
     /// The newest picture; encoded again when only the layers changed.
     picture: Unchecked<CFRetained<CVPixelBuffer>>,
     size: (u32, u32),
@@ -37,7 +39,7 @@ impl SurfacePath {
         size: (u32, u32),
         scale: f32,
     ) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(size.0, size.1), picture: first, size, scale }
+        Self { capture, encoder, picture: first, size, scale }
     }
 }
 
@@ -56,9 +58,11 @@ impl VideoPath for SurfacePath {
         }
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let fail = |what: &str| Error::platform("Encoding video", what.to_string());
+        // The capture's picture is shared with the window server, so the layers go into a copy in an encoder buffer;
+        // only the part each layer covers is blended through `Nv12`.
         // SAFETY: the buffer is locked while its planes are read; each plane holds its rows of `stride` bytes, the last
         // one at least `w` long, and the slices are not used after the unlock.
-        let frame = unsafe {
+        let copy = unsafe {
             if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
                 return Err(fail("pixel buffer lock"));
             }
@@ -67,12 +71,18 @@ impl VideoPath for SurfacePath {
                 let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, i);
                 (!base.is_null()).then(|| (slice::from_raw_parts(base, (rows - 1) * stride + w), stride))
             };
-            let planes = plane(0, h).zip(plane(1, h / 2));
-            let frame = planes.map(|(luma, chroma)| self.canvas.compose_nv12(luma, chroma, layers));
+            let copy = match plane(0, h).zip(plane(1, h / 2)) {
+                Some((luma, chroma)) => self.encoder.pool_buffer(|y, uv| {
+                    copy_plane((&mut *y.0, y.1), luma, w, h);
+                    copy_plane((&mut *uv.0, uv.1), chroma, w, h / 2);
+                    blend_planes(y, uv, self.size.0, self.size.1, layers);
+                }),
+                None => Err(fail("pixel buffer without planes")),
+            };
             CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
-            frame.ok_or_else(|| fail("pixel buffer without planes"))?
+            copy?
         };
-        self.encoder.encode(frame, pts, hint, sink)
+        self.encoder.encode_surface(&copy, pts, hint, sink)
     }
 
     fn finish(&mut self, sink: PacketSink) -> Result<()> {

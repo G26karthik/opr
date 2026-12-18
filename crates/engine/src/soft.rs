@@ -228,20 +228,6 @@ impl Canvas {
         }
     }
 
-    /// The screen as ScreenCaptureKit rendered it, already NV12 at the output size (each plane with its row stride),
-    /// with `layers` blended in. Rows are copied as they are: no conversion, and no stale tracking since every call
-    /// overwrites the whole picture.
-    pub fn compose_nv12(&mut self, luma: (&[u8], usize), chroma: (&[u8], usize), layers: &[Layer]) -> &Nv12 {
-        let (w, h) = (self.comp.w as usize, self.comp.h as usize);
-        let (dst_y, dst_uv) = self.comp.planes_mut();
-        copy_rows(dst_y, w, luma, h);
-        copy_rows(dst_uv, w, chroma, h / 2);
-        for layer in layers {
-            blend::blend(&mut self.comp, layer);
-        }
-        &self.comp
-    }
-
     /// The screen with `layers` blended in, in order.
     pub fn compose(&mut self, layers: &[Layer]) -> &Nv12 {
         // Only what the last frame's layers and the new screen content touched needs restoring.
@@ -291,7 +277,7 @@ pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
 /// The even-aligned part of a `w`x`h` picture that blending `layer` reads and writes. Blending into a copy of
 /// just this part (`blend_part`) and writing it back gives the same pixels as blending into the whole picture,
 /// so a GPU path can blend a layer without copying the whole frame through memory.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
     let img = &layer.image;
     let clip = |at: i32, len: u32, max: u32| (at as i64).max(0)..(at as i64 + len as i64).min(max as i64);
@@ -306,9 +292,35 @@ pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
 }
 
 /// Blends `layer` into `part`, a copy of the picture's `patch` at `at`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn blend_part(part: &mut Nv12, at: Rect, layer: &Layer) {
     blend::blend(part, &Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y });
+}
+
+/// Blends `layers` into an NV12 picture held as two planes with their row strides, moving only each layer's `patch`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn blend_planes(luma: (&mut [u8], usize), chroma: (&mut [u8], usize), w: u32, h: u32, layers: &[Layer]) {
+    for layer in layers {
+        let Some(at) = patch(layer, w, h) else { continue };
+        let (x, y, pw) = (at.x as usize, at.y as usize, at.w as usize);
+        let mut part = Nv12::new(at.w, at.h);
+        for into_part in [true, false] {
+            if !into_part {
+                blend_part(&mut part, at, layer);
+            }
+            let (part_y, part_uv) = part.data.split_at_mut(pw * at.h as usize);
+            swap_rows(part_y, (&mut *luma.0, luma.1), (x, y), pw, into_part);
+            swap_rows(part_uv, (&mut *chroma.0, chroma.1), (x, y / 2), pw, into_part);
+        }
+    }
+}
+
+/// Copies rows of `pw` bytes between `part` and a plane (rows of `stride` bytes, the part's corner at `x`, `y`).
+fn swap_rows(part: &mut [u8], (plane, stride): (&mut [u8], usize), (x, y): (usize, usize), pw: usize, into_part: bool) {
+    for (r, row) in part.chunks_exact_mut(pw).enumerate() {
+        let picture = &mut plane[(y + r) * stride + x..][..pw];
+        if into_part { row.copy_from_slice(picture) } else { picture.copy_from_slice(row) }
+    }
 }
 
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
@@ -427,19 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn nv12_screen_is_copied_without_its_row_padding() {
-        let (w, h, pad) = (6, 4, 10);
-        let rows = |n: usize, fill: u8| -> Vec<u8> {
-            (0..n).flat_map(|r| (0..pad).map(move |c| if c < w { fill + r as u8 } else { 0xEE })).collect()
-        };
-        let mut canvas = Canvas::new(w as u32, h as u32);
-        let got = canvas.compose_nv12((&rows(h, 20), pad), (&rows(h / 2, 100), pad), &[]);
-        let want: Vec<u8> =
-            (0..h).flat_map(|r| [20 + r as u8; 6]).chain((0..h / 2).flat_map(|r| [100 + r as u8; 6])).collect();
-        assert_eq!(got.data, want);
-    }
-
-    #[test]
     fn an_nv12_picture_of_the_canvas_size_is_copied_not_converted() {
         let (w, h, stride) = (16usize, 8usize, 20usize);
         let data = Rng(3).bytes(stride * (h + h / 2));
@@ -509,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn blending_into_a_patch_matches_the_whole_picture() {
+    fn blending_into_padded_planes_matches_the_whole_picture() {
         let (w, h) = (40usize, 24usize);
         let mut rng = Rng(7);
         for _ in 0..500 {
@@ -525,23 +524,17 @@ mod tests {
             let mut frame = Nv12 { w: w as u32, h: h as u32, data: rng.bytes(w * h * 3 / 2) };
             let mut whole = Nv12 { w: w as u32, h: h as u32, data: frame.data.clone() };
             blend::blend(&mut whole, &layer);
-            if let Some(at) = patch(&layer, w as u32, h as u32) {
-                let (px, py, pw, ph) = (at.x as usize, at.y as usize, at.w as usize, at.h as usize);
-                // Luma rows, then chroma rows: (offset in the picture, offset in the part).
-                let rows = (0..ph)
-                    .map(|r| ((py + r) * w + px, r * pw))
-                    .chain((0..ph / 2).map(|r| (w * h + (py / 2 + r) * w + px, pw * ph + r * pw)))
-                    .collect::<Vec<_>>();
-                let mut part = Nv12::new(at.w, at.h);
-                for &(f, p) in &rows {
-                    part.data[p..p + pw].copy_from_slice(&frame.data[f..f + pw]);
-                }
-                blend_part(&mut part, at, &layer);
-                for &(f, p) in &rows {
-                    frame.data[f..f + pw].copy_from_slice(&part.data[p..p + pw]);
-                }
-            }
+            // The picture as two planes with padded rows, the padding marked so writes outside the picture show.
+            let stride = w + 6;
+            let padded = |plane: &[u8], rows: usize| -> Vec<u8> {
+                (0..rows).flat_map(|r| plane[r * w..][..w].iter().copied().chain([0xEE; 6])).collect()
+            };
+            let (mut luma, mut chroma) = (padded(&frame.data[..w * h], h), padded(&frame.data[w * h..], h / 2));
+            blend_planes((&mut luma, stride), (&mut chroma, stride), w as u32, h as u32, &[layer]);
+            let unpad = |plane: &[u8]| plane.chunks_exact(stride).flat_map(|r| r[..w].to_vec()).collect::<Vec<_>>();
+            frame.data = [unpad(&luma), unpad(&chroma)].concat();
             assert!(frame.data == whole.data, "layer {iw}x{ih} at {x},{y}");
+            assert!([&luma, &chroma].iter().all(|p| p.chunks_exact(stride).all(|r| r[w..] == [0xEE; 6])));
         }
     }
 
