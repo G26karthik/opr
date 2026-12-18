@@ -3,11 +3,12 @@
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
 //! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
-//! [--audio-kbps 96|128|160|192] [--separate-audio] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
 //! a source the first display is recorded; an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
-//! line `stop` ends the recording. Progress
+//! line `stop` ends the recording. With `--replay`, the line `save PATH` writes the last seconds to PATH
+//! and prints `REPLAY PATH` while the recording goes on. Progress
 //! lines on stdout: `STARTED` (the first picture is recorded), `STOPPED <seconds>` (the file is
 //! complete, with the time `stop` took), `BACKEND <name>`.
 
@@ -17,7 +18,11 @@ use opr_engine::{
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
 };
-use std::{io::BufRead, path::PathBuf, time::Instant};
+use std::{
+    io::BufRead,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 fn main() {
     if let Err(e) = run() {
@@ -31,6 +36,7 @@ fn run() -> Result<(), String> {
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let (mut resolution, mut audio_bitrate, mut separate_audio) = (Resolution::Automatic, None, false);
+    let mut replay = Duration::ZERO;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -68,6 +74,7 @@ fn run() -> Result<(), String> {
             }
             "--audio-kbps" => audio_bitrate = Some(value()?.parse::<u32>().map_err(|e| format!("{e}"))? * 1000),
             "--out" => output = value()?.into(),
+            "--replay" => replay = Duration::from_secs(value()?.parse().map_err(|e| format!("{e}"))?),
             "--software" => software = true,
             "--separate-audio" => separate_audio = true,
             other => return Err(format!("unknown argument {other}")),
@@ -93,6 +100,7 @@ fn run() -> Result<(), String> {
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
         separate_audio,
+        replay,
         cancel: Default::default(),
     };
 
@@ -106,6 +114,10 @@ fn run() -> Result<(), String> {
             "pause" => recorder.pause(),
             "resume" => recorder.resume(),
             "stop" => break,
+            save if save.starts_with("save ") => match recorder.save_replay(save[5..].trim().as_ref()) {
+                Ok(()) => println!("REPLAY {}", save[5..].trim()),
+                Err(e) => eprintln!("replay: {e}"),
+            },
             _ => {}
         }
     }

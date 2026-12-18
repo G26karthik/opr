@@ -18,6 +18,8 @@ pub mod frame;
 pub mod mp4;
 pub mod platform;
 pub mod preview;
+mod replay;
+pub use replay::Clip;
 mod scale;
 pub mod schedule;
 pub mod session;

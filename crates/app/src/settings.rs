@@ -50,11 +50,17 @@ pub struct Shortcuts {
     pub record: String,
     pub pause: String,
     pub camera: String,
+    pub replay: String,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        Self { record: "Ctrl+Alt+R".into(), pause: "Ctrl+Alt+P".into(), camera: "Ctrl+Alt+C".into() }
+        Self {
+            record: "Ctrl+Alt+R".into(),
+            pause: "Ctrl+Alt+P".into(),
+            camera: "Ctrl+Alt+C".into(),
+            replay: "Ctrl+Alt+S".into(),
+        }
     }
 }
 
@@ -80,6 +86,8 @@ pub struct Settings {
     pub audio_bitrate: Option<u32>,
     /// Besides the mixed sound, a track each for the microphone and the system sound.
     pub separate_audio: bool,
+    /// Keep the last 30 seconds of the recording, to save on a shortcut.
+    pub replay: bool,
     pub folder: Option<PathBuf>,
     pub cursor: bool,
     pub countdown: bool,
@@ -109,6 +117,7 @@ impl Default for Settings {
             fps: 30,
             audio_bitrate: None,
             separate_audio: false,
+            replay: false,
             folder: None,
             cursor: true,
             countdown: true,
@@ -264,6 +273,10 @@ mod tests {
         assert!(!old.separate_audio, "separate audio tracks are opt-in");
         fs::write(dir.join("settings.json"), r#"{"separate_audio": true}"#).unwrap();
         assert!(Settings::load(&dir).separate_audio);
+        assert!(!old.replay, "the replay buffer is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"shortcuts": {"record": "Ctrl+Alt+K"}}"#).unwrap();
+        let kept = Settings::load(&dir).shortcuts;
+        assert_eq!((kept.record.as_str(), kept.replay.as_str()), ("Ctrl+Alt+K", "Ctrl+Alt+S"));
         let mut s = Settings { microphone: "usb".into(), ..chosen };
         s.restore_recording_defaults();
         assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });

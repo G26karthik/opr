@@ -12,9 +12,10 @@ pub enum Action {
     Record,
     Pause,
     Camera,
+    Replay,
 }
 
-pub const ACTIONS: [Action; 3] = [Action::Record, Action::Pause, Action::Camera];
+pub const ACTIONS: [Action; 4] = [Action::Record, Action::Pause, Action::Camera, Action::Replay];
 
 impl Shortcuts {
     pub fn get(&self, action: Action) -> &str {
@@ -22,6 +23,7 @@ impl Shortcuts {
             Action::Record => &self.record,
             Action::Pause => &self.pause,
             Action::Camera => &self.camera,
+            Action::Replay => &self.replay,
         }
     }
 
@@ -30,6 +32,7 @@ impl Shortcuts {
             Action::Record => self.record = text,
             Action::Pause => self.pause = text,
             Action::Camera => self.camera = text,
+            Action::Replay => self.replay = text,
         }
     }
 }

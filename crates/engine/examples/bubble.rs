@@ -188,6 +188,7 @@ mod driver {
                 system_audio: None,
                 aac: Box::new(platform::aac_encoder),
                 separate_audio: false,
+                replay: Duration::ZERO,
                 cancel: Default::default(),
             };
             *self.recorder.lock().unwrap() = Some(Recorder::start(config).expect("recording starts"));

@@ -10,6 +10,7 @@ use crate::{
     camera::{CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
+    replay::{Clip, MAX_BYTES, Ring},
     schedule::Scheduler,
     timeline::{SECOND, Timeline},
     video::{Camera, VideoPacket, VideoPath},
@@ -61,6 +62,8 @@ pub struct Config {
     pub aac: OpenAac,
     /// Besides the mix (track 1), writes the microphone and the system sound as tracks of their own.
     pub separate_audio: bool,
+    /// Keeps this much of the latest video and sound in memory for [`Recorder::save_replay`]; zero is off.
+    pub replay: Duration,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
 }
@@ -97,6 +100,8 @@ struct Shared {
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
     warning: Mutex<Option<String>>,
+    /// `None` when the replay is off.
+    replay: Mutex<Option<Ring>>,
 }
 
 impl Shared {
@@ -154,6 +159,7 @@ impl Recorder {
             system_audio,
             aac,
             separate_audio,
+            replay,
             cancel,
         } = config;
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
@@ -164,7 +170,9 @@ impl Recorder {
         }
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
-        let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
+        let ring = (!replay.is_zero()).then(|| Ring::new(replay, MAX_BYTES));
+        let shared =
+            Arc::new(Shared { layout: Mutex::new((1, layout)), replay: Mutex::new(ring), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         // Each thread reports once; a thread that dies without a report shows as a closed channel.
         let has_audio = microphone.is_some() || system_audio.is_some();
@@ -236,6 +244,19 @@ impl Recorder {
             warning: lock(&s.warning).clone(),
             finished: s.finished.load(Relaxed),
         }
+    }
+
+    /// Writes the last seconds of the recording to a new file at `path`; the recording goes on meanwhile.
+    /// The disk write happens on the calling thread. The audio trails the clock by about 0.25 s, so the
+    /// clip's last quarter second has no sound.
+    pub fn save_replay(&self, path: &Path) -> Result<()> {
+        self.replay_clip()?.save(path)
+    }
+
+    /// The last seconds as they are now, cheap to take; `Clip::save` can then run on another thread.
+    pub fn replay_clip(&self) -> Result<Clip> {
+        let ring = lock(&self.shared.replay);
+        ring.as_ref().ok_or_else(|| Error::platform("Saving the replay", "the replay buffer is off"))?.clip()
     }
 
     /// Ends the recording and finishes the file.
@@ -698,6 +719,9 @@ impl<'a> Writer<'a> {
         match packet {
             Packet::AudioStart(tracks) => {
                 self.audio_packets = vec![0; tracks.len()];
+                if let Some(ring) = lock(&self.shared.replay).as_mut() {
+                    ring.set_audio(tracks.clone());
+                }
                 self.audio = tracks;
             }
             Packet::AudioEnd => {
@@ -718,6 +742,9 @@ impl<'a> Writer<'a> {
                     written => written?,
                 }
                 part.empty = false;
+                if let Some(ring) = lock(&self.shared.replay).as_mut() {
+                    ring.video(start, packet.key, packet.data);
+                }
             }
             Packet::Audio(index, data) => {
                 let track = &self.audio[index]; // AudioStart comes first
@@ -730,8 +757,13 @@ impl<'a> Writer<'a> {
                 // Before the first video there is no file yet; that audio precedes the recording. Nor does sound belong
                 // to a file that begins after it: it was played while the video had failed.
                 let current = self.part.as_mut().filter(|p| p.start == 0 || time >= p.start);
+                let late = self.closing.is_some();
                 if let Some(part) = self.closing.as_mut().or(current) {
                     part.mp4.audio(index, &data)?;
+                    // The replay holds the current stream only, not the tail of the previous file.
+                    if let (false, Some(ring)) = (late, lock(&self.shared.replay).as_mut()) {
+                        ring.audio(index, time, &data);
+                    }
                 }
             }
         }
@@ -754,6 +786,9 @@ impl<'a> Writer<'a> {
             .collect();
         let path = part_path(self.output, self.files.len());
         self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
+        if let Some(ring) = lock(&self.shared.replay).as_mut() {
+            ring.begin(track);
+        }
         self.files.push(path);
         if let Some(ready) = self.ready.take() {
             let _ = ready.send(Ok(()));

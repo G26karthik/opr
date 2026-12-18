@@ -105,6 +105,7 @@ fn record_a_moment() {
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
         separate_audio: false,
+        replay: Duration::ZERO,
         cancel: Default::default(),
     })
     .unwrap();
@@ -181,6 +182,7 @@ fn starting_without_memory_is_an_error_not_a_crash() {
         system_audio: None,
         aac: Box::new(platform::aac_encoder),
         separate_audio: false,
+        replay: Duration::ZERO,
         cancel: Default::default(),
     })
     .err()

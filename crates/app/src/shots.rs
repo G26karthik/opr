@@ -141,8 +141,8 @@ fn every_view_renders() {
     st.set_folder_short("Videos\\OPR".into());
     st.set_corner(3);
     st.set_presets(strings(["Corner, small", "Big and round"]));
-    st.set_shortcuts(strings(["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C"]));
-    st.set_shortcut_problems(strings(["", "", "In use elsewhere. Pick another."]));
+    st.set_shortcuts(strings(["Ctrl+Alt+R", "Ctrl+Alt+P", "Ctrl+Alt+C", "Ctrl+Alt+S"]));
+    st.set_shortcut_problems(strings(["", "", "In use elsewhere. Pick another.", ""]));
     st.set_border_colors(ModelRc::new(VecModel::from(
         BORDER_COLORS.map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).to_vec(),
     )));
