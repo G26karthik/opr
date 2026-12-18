@@ -243,9 +243,26 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. next-engine, in order: run PipeWire damage and the camera file on real hardware; long-term references on NVENC (fields exist; Media Foundation done); Linux DMA-BUF import; then a PR to main (owner's call).
+2. next-engine: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.
 
 3. The "Never verified" list, on real computers.
+
+## Corrective direction (from 2026-12-18; next-engine frozen for new features)
+An outside review of next-engine at 0b24138 found regressions; the review file is not in the repo, so its points were checked against the code at baedac2.
+Confirmed in code: High (and Custom) stop at 2160 lines while hardware Automatic records at native size, so High is blurrier on 5K/6K screens; the Windows encoder's speed/quality setting is skipped above a fixed 1920x1080x60 pixel rate; the bitrate cap grows linearly with pixels and the base QP is the same at every resolution and DPI. The camera size and macOS copy regressions are being measured.
+Branches in progress, each from baedac2 (merged into next-engine only when the numbers hold): next-quality (the three above), next-camsize (camera bytes, adaptive denoise, camera conversions), next-ondisk (replay read back from the recording file instead of RAM), next-macnv12 (ScreenCaptureKit NV12, IOSurface to VideoToolbox, NEON), next-dmabuf (PipeWire DMA-BUF into VA-API with GPU conversion), next-nvltr (NVENC long-term references and a camera region hint).
+Parked with partial edits, not merged: next-hevc, next-wake.
+
+Cumulative metrics (each row says how it was measured; "-" = not measured yet):
+| Metric | v0.1.2 (main) | next-engine baedac2 | latest |
+|---|---|---|---|
+| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
+| Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | - |
+| File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
+| CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | - |
+| Peak memory while recording (replay on / off) | - | replay cap 128 MiB | - |
+| Dropped / duplicated frames (bench live) | BENCHMARKS.md | - | - |
+| Start and finish latency | - | - | - |
 
 ## Conventions
 - Build outside OneDrive with `CARGO_TARGET_DIR`.
