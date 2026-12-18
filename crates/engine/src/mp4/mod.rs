@@ -21,6 +21,7 @@ mod av1;
 mod avc;
 mod boxes;
 mod index;
+mod live;
 mod recover;
 mod sps;
 mod trim;
@@ -33,12 +34,15 @@ use crate::{
 use avc::Params;
 use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
+use live::Live;
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
+    mem,
     path::Path,
 };
 
+pub use live::{Reader, Source};
 pub use recover::recover;
 pub use trim::trim;
 
@@ -92,6 +96,10 @@ trait Sink: Write + Seek {
     fn truncate(&mut self, len: u64) -> io::Result<()>;
     fn sync(&mut self) -> io::Result<()>;
     fn release(&mut self) {}
+    /// Where the file can be read back while it is written; only a real file can.
+    fn source(&self, _entry: Vec<u8>) -> Option<Source> {
+        None
+    }
 }
 
 impl Sink for File {
@@ -155,7 +163,15 @@ struct Lane {
 /// Exists once the first key frame has fixed the stream parameters and the header is on disk.
 struct Started {
     tracks: Vec<Track>,
-    config: Config,
+    /// None when the samples come ready-made from another recording (`create_from`).
+    config: Option<Config>,
+}
+
+/// Where a sample went: byte `at` in the file, `size` bytes. `lane` 0 is video, then the audio tracks.
+pub struct Placed {
+    pub lane: usize,
+    pub at: u64,
+    pub size: u32,
 }
 
 pub struct Mp4Writer {
@@ -173,6 +189,8 @@ pub struct Mp4Writer {
     /// Video ticks on disk at the last sync.
     synced: u64,
     failed: Option<io::ErrorKind>,
+    /// Filled by `flush` for the replay, which takes it with `placed`.
+    placed: Option<Vec<Placed>>,
 }
 
 impl Drop for Mp4Writer {
@@ -186,10 +204,34 @@ impl Mp4Writer {
         if audio.len() > MAX_AUDIO {
             return Err(err("too many audio tracks"));
         }
-        let file = File::create_new(path)?; // never overwrites a recording
+        // Readable too: the replay reads the recording back. Never overwrites a recording.
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         // Keeps `recover` in another instance of the application away from the live file. Some network drives know no locks.
         let _ = file.try_lock();
-        Ok(Self::new(Box::new(file), video, audio))
+        Ok(Self::new(Box::new(Live::new(file)), video, audio))
+    }
+
+    /// A file for samples cut from another recording, whose video sample entry is `entry`; feed it with
+    /// `sample` instead of `video`.
+    pub fn create_from(path: &Path, video: VideoTrack, audio: Vec<AudioTrack>, entry: Vec<u8>) -> Result<Self> {
+        let mut w = Self::create(path, video, audio)?;
+        w.write_header(entry, None)?;
+        Ok(w)
+    }
+
+    /// Starts listing where samples land on disk, for `placed`.
+    pub fn watch(&mut self) {
+        self.placed.get_or_insert_default();
+    }
+
+    /// The samples written since the last call, in the order they were given.
+    pub fn placed(&mut self) -> Vec<Placed> {
+        self.placed.as_mut().map(mem::take).unwrap_or_default()
+    }
+
+    /// How to read the file back; None until the first key frame has started it.
+    pub fn source(&self) -> Option<Source> {
+        self.out.source(self.started.as_ref()?.tracks[0].entry.clone())
     }
 
     fn new(out: Box<dyn Sink>, video: VideoTrack, audio: Vec<AudioTrack>) -> Self {
@@ -205,15 +247,13 @@ impl Mp4Writer {
             end: 0,
             synced: 0,
             failed: None,
+            placed: None,
         }
     }
 
     /// Packets must arrive with strictly increasing pts; the first must be a key frame.
     pub fn video(&mut self, packet: &VideoPacket) -> Result<()> {
         self.check()?;
-        if packet.pts <= self.last_pts {
-            return Err(err("video timestamps must increase"));
-        }
         let (config, data) = match self.video.codec {
             VideoCodec::H264 => avc::convert(&packet.data).map(|(p, d)| (Config::Avc(p), d))?,
             VideoCodec::Av1 => av1::convert(&packet.data).map(|(h, d)| (Config::Av1(h), d))?,
@@ -221,21 +261,39 @@ impl Mp4Writer {
         match &self.started {
             None if !packet.key => return Err(err("the first video packet must be a key frame")),
             None => self.start(config)?,
-            Some(s) if packet.key && !config.is_empty() && config != s.config => return Err(Error::StreamChanged),
+            Some(s) if packet.key && !config.is_empty() && Some(&config) != s.config.as_ref() => {
+                return Err(Error::StreamChanged);
+            }
             Some(_) => {}
+        }
+        self.add(packet.pts, packet.key, data)
+    }
+
+    /// A picture in the form of the file (length-prefixed, no parameter sets), for a writer made by `create_from`.
+    pub fn sample(&mut self, pts: i64, key: bool, data: Vec<u8>) -> Result<()> {
+        self.check()?;
+        if self.started.is_none() {
+            return Err(err("not started from another recording"));
+        }
+        self.add(pts, key, data)
+    }
+
+    fn add(&mut self, pts: i64, key: bool, data: Vec<u8>) -> Result<()> {
+        if pts <= self.last_pts {
+            return Err(err("video timestamps must increase"));
         }
         // The first frame starts at media time 0 whatever its pts. Rounded absolute times keep the
         // durations free of accumulated error.
-        let t = self.held.as_ref().map_or(0, |h| ticks(packet.pts).max(h.t + 1));
+        let t = self.held.as_ref().map_or(0, |h| ticks(pts).max(h.t + 1));
         if let Some(h) = self.held.take() {
             let dur = t - h.t;
             self.commit(h, dur);
         }
-        if !self.lanes[0].pending.is_empty() && (packet.key || t - self.lanes[0].index.ticks >= FRAGMENT_TICKS) {
+        if !self.lanes[0].pending.is_empty() && (key || t - self.lanes[0].index.ticks >= FRAGMENT_TICKS) {
             self.flush()?;
         }
-        self.held = Some(Held { t, key: packet.key, data });
-        self.last_pts = packet.pts;
+        self.held = Some(Held { t, key, data });
+        self.last_pts = pts;
         Ok(())
     }
 
@@ -290,6 +348,12 @@ impl Mp4Writer {
                 boxes::av01(w, h, coded, &config)
             }
         };
+        self.write_header(entry, Some(config))
+    }
+
+    fn write_header(&mut self, entry: Vec<u8>, config: Option<Config>) -> Result<()> {
+        let size = |v: u32| u16::try_from(v).map_err(|_| err("video size too large"));
+        let (w, h) = (size(self.video.w)?, size(self.video.h)?);
         let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h, skip: 0 }, entry }];
         for (i, a) in self.audio.iter().enumerate() {
             let entry = match a.codec {
@@ -344,6 +408,13 @@ impl Mp4Writer {
         }
         for (&i, offset) in used.iter().zip(offsets) {
             let lane = &mut self.lanes[i];
+            let mut at = self.end + u64::from(offset);
+            if let Some(log) = &mut self.placed {
+                log.extend(lane.pending.iter().map(|s| {
+                    at += u64::from(s.size);
+                    Placed { lane: i, at: at - u64::from(s.size), size: s.size }
+                }));
+            }
             lane.index.chunks.push((self.end + u64::from(offset), lane.pending.len() as u32));
             lane.pending.drain(..).for_each(|s| lane.index.push(s));
             lane.data.clear();

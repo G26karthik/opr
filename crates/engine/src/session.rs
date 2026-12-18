@@ -11,7 +11,7 @@ use crate::{
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
     pointer::Pointer,
-    replay::{Clip, MAX_BYTES, Ring},
+    replay::{Clip, Ring},
     schedule::Scheduler,
     soft::SoftwarePath,
     timeline::{SECOND, Timeline},
@@ -65,7 +65,7 @@ pub struct Config {
     pub aac: OpenAac,
     /// Besides the mix (track 1), writes the microphone and the system sound as tracks of their own.
     pub separate_audio: bool,
-    /// Keeps this much of the latest video and sound in memory for [`Recorder::save_replay`]; zero is off.
+    /// Keeps track of this much of the latest video and sound in the recording file for [`Recorder::save_replay`]; zero is off.
     pub replay: Duration,
     /// Follows the pointer: for a log, click zoom or both. A log that cannot be written is dropped with a warning
     /// and the recording goes on.
@@ -198,7 +198,7 @@ impl Recorder {
         let camera = camera.filter(|_| camera_file.is_none());
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
-        let ring = (!replay.is_zero()).then(|| Ring::new(replay, MAX_BYTES));
+        let ring = (!replay.is_zero()).then(|| Ring::new(replay));
         let shared =
             Arc::new(Shared { layout: Mutex::new((1, layout)), replay: Mutex::new(ring), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
@@ -972,7 +972,8 @@ impl<'a> Writer<'a> {
                 }
                 part.empty = false;
                 if let Some(ring) = lock(&self.shared.replay).as_mut() {
-                    ring.video(start, packet.key, packet.data);
+                    ring.video(start, packet.key);
+                    ring.flushed(&mut part.mp4);
                 }
             }
             Packet::Audio(index, data) => {
@@ -991,7 +992,8 @@ impl<'a> Writer<'a> {
                     part.mp4.audio(index, &data)?;
                     // The replay holds the current stream only, not the tail of the previous file.
                     if let (false, Some(ring)) = (late, lock(&self.shared.replay).as_mut()) {
-                        ring.audio(index, time, &data);
+                        ring.audio(index, time);
+                        ring.flushed(&mut part.mp4);
                     }
                 }
             }
@@ -1014,9 +1016,9 @@ impl<'a> Writer<'a> {
             })
             .collect();
         let path = part_path(self.output, self.files.len());
-        self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
+        let part = self.part.insert(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
         if let Some(ring) = lock(&self.shared.replay).as_mut() {
-            ring.begin(track);
+            ring.begin(track, &mut part.mp4);
         }
         self.files.push(path);
         if let Some(ready) = self.ready.take() {
