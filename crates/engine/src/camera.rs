@@ -3,6 +3,7 @@
 //! The same rendered sprite feeds the recording and the floating preview, so what the user sees
 //! is what is recorded. Moving or resizing only changes the next sprite; nothing restarts.
 
+mod denoise;
 mod frame;
 mod mask;
 
@@ -112,6 +113,8 @@ pub struct CameraRenderer {
     /// Reused once the layer handed out last has been dropped.
     sprite: Arc<Image>,
     scratch: Scratch,
+    /// Temporal noise reduction of the camera picture; see [`denoise`].
+    denoise: bool,
 }
 
 /// What `clip` and `over` are drawn for.
@@ -127,6 +130,8 @@ struct Scratch {
     resampler: Resampler,
     luma: Vec<u8>,
     chroma: Vec<u8>,
+    /// The previous sprite after noise reduction, before the shape is applied.
+    prev: Vec<u8>,
     /// Planar copy of a packed YUY2 picture: luma and interleaved chroma.
     packed: (Vec<u8>, Vec<u8>),
 }
@@ -144,7 +149,15 @@ impl CameraRenderer {
             over: Vec::new(),
             sprite: Arc::new(Image { w: 0, h: 0, data: Vec::new() }),
             scratch: Scratch::default(),
+            denoise: false,
         }
+    }
+
+    /// Switches the temporal noise reduction on or off. Off by default: at the usual bubble size it
+    /// saved no bitrate in measurement (see docs/research/compression.md), only near native size.
+    pub fn set_denoise(&mut self, on: bool) {
+        self.denoise = on;
+        self.scratch.prev.clear();
     }
 
     /// Validates and adopts a layout. On error (bad SVG or PNG) the previous layout stays.
@@ -217,6 +230,9 @@ impl CameraRenderer {
         }
         let out = &mut Arc::get_mut(&mut self.sprite).expect("the sprite is unshared here").data;
         sample(camera, crop, l.mirror, (w, h), out, &mut self.scratch);
+        if self.denoise {
+            denoise::filter(out, &mut self.scratch.prev);
+        }
         for (i, (px, &m)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.clip).enumerate() {
             let mut c = [mul255(px[0], m), mul255(px[1], m), mul255(px[2], m), m];
             if let Some(o) = self.over.get(i * 4..i * 4 + 4) {
