@@ -257,9 +257,24 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - aarch64 NEON chroma row (`color.rs`, `arm::chroma`): 8 pixels per step, `vld4` deinterleave, 16-bit vertical sums, widening multiply-accumulate and a rounding narrow, same arithmetic as the portable row; no run-time detection (NEON is baseline); the tail goes through the same `finish` as the x86 kernels. The luma row needed nothing: it is the `yuv` crate, which already has NEON. Compile-checked only (clippy -D warnings clean for aarch64-apple-darwin and aarch64-unknown-linux-gnu; the Linux target through a scratch crate including `color.rs`, because the engine's PipeWire build script needs pkg-config); tests run in CI on Apple silicon (`chroma_row_matches_the_portable_row` already runs the dispatched row there); no speed measured, no aarch64 hardware or qemu here. Other x86-only hot loops: none found in `crates/engine` (the only other x86 mention is a library name in `h264lib.rs`).
 - macOS zero-copy capture (`platform/macos/surface.rs`): when the capture size equals the output size, ScreenCaptureKit delivers 420v video-range NV12 tagged BT.709 (the format the VideoToolbox session is created for) and a frame without layers goes to `VTCompressionSession` as the capture surface, no copy; frames with layers copy the planes into the CPU canvas (`Canvas::compose_nv12`, no BGRA conversion), blend and encode. Scaled or letterboxed captures, odd sizes and a first picture that does not arrive within 2 s keep the BGRA path; queue depth 6 (encoder 3 in flight + newest kept + one filling + slack). No Metal in this pass. CPU saving: not measured (no Mac here); reasoned estimate: no layers drops the BGRA-to-NV12 conversion, the capture copy and the pool copy (about 3 full-frame passes, the conversion the largest, 0.86 ms min at 1080p on the x86 test machine, synthetic), layers drop the conversion and the capture copy. Compile-checked with clippy -D warnings for aarch64 and x86_64 apple-darwin; the route, queue depth and size rules and the strided plane copy have unit tests (Windows, synthetic); the real stream is untested until a Mac runs it.
 
+## Session 2026-12-19 (branch model and second independent pass, on `dev`)
+- Branches: only `main` and `dev` stay. `dev` is next-engine plus the NVENC driver-version check. Every other branch was checked for
+  ancestry and patch equivalence, then deleted; unmerged work is kept as local tags `archive/*` (cpu, fix-flaky-tests, linux-audio,
+  next-cam, next-hevc, next-neon, next-ts, next-wake, next-win, nvenc-segfault, nvenc-p7-preset), not pushed. Release tags untouched.
+- GitHub: `main` takes pull requests only, with the five CI checks required; `dev` cannot be force-pushed or deleted; merged branches
+  are deleted automatically. CI runs on pushes to both. Dependabot targets `dev`. Toolchain pinned (rust-toolchain.toml, 1.99.1);
+  pre-push hook in .githooks; CONTRIBUTING, SECURITY, CHANGELOG, issue templates; release and rollback steps in PUBLISHING.md 6.
+- Scheduler: QP could reach 52 (base 24 + 6 for a high-DPI screen + 18 + 4); now clamped at 51. The high-DPI step (+6) now applies
+  only to frames in change, so a screen at rest is refined at the base QP and plays back sharp at full size. Regression test
+  `a_high_dpi_screen_never_exceeds_qp_51_and_is_sharp_at_full_size_at_rest`. Effect on file size not measured yet: typing on a
+  200 % screen now encodes at 24 instead of 30, and one refine frame at 24 follows each motion.
+- Running in parallel, each on its own branch from `dev`: dependency updates (PR #2 ported), Windows camera file on the hardware
+  encoder, root causes of the four CI failures, UI redesign with real screenshots, README rebuild (done, branch `readme`, waits for the
+  screenshots).
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. next-engine: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.
+2. dev: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.
 
 3. The "Never verified" list, on real computers.
 

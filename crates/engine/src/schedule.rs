@@ -48,6 +48,8 @@ pub struct Scheduler {
     /// When the next frame is due at the full frame rate.
     next: i64,
     base_qp: u8,
+    /// Steps added to changing frames of a screen viewed below its size (`viewed_at`).
+    view_steps: f64,
     /// Whether sustained heavy change may raise the quantiser; false for a fixed quantiser.
     adaptive: bool,
     /// Whether raised quantisers left blur that no frame at the base quantiser has replaced yet.
@@ -88,6 +90,7 @@ impl Scheduler {
             step: 1000 * MS / fps as i64,
             next: 0,
             base_qp,
+            view_steps: 0.0,
             adaptive: quality.fixed_qp().is_none(),
             blurred: false,
             cap,
@@ -114,10 +117,11 @@ impl Scheduler {
 
     /// For a screen viewed at `scale` (the display's, 2.0 for 200 %): from 2x up the video is looked at
     /// at half its size, where QP +6 on Automatic costs no sharpness against a 1080p encode of the same
-    /// screen (docs/research/compression.md section 11). Measured on Automatic at 2160 only.
+    /// screen (docs/research/compression.md section 11). Measured on Automatic at 2160 only. Only frames
+    /// in change get it: the picture at rest is refined at the base quantiser, for playback at full size.
     pub fn viewed_at(mut self, scale: f32) -> Self {
         if self.adaptive && self.easy_steps > 0.0 && scale >= 2.0 {
-            self.base_qp += 6;
+            self.view_steps = 6.0;
         }
         self
     }
@@ -158,9 +162,12 @@ impl Scheduler {
         let penalty = if settled || small || !self.adaptive {
             0.0
         } else {
-            steps(self.debt, self.cap).min(MAX_PENALTY) + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
+            self.view_steps
+                + steps(self.debt, self.cap).min(MAX_PENALTY)
+                + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
         };
-        let qp = self.base_qp + penalty as u8;
+        // H.264 ends at 51.
+        let qp = (self.base_qp + penalty as u8).min(51);
         if qp > self.base_qp {
             self.blurred = true;
         } else if !small {
@@ -388,6 +395,24 @@ mod tests {
         // Unchanged frames are still skipped: one repeat per second.
         let frames = run(Quality::Maximum, 60, |now| now == 0, |_, _| 1000.0);
         assert!((58..=60).contains(&frames.len()), "{}", frames.len());
+    }
+
+    #[test]
+    fn a_high_dpi_screen_never_exceeds_qp_51_and_is_sharp_at_full_size_at_rest() {
+        // Far over the cap for 20 s on a 200 % 4K screen, then still: H.264 has no QP above 51, and the
+        // picture at rest is the one played back at full size, so it gets the base quantiser.
+        let mut s = Scheduler::new(Quality::Automatic, (3840, 2160), 30).viewed_at(2.0);
+        let mut frames = Vec::new();
+        for i in 0..22 * 30 {
+            let now = i * 33_333_333;
+            if let Some(hint) = s.tick(now, (i < 20 * 30).then_some(Change::WHOLE), false) {
+                s.spent((s.cap / 30.0 * 64.0 / 8.0) as usize);
+                frames.push((now / MS, hint.qp));
+            }
+        }
+        assert_eq!(frames.iter().map(|f| f.1).max(), Some(51), "{frames:?}");
+        let rest = frames.iter().find(|f| f.0 >= 20_000).unwrap();
+        assert!(rest.0 < 20_240 && rest.1 == 24, "{rest:?}");
     }
 
     #[test]
