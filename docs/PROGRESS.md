@@ -271,7 +271,7 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | - |
 | File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
 | CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | - |
-| Peak memory while recording (replay on / off) | - | replay cap 128 MiB | - |
+| Peak memory while recording (replay on / off) | - | replay cap 128 MiB | replay index, no cap: 30 MiB at 8 MB/s for a full 30 s (was 145 MiB holding 16 s; synthetic, debug) |
 | Dropped / duplicated frames (bench live) | BENCHMARKS.md | - | - |
 | Start and finish latency | - | - | - |
 
