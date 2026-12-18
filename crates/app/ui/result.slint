@@ -5,7 +5,8 @@ import { Page, State } from "state.slint";
 import { Stage } from "stage.slint";
 
 component Cell inherits Rectangle {
-    width: 76px;
+    // Five cells and the shutter fit the 400 px between the margins.
+    width: 64px;
     in property <string> glyph;
     in property <string> label;
     in property <bool> danger;
@@ -35,6 +36,9 @@ export component Result inherits VerticalLayout {
     property <bool> renaming;
     property <bool> confirming;
     property <string> draft;
+    property <bool> trimming;
+    property <string> from;
+    property <string> to;
     padding: Theme.margin;
     spacing: 16px;
     alignment: start;
@@ -61,6 +65,22 @@ export component Result inherits VerticalLayout {
         IconButton { glyph: Glyph.close; label: "Cancel renaming"; clicked => { root.renaming = false; } }
     }
     Text { text: State.file-info; color: Theme.ink-soft; accessible-role: text; }
+    if root.trimming: HorizontalLayout {
+        spacing: 8px;
+        Field { horizontal-stretch: 1; label: "From"; placeholder: "0:00"; text <=> root.from; }
+        Field {
+            horizontal-stretch: 1;
+            label: "To";
+            placeholder: "End";
+            text <=> root.to;
+            accepted => {
+                State.trim(root.from, root.to);
+                root.trimming = false;
+            }
+        }
+        Button { text: "Save the cut"; kind: 1; clicked => { State.trim(root.from, root.to); root.trimming = false; } }
+        IconButton { glyph: Glyph.close; label: "Cancel cutting"; clicked => { root.trimming = false; } }
+    }
     if State.result-note != "": Rectangle {
         background: Theme.notice-ground;
         border-radius: 12px;
@@ -93,6 +113,15 @@ export component Result inherits VerticalLayout {
             clicked => {
                 root.draft = State.file-name;
                 root.renaming = true;
+            }
+        }
+        if State.trimmable: Cell {
+            glyph: Glyph.cut;
+            label: "Cut";
+            clicked => {
+                root.from = "";
+                root.to = "";
+                root.trimming = true;
             }
         }
         Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }

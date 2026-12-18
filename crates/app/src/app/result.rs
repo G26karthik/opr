@@ -40,6 +40,8 @@ impl App {
         let app = self.clone();
         st.on_rename(move |name| app.rename(&name));
         let app = self.clone();
+        st.on_trim(move |from, to| app.trim(&from, &to));
+        let app = self.clone();
         st.on_delete_file(move || app.delete());
         let app = self.clone();
         st.on_new_recording(move || {
@@ -85,6 +87,7 @@ impl App {
         notes.extend(done.notice.clone());
         st.set_result_note(notes.join(" ").into());
         st.set_recovered(done.recovered);
+        st.set_trimmable(done.files.len() == 1);
         self.toast("", false);
         *self.result.borrow_mut() = Some(done);
         st.set_page(Page::Result);
@@ -104,6 +107,28 @@ impl App {
             }
             Err(why) => self.toast(&why, true),
         }
+    }
+
+    /// Saves the part between two times as a new file next to the recording, which stays as it is.
+    fn trim(&self, from: &str, to: &str) {
+        let (Some(t0), Some(t1)) = (seconds(from, 0), seconds(to, i64::MAX / 2)) else {
+            return self.toast("Write the times as minutes and seconds, for example 1:30.", true);
+        };
+        let Some(src) = self.shown_file() else { return };
+        let length = self.result.borrow().as_ref().and_then(|d| d.duration);
+        let out = files::unused(src.parent().unwrap_or(Path::new(".")), &format!("{} (cut)", file_name(&src)), "mp4");
+        self.toast("Cutting…", false);
+        thread::spawn(move || {
+            let cut = mp4::trim(&src, &out, t0, t1);
+            on_ui(move |app| match cut {
+                Ok(()) => {
+                    let duration = length
+                        .map(|d| Duration::from_nanos(u64::try_from(t1.min(d.as_nanos() as i64) - t0).unwrap_or(0)));
+                    app.show_result(Done { files: vec![out], duration, notice: None, recovered: false });
+                }
+                Err(e) => app.toast(&e.to_string(), true),
+            });
+        });
     }
 
     fn delete(self: &Rc<Self>) {
@@ -145,6 +170,24 @@ impl App {
     }
 }
 
+/// "90", "1:30" or "1:01:30.5" in nanoseconds; empty gives `empty`.
+fn seconds(text: &str, empty: i64) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(empty);
+    }
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    let mut total = 0.0;
+    for part in parts {
+        let v: f64 = part.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.0)?;
+        total = total * 60.0 + v;
+    }
+    Some((total * 1e9).round() as i64)
+}
+
 #[derive(Debug, PartialEq)]
 struct Repaired {
     /// The files that can be played.
@@ -177,6 +220,18 @@ fn repair(files: Vec<PathBuf>, recover: impl Fn(&Path) -> EngineResult<bool>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_times_are_read_as_seconds_minutes_or_hours() {
+        let s = 1_000_000_000;
+        assert_eq!(seconds("90", 0), Some(90 * s));
+        assert_eq!(seconds(" 1:30 ", 0), Some(90 * s));
+        assert_eq!(seconds("1:01:30.5", 0), Some(3690 * s + s / 2));
+        assert_eq!(seconds("", 7), Some(7));
+        for bad in ["1:2:3:4", "-5", "a", "1:", "inf"] {
+            assert_eq!(seconds(bad, 0), None, "{bad}");
+        }
+    }
 
     #[test]
     fn one_damaged_file_does_not_keep_the_others_from_being_repaired() {

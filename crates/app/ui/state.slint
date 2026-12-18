@@ -113,6 +113,9 @@ callback restore-defaults();
     callback show-in-folder();
     callback copy-file();
     callback rename(string);
+    /// From and to, as written: "1:30", "90" or empty for the start and the end.
+    callback trim(string, string);
+    in property <bool> trimmable;
     callback delete-file();
     callback new-recording();
     callback dismiss-notice();
