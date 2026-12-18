@@ -50,6 +50,7 @@ fn config(
     cancel: Arc<AtomicBool>,
 ) -> Config {
     let reduce_echo = s.reduce_echo;
+    let pointer = s.pointer.then(|| request.source.clone());
     Config {
         output,
         fps: s.fps,
@@ -66,6 +67,7 @@ fn config(
         aac: Box::new(platform::aac_encoder),
         separate_audio: s.separate_audio,
         replay: if s.replay { REPLAY } else { Duration::ZERO },
+        pointer,
         cancel,
     }
 }

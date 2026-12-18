@@ -3,8 +3,8 @@
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
 //! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
-//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
-//! a source the first display is recorded; an empty camera or microphone ID is the first device.
+//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--pointer] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! a source the first display is recorded; `--pointer` writes `<out stem>.pointer.csv` (see engine `pointer.rs`); an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
 //! line `stop` ends the recording. With `--replay`, the line `save PATH` writes the last seconds to PATH
@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let (mut resolution, mut audio_bitrate, mut separate_audio) = (Resolution::Automatic, None, false);
-    let mut replay = Duration::ZERO;
+    let (mut replay, mut pointer) = (Duration::ZERO, false);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -76,6 +76,7 @@ fn run() -> Result<(), String> {
             "--out" => output = value()?.into(),
             "--replay" => replay = Duration::from_secs(value()?.parse().map_err(|e| format!("{e}"))?),
             "--software" => software = true,
+            "--pointer" => pointer = true,
             "--separate-audio" => separate_audio = true,
             other => return Err(format!("unknown argument {other}")),
         }
@@ -86,6 +87,7 @@ fn run() -> Result<(), String> {
             Source::Display(platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id)
         }
     };
+    let pointer = pointer.then(|| source.clone());
     let request = VideoRequest { source, quality, resolution, fps, cursor: false, software };
     let config = Config {
         output,
@@ -101,6 +103,7 @@ fn run() -> Result<(), String> {
         aac: Box::new(platform::aac_encoder),
         separate_audio,
         replay,
+        pointer,
         cancel: Default::default(),
     };
 

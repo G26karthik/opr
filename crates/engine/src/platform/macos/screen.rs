@@ -6,15 +6,17 @@ use crate::{
     frame::{FrameView, Image, PixelFormat, Rect},
     platform::{
         Display, Source, VideoRequest, Window, locate,
-        macos_logic::{capture_size, pixels, region_points},
+        macos_logic::{capture_size, from_appkit, pixels, region_points},
     },
+    pointer::{LEFT, RIGHT},
     soft::SoftwarePath,
     video::{CpuCapture, VideoPath, output_size},
 };
 use objc2::{AllocAnyThread, rc::Retained};
+use objc2_app_kit::NSEvent;
 use objc2_core_foundation::{CFDictionary, CFNumber, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB,
+    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -177,6 +179,24 @@ pub fn source_rect(source: &Source) -> Option<Rect> {
         unsafe { window.isOnScreen() }.then(|| Rect { x: origin(frame.origin.x), y: origin(frame.origin.y), w, h })
     };
     locate(source, display, window)
+}
+
+/// The pointer in desktop pixels, as `Display::rect` counts them, and the buttons held (bit 0 left, bit 1 right).
+// shortcut: the scale of the main display for the whole desktop, so a pointer on a display of another scale maps
+// wrong; upgrade with `placement` when mixed scales have been tried. Not compiled yet: written without a Mac.
+pub fn pointer() -> Option<(i32, i32, u8)> {
+    let main = CGMainDisplayID();
+    let mode = CGDisplayCopyDisplayMode(main);
+    let points = CGDisplayBounds(main).size;
+    let wide = CGDisplayMode::pixel_width(mode.as_deref());
+    if wide == 0 || points.width <= 0.0 {
+        return None;
+    }
+    let at = NSEvent::mouseLocation();
+    let (x, y) = from_appkit((at.x, at.y), (0, 0), wide as f64 / points.width, points.height);
+    let held = NSEvent::pressedMouseButtons();
+    let buttons = if held & 1 != 0 { LEFT } else { 0 } | if held & 2 != 0 { RIGHT } else { 0 };
+    Some((x.round() as i32, y.round() as i32, buttons))
 }
 
 /// The display without our own windows: the recorder's toolbar and overlays stay out of the picture.

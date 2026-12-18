@@ -10,6 +10,7 @@ use crate::{
     camera::{CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
+    pointer::Pointer,
     replay::{Clip, MAX_BYTES, Ring},
     schedule::Scheduler,
     timeline::{SECOND, Timeline},
@@ -64,6 +65,9 @@ pub struct Config {
     pub separate_audio: bool,
     /// Keeps this much of the latest video and sound in memory for [`Recorder::save_replay`]; zero is off.
     pub replay: Duration,
+    /// Writes the pointer next to the output as `<name>.pointer.csv` (see [`crate::pointer`]); the source is what
+    /// the video captures. A log that cannot be written is dropped with a warning and the recording goes on.
+    pub pointer: Option<platform::Source>,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
 }
@@ -160,6 +164,7 @@ impl Recorder {
             aac,
             separate_audio,
             replay,
+            pointer,
             cancel,
         } = config;
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
@@ -168,6 +173,8 @@ impl Recorder {
         if Vec::<u8>::new().try_reserve_exact(112 << 20).is_err() {
             return Err(Error::platform("Starting the recording", "not enough memory to record"));
         }
+        let pointer = pointer.map(|source| (source, output.with_extension("pointer.csv")));
+        let pointer_file = pointer.as_ref().map(|(_, file)| file.clone());
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay, MAX_BYTES));
@@ -187,7 +194,9 @@ impl Recorder {
         let (ready, opened) = sync_channel(1);
         {
             let (shared, ready) = (shared.clone(), ready.clone());
-            spawn("video", move || record_video(&shared, &video, camera, (quality, fps), begin, &packets, ready));
+            spawn("video", move || {
+                record_video(&shared, &video, camera, (quality, fps), (begin, pointer), &packets, ready)
+            });
         }
         let writer = {
             let shared = shared.clone();
@@ -207,6 +216,9 @@ impl Recorder {
         if let Err(e) = started {
             // Ends the threads. A cancelled start may have written something already.
             for file in recorder.stop().map(|r| r.files).unwrap_or_default() {
+                let _ = fs::remove_file(file);
+            }
+            if let Some(file) = pointer_file {
                 let _ = fs::remove_file(file);
             }
             return Err(e);
@@ -469,14 +481,23 @@ fn record_video(
     open: &OpenVideo,
     camera: Option<Arc<dyn Camera>>,
     (quality, fps): (Quality, u32),
-    begin: i64,
+    (begin, pointer): (i64, Option<(platform::Source, PathBuf)>),
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
     platform::prioritize_thread();
     let _awake = platform::keep_awake();
-    let mut video =
-        VideoLoop { shared, camera, packets, quality, fps, start: 0, last_pts: -1, delivered: Cell::new(false) };
+    let mut video = VideoLoop {
+        shared,
+        camera,
+        packets,
+        quality,
+        fps,
+        start: 0,
+        last_pts: -1,
+        delivered: Cell::new(false),
+        pointer: None,
+    };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
         Ok(path) => path,
         Err(e) => {
@@ -494,6 +515,8 @@ fn record_video(
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+    video.pointer =
+        pointer.and_then(|(source, file)| Pointer::create(&file, source).inspect_err(|e| shared.warn(e)).ok());
     let mut failing_since = platform::now();
     while let Err(e) = video.run(path.as_mut())
         && !matches!(e, Error::SourceClosed)
@@ -510,6 +533,9 @@ fn record_video(
             Err(_) => break,
         };
         video.start = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    }
+    if let Some(Err(e)) = video.pointer.take().map(Pointer::finish) {
+        shared.warn(&e);
     }
     shared.end();
     let _ = packets.send(Packet::VideoEnd);
@@ -557,6 +583,16 @@ struct VideoLoop<'a> {
     last_pts: i64,
     /// The current path has encoded something.
     delivered: Cell<bool>,
+    /// Dropped after a write error: the log must never cost the video.
+    pointer: Option<Pointer>,
+}
+
+/// Writes to the pointer log; a log that fails is dropped with a warning and the recording goes on.
+fn log_pointer(pointer: &mut Option<Pointer>, shared: &Shared, write: impl FnOnce(&mut Pointer) -> Result<()>) {
+    if let Some(Err(e)) = pointer.as_mut().map(write) {
+        shared.warn(&e);
+        *pointer = None;
+    }
 }
 
 impl VideoLoop<'_> {
@@ -565,6 +601,8 @@ impl VideoLoop<'_> {
         let (shared, step) = (self.shared, SECOND / self.fps as i64);
         let (w, h) = path.size();
         let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }, self.start));
+        let started = self.start / 1_000_000;
+        log_pointer(&mut self.pointer, shared, |p| p.size(started, (w, h)));
         let (packets, delivered) = (self.packets, &self.delivered);
         let spent = Cell::new(0);
         let mut sink = |p: VideoPacket| {
@@ -614,6 +652,7 @@ impl VideoLoop<'_> {
                 changed = true; // show the present state right after a pause
                 continue;
             };
+            log_pointer(&mut self.pointer, shared, |p| p.sample(pts / 1_000_000, (w, h)));
             if pts <= self.last_pts {
                 continue;
             }

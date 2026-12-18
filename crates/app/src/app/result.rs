@@ -120,6 +120,15 @@ impl App {
         self.toast("Cutting…", false);
         thread::spawn(move || {
             let cut = mp4::trim(&src, &out, t0, t1);
+            if cut.is_ok() && files::pointer_log(&src).exists() {
+                let log = opr_engine::pointer::trim(
+                    &files::pointer_log(&src),
+                    &files::pointer_log(&out),
+                    t0 / 1_000_000,
+                    t1 / 1_000_000,
+                );
+                drop(log); // the cut video stands without its log
+            }
             on_ui(move |app| match cut {
                 Ok(()) => {
                     let duration = length

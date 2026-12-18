@@ -71,7 +71,14 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("A file with this name already exists. Choose another name.".into());
     }
     fs::rename(path, &target).map_err(|e| format!("The file could not be renamed: {e}"))?;
+    // The pointer log follows its recording; without it there is nothing to move.
+    drop(fs::rename(pointer_log(path), pointer_log(&target)));
     Ok(target)
+}
+
+/// The pointer log of a recording (see opr_engine::pointer): `name.mp4` has `name.pointer.csv`.
+pub fn pointer_log(path: &Path) -> PathBuf {
+    path.with_extension("pointer.csv")
 }
 
 /// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist.
@@ -83,7 +90,7 @@ pub fn parts(path: &Path) -> Vec<PathBuf> {
 
 /// Deletes the files; one that is gone already counts as deleted, so that a retry can finish the job.
 pub fn delete(files: &[PathBuf]) -> io::Result<()> {
-    files.iter().try_for_each(|f| match fs::remove_file(f) {
+    files.iter().cloned().chain(files.first().map(|f| pointer_log(f))).try_for_each(|f| match fs::remove_file(f) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     })

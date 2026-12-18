@@ -151,6 +151,7 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         },
         separate_audio: false,
         replay: Duration::ZERO,
+        pointer: None,
         cancel: Arc::default(),
     };
     let result = Recorder::start(config).map(|r| {
