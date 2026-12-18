@@ -17,7 +17,7 @@ use crate::{
     Error, Result,
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
-    soft::SoftwarePath,
+    soft::{SoftwarePath, camera_rect},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size},
 };
 use capture::{Capture, Item};
@@ -197,6 +197,7 @@ impl VideoPath for Pipeline {
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.encoder.camera(camera_rect(layers));
         let target = self.encoder.acquire(&mut *sink)?;
         self.composer.render(&self.capture.screen, self.fresh, layers, target)?;
         self.fresh = false;
