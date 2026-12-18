@@ -21,6 +21,13 @@ pub fn convert(annexb: &[u8]) -> Result<(Params, Vec<u8>)> {
     let mut params = Params::default();
     let mut sample = Vec::with_capacity(annexb.len());
     for nal in nals(annexb) {
+        let patched;
+        let nal = if nal[0] & 0x1f == 7 {
+            patched = super::sps::bt709(nal);
+            &patched[..]
+        } else {
+            nal
+        };
         let list = match nal[0] & 0x1f {
             9 => continue,
             7 => &mut params.sps,

@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, Once,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -34,6 +34,8 @@ const MAGENTA: [u8; 3] = [220, 50, 200];
 
 static FRAME: AtomicU32 = AtomicU32::new(0);
 static DESKTOP: Mutex<()> = Mutex::new(());
+/// The window invalidates only the part the white square moves over, as an application that redraws a little.
+static PARTIAL: AtomicBool = AtomicBool::new(false);
 
 /// One test at a time may use the desktop: windows of two tests would cover each other.
 fn desktop() -> Option<MutexGuard<'static, ()>> {
@@ -57,8 +59,16 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_TIMER => {
-            FRAME.fetch_add(1, Relaxed);
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            let frame = FRAME.fetch_add(1, Relaxed) as i32;
+            let mut r = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut r) };
+            let (w, h) = (r.right, r.bottom);
+            let (before, now) = (frame * 7 % (w - 40).max(1), (frame + 1) * 7 % (w - 40).max(1));
+            // The square from where it was to where it is now; the whole line where it wraps around.
+            let (left, right) = if now > before { (before, now + 40) } else { (0, w) };
+            let part = RECT { left, top: h / 2 - 10, right, bottom: h / 2 + 10 };
+            let area = if PARTIAL.load(Relaxed) { Some(&part) } else { None };
+            let _ = unsafe { InvalidateRect(Some(hwnd), area.map(|r| r as *const RECT), false) };
             LRESULT(0)
         }
         WM_PAINT => {
@@ -401,6 +411,62 @@ fn region_is_cut_to_the_display() {
     assert_eq!(clamp(rect(-50, 1000, 300, 200), (1920, 1080)).unwrap(), rect(0, 1000, 250, 80));
     assert!(clamp(rect(1920, 0, 10, 10), (1920, 1080)).is_err());
     assert!(clamp(rect(-20, 0, 10, 10), (1920, 1080)).is_err());
+}
+
+fn check_change(software: bool) {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let mut path = open_video(&request(Source::Window(window.id()), software)).expect("the video path opens");
+    let start = Instant::now();
+    let first = loop {
+        if let Some(change) = path.update().unwrap() {
+            break change;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no picture arrived");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(first.area, 1.0, "the first picture is a whole one");
+    if !capture::has("DirtyRegionMode") {
+        return; // every picture counts as whole there
+    }
+    PARTIAL.store(true, Relaxed);
+    let mut areas = Vec::new();
+    for _ in 0..60 {
+        thread::sleep(TICK);
+        areas.extend(path.update().unwrap().map(|c| c.area));
+    }
+    PARTIAL.store(false, Relaxed);
+    areas.sort_by(f32::total_cmp);
+    assert!(areas.len() > 10, "{} pictures", areas.len());
+    // The square and its trail are 47x20 of 640x360, and a line of 640x20 where it wraps around.
+    let median = areas[areas.len() / 2];
+    assert!(median > 0.0 && median < 0.05, "median change {median}, all {areas:?}");
+}
+
+#[test]
+fn window_pictures_report_the_part_that_changed() {
+    check_change(false);
+}
+
+#[test]
+fn cpu_pictures_report_the_part_that_changed() {
+    check_change(true);
+}
+
+#[test]
+fn cpu_path_leaves_no_stale_pixels_when_only_a_part_changes() {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    PARTIAL.store(true, Relaxed);
+    let recording = record(&request(Source::Window(window.id()), true), &[], 20, |i| hint(i == 0));
+    PARTIAL.store(false, Relaxed);
+    let frames = decode(&recording);
+    let (w, h) = recording.size;
+    let row = (h / 2) as usize * w as usize * 3;
+    let white =
+        frames.last().unwrap()[row..row + w as usize * 3].chunks(3).filter(|p| p.iter().all(|&c| c > 235)).count();
+    // A square of 40 pixels: a stale trail adds to it, a changed part that was not copied takes from it.
+    assert!((34..=48).contains(&white), "{white} white pixels on the middle row");
 }
 
 fn nal_types(data: &[u8]) -> Vec<u8> {

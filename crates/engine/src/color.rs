@@ -86,12 +86,21 @@ fn luma(src: &[u8], src_stride: usize, (w, h): (usize, usize), y: &mut [u8], str
     gray(&src[last..last + w * 4], w * 4, &mut y[body..body + w], w, 1);
 }
 
-/// One row of chroma samples from a pair of source rows. The first four bytes of a row are the pixel
+/// One row of chroma samples from a pair of source rows; `first` and `sums` as in `chroma_swar`.
+#[inline]
+fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+    #[cfg(target_arch = "x86_64")]
+    x86::chroma(a, b, first, out, sums, is_x86_feature_detected!("avx2"));
+    #[cfg(not(target_arch = "x86_64"))]
+    chroma_swar(a, b, first, out, sums);
+}
+
+/// Portable version of `chroma_row`, and what the SIMD ones must match bit for bit. The first four bytes of a row are the pixel
 /// left of the first sample's column (that column itself when `first` is 0, which repeats it). Colour
 /// channels sit two to a 16-bit lane of a 32-bit word, so adding whole pixels needs no unpacking:
 /// a sum of 16 weights of 255 is 4080, and the mask lets the compiler use 16-bit multiplies.
 /// `sums` is scratch of at least `2 * (w + 2)` words.
-fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+fn chroma_swar(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
     const LANES: u32 = 0x00FF_00FF;
     let w = out.len();
     let (br, ga) = sums[..2 * (w + 2)].split_at_mut(w + 2);
@@ -116,6 +125,178 @@ fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]
         let bgr = [(x & 0xFFF) as i32, (y & 0xFFF) as i32, (x >> 16 & 0xFFF) as i32];
         d[0] = (128 + ((weigh(1, bgr) + (1 << 18)) >> 19)) as u8;
         d[1] = (128 + ((weigh(2, bgr) + (1 << 18)) >> 19)) as u8;
+    }
+}
+
+/// SSE2 (always there on x86_64) chroma: the same arithmetic as `chroma_swar`, 16-bit sums and `pmaddwd`
+/// dot products, so the results are equal bit for bit.
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    use super::FWD;
+    use std::arch::x86_64::*;
+
+    // pmaddwd reads the weights as i16; the colour sums (at most 8 * 255) as i16 as well.
+    const _: () = {
+        let mut i = 1;
+        while i < 3 {
+            let mut j = 0;
+            while j < 3 {
+                assert!(FWD[i][j] >= i16::MIN as i32 && FWD[i][j] <= i16::MAX as i32);
+                j += 1;
+            }
+            i += 1;
+        }
+    };
+
+    #[target_feature(enable = "sse2")]
+    fn load(p: &[u8; 16]) -> __m128i {
+        // SAFETY: a reference to 16 readable bytes; the load has no alignment requirement.
+        unsafe { _mm_loadu_si128(p.as_ptr().cast()) }
+    }
+
+    /// Weights of one plane for two pixels laid out b, g, r, a (alpha weighs nothing).
+    #[target_feature(enable = "sse2")]
+    fn weights(row: usize) -> __m128i {
+        let [r, g, b] = FWD[row].map(|v| v as i16);
+        _mm_set_epi16(0, r, g, b, 0, r, g, b)
+    }
+
+    /// Four pixels from each row: the two samples' dot products, `[t0 t1 t2 t3]` per plane, where a
+    /// sample's value is t0 + t1 (b and g, then r and the zero). `odd` carries the odd pixels of the
+    /// group before, so it holds the left neighbour of the first sample.
+    #[target_feature(enable = "sse2")]
+    fn dots(a: &[u8; 16], b: &[u8; 16], odd: &mut __m128i, cb: __m128i, cr: __m128i) -> (__m128i, __m128i) {
+        let z = _mm_setzero_si128();
+        let lo = _mm_add_epi16(_mm_unpacklo_epi8(load(a), z), _mm_unpacklo_epi8(load(b), z));
+        let hi = _mm_add_epi16(_mm_unpackhi_epi8(load(a), z), _mm_unpackhi_epi8(load(b), z));
+        let (even, new) = (_mm_unpacklo_epi64(lo, hi), _mm_unpackhi_epi64(lo, hi));
+        let left = _mm_unpacklo_epi64(_mm_srli_si128::<8>(*odd), new);
+        *odd = new;
+        let sum = _mm_add_epi16(_mm_add_epi16(even, even), _mm_add_epi16(new, left));
+        (_mm_madd_epi16(sum, cb), _mm_madd_epi16(sum, cr))
+    }
+
+    /// [Cb0 Cb1 Cr0 Cr1] sums for two samples, from the dot products of `dots`.
+    #[target_feature(enable = "sse2")]
+    fn fold((t, u): (__m128i, __m128i)) -> __m128i {
+        let (t, u) = (_mm_castsi128_ps(t), _mm_castsi128_ps(u));
+        let (even, odd) = (_mm_shuffle_ps::<0x88>(t, u), _mm_shuffle_ps::<0xDD>(t, u));
+        _mm_add_epi32(_mm_castps_si128(even), _mm_castps_si128(odd))
+    }
+
+    /// Vertical sum of the first pixel of both rows, which is the one left of the first sample's column, or that column itself when the rows start there.
+    #[target_feature(enable = "sse2")]
+    fn edge(a: &[u8], b: &[u8]) -> __m128i {
+        let p = |s: &[u8]| {
+            _mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_le_bytes([s[0], s[1], s[2], s[3]])), _mm_setzero_si128())
+        };
+        _mm_add_epi16(p(a), p(b))
+    }
+
+    /// Converts the leading whole groups of 8 pixels of a row pair and returns how many pixels it did;
+    /// the caller does the rest. Arguments as in `chroma_swar`.
+    pub fn chroma(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32], avx2: bool) {
+        let done = if avx2 {
+            // SAFETY: the caller detected AVX2.
+            unsafe { chroma_avx2(a, b, first, out) }
+        } else {
+            // SAFETY: SSE2 is part of the x86_64 baseline.
+            unsafe { chroma_sse2(a, b, first, out) }
+        };
+        if done == out.len() {
+            return;
+        }
+        // The portable code takes the tail, starting one pixel early so its first sample sees the same left neighbour.
+        let at = if done > 0 { first + 4 * done - 4 } else { 0 };
+        let (a, b, first, out) = if done > 0 { (&a[at..], &b[at..], 4, &mut out[done..]) } else { (a, b, first, out) };
+        super::chroma_swar(a, b, first, out, sums);
+    }
+
+    #[target_feature(enable = "sse2")]
+    fn chroma_sse2(a: &[u8], b: &[u8], first: usize, out: &mut [u8]) -> usize {
+        let groups = out.len() / 8;
+        let (ca, cb_rows) = (a[first..].as_chunks::<32>().0, b[first..].as_chunks::<32>().0);
+        let groups = groups.min(ca.len()).min(cb_rows.len());
+        if groups == 0 {
+            return 0;
+        }
+        let (wb, wr) = (weights(1), weights(2));
+        // The pixel left of the first column (that column itself when `first` is 0), as the odd pixels of a group before.
+        let mut odd = _mm_slli_si128::<8>(edge(a, b));
+        let (rnd, bias) = (_mm_set1_epi32(1 << 18), _mm_set1_epi16(128));
+        for ((ca, cb), out) in ca.iter().zip(cb_rows).zip(out.as_chunks_mut::<8>().0).take(groups) {
+            let (a0, a1) = ca.split_at(16);
+            let (b0, b1) = cb.split_at(16);
+            let first = fold(dots(a0.try_into().unwrap(), b0.try_into().unwrap(), &mut odd, wb, wr));
+            let second = fold(dots(a1.try_into().unwrap(), b1.try_into().unwrap(), &mut odd, wb, wr));
+            let planes = |v: __m128i| _mm_srai_epi32::<19>(_mm_add_epi32(v, rnd));
+            let packed = _mm_add_epi16(_mm_packs_epi32(planes(first), planes(second)), bias);
+            // [Cb Cb Cr Cr] pairs to [Cb Cr Cb Cr]
+            let packed = _mm_shufflehi_epi16::<0xD8>(_mm_shufflelo_epi16::<0xD8>(packed));
+            *out = _mm_cvtsi128_si64(_mm_packus_epi16(packed, packed)).to_le_bytes();
+        }
+        8 * groups
+    }
+    #[target_feature(enable = "avx2")]
+    fn load256(p: &[u8; 32]) -> __m256i {
+        // SAFETY: a reference to 32 readable bytes; the load has no alignment requirement.
+        unsafe { _mm256_loadu_si256(p.as_ptr().cast()) }
+    }
+
+    /// `dots` for 8 pixels; the two 128-bit lanes hold two samples each.
+    #[target_feature(enable = "avx2")]
+    fn dots256(a: &[u8; 32], b: &[u8; 32], odd: &mut __m256i, cb: __m256i, cr: __m256i) -> (__m256i, __m256i) {
+        let z = _mm256_setzero_si256();
+        let (va, vb) = (load256(a), load256(b));
+        let lo = _mm256_add_epi16(_mm256_unpacklo_epi8(va, z), _mm256_unpacklo_epi8(vb, z));
+        let hi = _mm256_add_epi16(_mm256_unpackhi_epi8(va, z), _mm256_unpackhi_epi8(vb, z));
+        let (even, new) = (_mm256_unpacklo_epi64(lo, hi), _mm256_unpackhi_epi64(lo, hi));
+        // The second lane's left neighbour is the first lane's last odd pixel.
+        let prev = _mm256_permute2x128_si256::<0x21>(*odd, new);
+        let left = _mm256_unpacklo_epi64(_mm256_srli_si256::<8>(prev), new);
+        *odd = new;
+        let sum = _mm256_add_epi16(_mm256_add_epi16(even, even), _mm256_add_epi16(new, left));
+        (_mm256_madd_epi16(sum, cb), _mm256_madd_epi16(sum, cr))
+    }
+
+    /// 16 pixels per step. Arguments and result as in `chroma_sse2`.
+    #[target_feature(enable = "avx2")]
+    fn chroma_avx2(a: &[u8], b: &[u8], first: usize, out: &mut [u8]) -> usize {
+        let groups = (out.len() / 16).min(a[first..].len() / 64).min(b[first..].len() / 64);
+        if groups == 0 {
+            return 0;
+        }
+        let (wb, wr) = (_mm256_broadcastsi128_si256(weights(1)), _mm256_broadcastsi128_si256(weights(2)));
+        let mut odd = _mm256_inserti128_si256::<1>(_mm256_setzero_si256(), _mm_slli_si128::<8>(edge(a, b)));
+        let (rnd, bias) = (_mm256_set1_epi32(1 << 18), _mm256_set1_epi16(128));
+        let order = _mm256_set_epi32(0, 0, 0, 0, 5, 1, 4, 0);
+        let (ca, cb) = (a[first..].as_chunks::<64>().0, b[first..].as_chunks::<64>().0);
+        for ((ca, cb), out) in ca.iter().zip(cb).zip(out.as_chunks_mut::<16>().0).take(groups) {
+            let (a0, a1) = ca.split_at(32);
+            let (b0, b1) = cb.split_at(32);
+            let (first, second) = (
+                fold256(dots256(a0.try_into().unwrap(), b0.try_into().unwrap(), &mut odd, wb, wr)),
+                fold256(dots256(a1.try_into().unwrap(), b1.try_into().unwrap(), &mut odd, wb, wr)),
+            );
+            let planes = |v: __m256i| _mm256_srai_epi32::<19>(_mm256_add_epi32(v, rnd));
+            let packed = _mm256_add_epi16(_mm256_packs_epi32(planes(first), planes(second)), bias);
+            let packed = _mm256_shufflehi_epi16::<0xD8>(_mm256_shufflelo_epi16::<0xD8>(packed));
+            // Each lane holds every other pair of samples; put the pairs in order.
+            let bytes = _mm256_permutevar8x32_epi32(_mm256_packus_epi16(packed, packed), order);
+            let low = _mm256_castsi256_si128(bytes);
+            *out = [_mm_cvtsi128_si64(low).to_le_bytes(), _mm_extract_epi64::<1>(low).to_le_bytes()]
+                .concat()
+                .try_into()
+                .unwrap();
+        }
+        16 * groups
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn fold256((t, u): (__m256i, __m256i)) -> __m256i {
+        let (t, u) = (_mm256_castsi256_ps(t), _mm256_castsi256_ps(u));
+        let (even, odd) = (_mm256_shuffle_ps::<0x88>(t, u), _mm256_shuffle_ps::<0xDD>(t, u));
+        _mm256_add_epi32(_mm256_castps_si256(even), _mm256_castps_si256(odd))
     }
 }
 
@@ -245,6 +426,50 @@ mod tests {
             let got = inv.bgr(y, u, v);
             for (a, e) in got.iter().zip([b, g, r]) {
                 assert!(a.abs_diff(e) <= 3, "{got:?} vs {:?}", [b, g, r]);
+            }
+        }
+    }
+
+    /// The dispatched row (SIMD where there is one) must equal the portable one for every width, tail and edge.
+    #[test]
+    fn chroma_row_matches_the_portable_row() {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 24) as u8
+        };
+        for w in (1..=70).chain([1920, 1366]) {
+            for first in [0, 4] {
+                for fill in [None, Some(0u8), Some(255), Some(0x80)] {
+                    let mut row = || {
+                        (0..first + 4 * w)
+                            .map(|i| match fill {
+                                None => next(),
+                                Some(v) => {
+                                    if i % 8 < 4 {
+                                        v
+                                    } else {
+                                        !v
+                                    }
+                                }
+                            })
+                            .collect::<Vec<u8>>()
+                    };
+                    let (a, b) = (row(), row());
+                    let mut sums = vec![0u32; 2 * (w + 2)];
+                    let (mut want, mut got) = (vec![0xA5; w], vec![0xA5; w]);
+                    chroma_swar(&a, &b, first, &mut want, &mut sums);
+                    chroma_row(&a, &b, first, &mut got, &mut sums);
+                    assert_eq!(got, want, "width {w} first {first} fill {fill:?}");
+                    #[cfg(target_arch = "x86_64")]
+                    for avx2 in [false, true].into_iter().filter(|&v| !v || is_x86_feature_detected!("avx2")) {
+                        got.fill(0xA5);
+                        x86::chroma(&a, &b, first, &mut got, &mut sums, avx2);
+                        assert_eq!(got, want, "width {w} first {first} fill {fill:?} avx2 {avx2}");
+                    }
+                }
             }
         }
     }

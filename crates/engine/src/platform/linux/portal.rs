@@ -7,6 +7,7 @@ use crate::{
     Error, Result,
     frame::{FrameView, PixelFormat, Rect},
     platform::{Source, VideoRequest},
+    timeline::SECOND,
     video::CpuCapture,
 };
 use ashpd::desktop::{
@@ -17,7 +18,10 @@ use ashpd::desktop::{
 use futures_core::Stream;
 use pipewire::{self as pw, spa, stream::StreamState};
 use spa::{
-    buffer::meta::{MetaRegion, MetaVideoCrop},
+    buffer::{
+        ChunkFlags,
+        meta::{MetaHeader, MetaRegion, MetaVideoCrop, MetaVideoDamage},
+    },
     param::{
         ParamType,
         format::{FormatProperties, MediaSubtype, MediaType},
@@ -154,6 +158,87 @@ struct Latest {
     size: (u32, u32),
     number: u64,
     ended: bool,
+    /// The part of the buffer recorded in the newest picture.
+    area: Rect,
+    /// What changed in the pictures since the reader took one, in picture coordinates. Counts
+    /// only while `partial`; otherwise everything changed.
+    damage: Vec<Rect>,
+    partial: bool,
+    /// What `bgra` lacks of the picture the reader holds: the damage of that picture, which went to
+    /// the other buffer. Empty when `bgra` is exactly the newest picture, None when unknown.
+    back: Option<Vec<Rect>>,
+    /// When the next whole copy is due whatever the compositor reports.
+    refresh_at: i64,
+}
+
+/// More rectangles than this are merged into the one around them.
+const DAMAGE_RECTS: usize = 16;
+/// The whole picture is copied this often, so that a damage list that lied is repaired.
+const REFRESH: i64 = 5 * SECOND;
+
+/// The parts of `found` (buffer coordinates) inside `area`, in picture coordinates.
+fn inside(found: &[Rect], area: Rect) -> impl Iterator<Item = Rect> + '_ {
+    found.iter().filter_map(move |r| r.intersect(area)).map(move |r| Rect { x: r.x - area.x, y: r.y - area.y, ..r })
+}
+
+impl Latest {
+    /// Stores a new picture of `area`. Only the damaged parts are copied when the compositor's
+    /// `found` list can be trusted: the picture directly follows the last one (`contiguous`), the
+    /// area and buffer are as before and no whole copy is due at `now`. False if the picture is too short.
+    fn store(
+        &mut self,
+        picture: &[u8],
+        stride: usize,
+        area: Rect,
+        found: Option<&[Rect]>,
+        contiguous: bool,
+        now: i64,
+    ) -> bool {
+        let same = self.area == area && self.bgra.len() == area.w as usize * area.h as usize * 4;
+        let known = found.filter(|f| !f.is_empty() && contiguous && same && now < self.refresh_at);
+        let copied = match known.zip(self.back.as_deref()) {
+            Some((found, back)) => {
+                let rects: Vec<_> = back.iter().copied().chain(inside(found, area)).collect();
+                copy_rects(picture, stride, area, &rects, &mut self.bgra)
+            }
+            None => {
+                let copied = copy_rows(picture, stride, area, &mut self.bgra);
+                if copied {
+                    (self.back, self.refresh_at) = (Some(Vec::new()), now + REFRESH);
+                }
+                copied
+            }
+        };
+        if copied {
+            self.changed(found, area);
+            self.size = (area.w, area.h);
+            self.number += 1;
+        }
+        copied
+    }
+
+    /// Adds what a new picture of `area` changed: `found` is the compositor's damage in buffer
+    /// coordinates. None, an empty list or a moved area count as everything.
+    fn changed(&mut self, found: Option<&[Rect]>, area: Rect) {
+        let found = found.filter(|f| !f.is_empty() && self.area == area);
+        self.area = area;
+        let Some(found) = found else {
+            self.partial = false;
+            return self.damage.clear();
+        };
+        if !self.partial {
+            return;
+        }
+        self.damage.extend(inside(found, area));
+        if self.damage.len() > DAMAGE_RECTS {
+            let (x0, y0) = self.damage.iter().fold((i32::MAX, i32::MAX), |(x, y), r| (x.min(r.x), y.min(r.y)));
+            let (x1, y1) = self.damage.iter().fold((i32::MIN, i32::MIN), |(x, y), r| {
+                (x.max(r.x.saturating_add_unsigned(r.w)), y.max(r.y.saturating_add_unsigned(r.h)))
+            });
+            self.damage.clear();
+            self.damage.push(Rect { x: x0, y: y0, w: x0.abs_diff(x1), h: y0.abs_diff(y1) });
+        }
+    }
 }
 
 pub struct Capture {
@@ -162,6 +247,8 @@ pub struct Capture {
     /// Swapped with `Latest::bgra` when a new picture is taken, so the PipeWire thread never waits
     /// for a conversion.
     front: Vec<u8>,
+    /// What changed in `front`, lent with it; empty is everything.
+    dirty: Vec<Rect>,
     seen: u64,
     quit: Option<pw::channel::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -204,6 +291,7 @@ impl Capture {
             latest,
             size,
             front: Vec::new(),
+            dirty: Vec::new(),
             seen: 0,
             quit: Some(quit),
             thread: Some(thread),
@@ -226,11 +314,19 @@ impl CpuCapture for Capture {
             return Ok(false);
         }
         self.seen = latest.number;
+        if latest.partial && latest.damage.is_empty() {
+            return Ok(false); // the compositor drew nothing inside the recorded area
+        }
         std::mem::swap(&mut latest.bgra, &mut self.front);
+        self.dirty.clear();
+        // The buffer now in `latest` is the picture taken before this one: it still lacks this damage.
+        latest.back = latest.partial.then(|| std::mem::take(&mut latest.damage));
+        self.dirty.extend(latest.back.iter().flatten());
+        latest.partial = true;
         let (w, h) = latest.size;
         drop(latest);
-        // PipeWire reports no damage here: every picture counts as changed.
-        lend(FrameView { format: PixelFormat::Bgra, w, h, stride: w as usize * 4, data: &self.front, dirty: &[] });
+        let dirty = &self.dirty;
+        lend(FrameView { format: PixelFormat::Bgra, w, h, stride: w as usize * 4, data: &self.front, dirty });
         Ok(true)
     }
 
@@ -354,6 +450,17 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(size_of::<MetaRegion>() as i32)),
         ],
     })?;
+    // The compositor says which parts of each picture changed, so only those are converted.
+    let damage_meta = pod(Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoDamage))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int((size_of::<MetaRegion>() * DAMAGE_RECTS) as i32)),
+        ],
+    })?;
+    let mut found = Vec::with_capacity(DAMAGE_RECTS);
+    let mut last_seq: Option<u64> = None;
     let _listener = stream
         // The user data is the picture size, once the compositor has settled the format.
         .add_local_listener_with_user_data((0, 0))
@@ -371,15 +478,34 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             }
             let Rectangle { width, height } = info.size();
             *negotiated = (width, height);
-            if let Some(meta) = Pod::from_bytes(&crop_meta) {
-                let _ = stream.update_params(&mut [meta]); // refused: whole buffers are recorded
+            if let (Some(crop), Some(damage)) = (Pod::from_bytes(&crop_meta), Pod::from_bytes(&damage_meta)) {
+                // refused: whole buffers are recorded, and every picture counts as changed
+                let _ = stream.update_params(&mut [crop, damage]);
             }
         })
         .process(move |stream, negotiated| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
             let filled = buffer.find_meta::<MetaVideoCrop>().map(MetaVideoCrop::meta_region).filter(|m| m.is_valid());
             let filled = filled.map(|m| (m.position(), m.size()));
+            // The damage lists what changed since the previous buffer the compositor filled (Mutter keeps adding
+            // until a frame is recorded, meta-stream-source.c; see spa/buffer/meta.h): a gap in `seq` breaks that chain.
+            let seq = buffer.find_meta::<MetaHeader>().map(MetaHeader::seq);
+            let contiguous = seq.zip(last_seq).is_some_and(|(s, l)| s == l.wrapping_add(1));
+            last_seq = None; // a skipped buffer leaves it so, and the next picture is copied whole
+            let damage = buffer.find_meta::<MetaVideoDamage>().map(|d| {
+                found.clear();
+                let rect = |r: &MetaRegion| Rect {
+                    x: r.position().x,
+                    y: r.position().y,
+                    w: r.size().width,
+                    h: r.size().height,
+                };
+                found.extend(d.iter().map(rect));
+            });
             let Some(data) = buffer.datas_mut().first_mut() else { return };
+            if data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
+                return; // a cursor-only update: the picture is not to be read
+            }
             let (offset, size, stride) = (data.chunk().offset() as usize, data.chunk().size(), data.chunk().stride());
             let Some(bytes) = data.data().filter(|_| size > 0) else { return };
             let (w, h) = *negotiated;
@@ -392,9 +518,16 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
                 return;
             };
             let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
-            if copy_rows(&bytes[offset.min(bytes.len())..], stride, area, &mut latest.bgra) {
-                latest.size = (area.w, area.h);
-                latest.number += 1;
+            let picture = &bytes[offset.min(bytes.len())..];
+            if latest.store(
+                picture,
+                stride,
+                area,
+                damage.map(|()| found.as_slice()),
+                contiguous,
+                crate::platform::now(),
+            ) {
+                last_seq = seq;
                 if let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(latest.size));
                 }
@@ -448,14 +581,35 @@ fn visible(size: (u32, u32), filled: Option<Rect>, region: Option<Rect>) -> Opti
     region.map_or(Some(filled), |r| r.intersect(filled))
 }
 
+/// Whether a picture with `stride` bytes per row holds all of `area`.
+fn fits(picture: &[u8], stride: usize, area: Rect) -> bool {
+    let (x, y, w, h) = (area.x as usize * 4, area.y as usize, area.w as usize * 4, area.h as usize);
+    picture.len() >= (y + h - 1) * stride + x + w
+}
+
+/// Copies only `rects` (inside `area`, in its coordinates) into `out`, which holds the whole area
+/// of an earlier picture. False, with `out` untouched, if the buffer is too short.
+fn copy_rects(picture: &[u8], stride: usize, area: Rect, rects: &[Rect], out: &mut [u8]) -> bool {
+    if !fits(picture, stride, area) {
+        return false;
+    }
+    for r in rects {
+        let (x, w) = (r.x as usize * 4, r.w as usize * 4);
+        for y in r.y as usize..(r.y + r.h as i32) as usize {
+            let from = (area.y as usize + y) * stride + area.x as usize * 4 + x;
+            out[y * area.w as usize * 4 + x..][..w].copy_from_slice(&picture[from..][..w]);
+        }
+    }
+    true
+}
+
 /// Copies `area` out of a picture with `stride` bytes per row into `out`, tightly packed. False
 /// if the buffer is too short for it.
 fn copy_rows(picture: &[u8], stride: usize, area: Rect, out: &mut Vec<u8>) -> bool {
-    let (x, y, w, h) = (area.x as usize * 4, area.y as usize, area.w as usize * 4, area.h as usize);
-    let last = (y + h - 1) * stride + x + w;
-    if picture.len() < last {
+    if !fits(picture, stride, area) {
         return false;
     }
+    let (x, y, w, h) = (area.x as usize * 4, area.y as usize, area.w as usize * 4, area.h as usize);
     out.clear();
     for row in y..y + h {
         out.extend_from_slice(&picture[row * stride + x..][..w]);
@@ -513,6 +667,161 @@ mod tests {
         // GNOME puts a shared window into the corner of a buffer as large as the screen.
         assert_eq!(visible(r(0, 0, 974, 589), None), r(0, 0, 974, 589));
         assert_eq!(visible(r(0, 0, 974, 589), r(900, 0, 200, 600)), r(900, 0, 74, 589));
+    }
+
+    #[test]
+    fn damage_counts_inside_the_recorded_area_until_the_reader_takes_it() {
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let area = r(100, 50, 200, 100);
+        let mut latest = Latest::default();
+        latest.changed(Some(&[r(0, 0, 10, 10)]), area);
+        assert!(!latest.partial, "the first picture is all new");
+        latest.partial = true; // taken by the reader
+        latest.changed(Some(&[r(90, 40, 20, 20), r(0, 0, 10, 10)]), area);
+        latest.changed(Some(&[r(250, 100, 100, 100)]), area);
+        assert_eq!(latest.damage, [r(0, 0, 10, 10), r(150, 50, 50, 50)], "clipped, moved, outside ones dropped");
+        latest.damage.clear();
+        latest.changed(Some(&[]), area);
+        assert!(!latest.partial, "an empty list counts as everything");
+        for (found, area2, why) in
+            [(None, area, "no damage"), (Some(&[r(100, 50, 1, 1)][..]), r(101, 50, 200, 100), "moved area")]
+        {
+            latest.partial = true;
+            latest.changed(found, area2);
+            assert!(!latest.partial, "{why} counts as everything");
+        }
+        latest.changed(Some(&[r(100, 50, 1, 1)]), r(101, 50, 200, 100));
+        assert!(!latest.partial, "stays whole until the reader takes it");
+        latest.partial = true;
+        let many: Vec<_> = (0..=DAMAGE_RECTS as i32).map(|i| r(101 + 10 * i, 60, 2, 3)).collect();
+        latest.changed(Some(&many), r(101, 50, 200, 100));
+        assert_eq!(latest.damage, [r(0, 10, 162, 3)], "too many become the one around them");
+    }
+
+    const STRIDE: usize = 64 * 4 + 16;
+    const AREA: Rect = Rect { x: 8, y: 4, w: 40, h: 20 };
+    const R: fn(i32, i32, u32, u32) -> Rect = |x, y, w, h| Rect { x, y, w, h };
+
+    /// A 64x32 picture with padded rows; `paint` gives the rectangle one colour.
+    fn paint(picture: &mut [u8], rect: Rect, colour: u8) {
+        for y in rect.y..rect.y + rect.h as i32 {
+            let from = y as usize * STRIDE + rect.x as usize * 4;
+            picture[from..][..rect.w as usize * 4].fill(colour);
+        }
+    }
+
+    fn crop(picture: &[u8], area: Rect) -> Vec<u8> {
+        let mut out = Vec::new();
+        assert!(copy_rows(picture, STRIDE, area, &mut out));
+        out
+    }
+
+    fn reader(latest: &Arc<Mutex<Latest>>) -> Capture {
+        let latest = latest.clone();
+        Capture { latest, size: (0, 0), front: vec![], dirty: vec![], seen: 0, quit: None, thread: None, session: None }
+    }
+
+    #[test]
+    fn damage_only_copies_match_the_whole_picture_across_takes() {
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let mut reader = reader(&latest);
+        let mut picture = vec![0u8; STRIDE * 32];
+        // (what changed, whether the reader takes the picture afterwards)
+        let steps = [
+            (R(0, 0, 64, 32), true),
+            (R(10, 6, 5, 5), true),
+            (R(30, 10, 4, 4), true),
+            (R(10, 6, 2, 2), false),
+            (R(40, 20, 3, 3), true),
+            (R(0, 0, 64, 32), true),
+            (R(12, 8, 1, 1), true),
+            (R(60, 30, 2, 2), false), // outside the area
+        ];
+        let mut refresh = 0;
+        for (i, (changed, take)) in steps.into_iter().enumerate() {
+            paint(&mut picture, changed, i as u8 + 1);
+            let mut latest = latest.lock().unwrap();
+            assert!(latest.store(&picture, STRIDE, AREA, Some(&[changed]), true, 1));
+            assert_eq!(latest.bgra, crop(&picture, AREA), "step {i}");
+            if i == 1 {
+                refresh = latest.refresh_at;
+            }
+            assert!(i < 2 || latest.refresh_at == refresh, "step {i} copied only the damage");
+            drop(latest);
+            if take {
+                assert!(reader.latest(&mut |_| ()).unwrap());
+                assert_eq!(reader.front, crop(&picture, AREA), "step {i} taken");
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_vouched_for_is_copied_whole() {
+        let moved = Rect { x: 9, ..AREA };
+        // (changed pixels, list the compositor sent, area, follows the last buffer, now, why)
+        let cases = [
+            (R(30, 10, 2, 2), Some(vec![R(8, 4, 1, 1)]), AREA, false, 2, "a gap in the sequence"),
+            (R(30, 10, 2, 2), None, AREA, true, 2, "no damage list"),
+            (R(30, 10, 2, 2), Some(vec![]), AREA, true, 2, "an empty damage list"),
+            (R(30, 10, 2, 2), Some(vec![R(8, 4, 1, 1)]), moved, true, 2, "a moved area"),
+            (R(30, 10, 2, 2), Some(vec![R(8, 4, 1, 1)]), AREA, true, 1 + REFRESH, "the refresh"),
+        ];
+        for (changed, found, area, contiguous, now, why) in cases {
+            let mut latest = Latest::default();
+            let mut picture = vec![0u8; STRIDE * 32];
+            assert!(latest.store(&picture, STRIDE, AREA, None, true, 1));
+            paint(&mut picture, changed, 9);
+            assert!(latest.store(&picture, STRIDE, area, found.as_deref(), contiguous, now), "{why}");
+            assert_eq!(latest.bgra, crop(&picture, area), "{why}");
+        }
+        // No picture of the other buffer is known after the reader swapped to a fresh one.
+        let mut latest = Latest::default();
+        let mut picture = vec![0u8; STRIDE * 32];
+        assert!(latest.store(&picture, STRIDE, AREA, None, true, 1));
+        latest.bgra.clear();
+        paint(&mut picture, R(30, 10, 2, 2), 9);
+        assert!(latest.store(&picture, STRIDE, AREA, Some(&[R(30, 10, 2, 2)]), true, 1));
+        assert_eq!(latest.bgra, crop(&picture, AREA), "a buffer of the wrong size");
+        assert!(!latest.store(&picture[..STRIDE * 10], STRIDE, AREA, Some(&[R(30, 10, 2, 2)]), true, 1), "short");
+    }
+
+    #[test]
+    fn only_the_damage_is_copied() {
+        let picture = vec![1u8; STRIDE * 32];
+        let mut out = vec![0u8; 40 * 20 * 4];
+        assert!(copy_rects(&picture, STRIDE, AREA, &[R(2, 3, 4, 5)], &mut out));
+        let at = |x: usize, y: usize| out[(y * 40 + x) * 4];
+        assert_eq!((at(2, 3), at(5, 7), at(1, 3), at(6, 3), at(2, 2), at(2, 8)), (1, 1, 0, 0, 0, 0));
+        assert_eq!(out.iter().filter(|b| **b == 1).count(), 4 * 5 * 4);
+    }
+
+    /// Simulated: copies of a 1920x1080 picture in memory, no compositor. `cargo test --release -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_whole_against_damage_copy() {
+        use std::time::Instant;
+        let (w, h) = (1920u32, 1080u32);
+        let area = R(0, 0, w, h);
+        let picture = vec![7u8; w as usize * 4 * h as usize];
+        let mut latest = Latest::default();
+        let median = |mut t: Vec<f64>| {
+            t.sort_by(f64::total_cmp);
+            t[t.len() / 2]
+        };
+        let mut time = |found: Option<&[Rect]>, contiguous| {
+            let mut times = Vec::new();
+            for _ in 0..301 {
+                latest.back = Some(vec![R(1000, 500, 200, 100)]);
+                let start = Instant::now();
+                assert!(latest.store(&picture, w as usize * 4, area, found, contiguous, 1));
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            median(times)
+        };
+        time(None, false); // sets the area
+        let damage = [R(100, 100, 300, 40), R(800, 600, 64, 64)];
+        let (whole, part) = (time(None, false), time(Some(&damage), true));
+        eprintln!("simulated 1920x1080 BGRA store: whole {whole:.3} ms, damage-only {part:.3} ms (median of 301)");
     }
 
     #[test]

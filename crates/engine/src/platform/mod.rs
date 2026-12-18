@@ -11,7 +11,7 @@
 //! pointer() -> Option<(i32, i32, u8)>                      pointer on the desktop in physical pixels and the buttons held (bit 0 left, bit 1 right); None on Wayland
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
-//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
+//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; Windows and Linux reopen it when the device returns, macOS does not yet
 //! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;
 //!                                                          `area` is polled for the recorded region, `changed` gets each new layout;
 //!                                                          on macOS opened and `set_layout` on the main thread (the UI thread), dropped on any

@@ -5,7 +5,7 @@ use super::{
     compose::texture,
     device::{Gpu, fail},
 };
-use crate::{Error, Result, frame::Rect};
+use crate::{Error, Result, frame::Rect, platform, timeline::SECOND, video::Change};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering::Relaxed},
@@ -13,7 +13,10 @@ use std::sync::{
 use windows::{
     Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
     Graphics::{
-        Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        Capture::{
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem,
+            GraphicsCaptureSession,
+        },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
@@ -39,6 +42,8 @@ use windows::{
 /// Frames the pool holds. More than the callers need, so that a late tick still finds the newest, and one
 /// more than that for the frame that is kept while the screen is read in place.
 const BUFFERS: i32 = 4;
+/// How often the copy path copies the whole picture whatever the regions say.
+const REFRESH: i64 = 5 * SECOND;
 
 #[derive(Clone, Copy)]
 pub(super) enum Item {
@@ -137,9 +142,21 @@ pub(super) struct Capture {
     /// Views of the pool surfaces, which the pool reuses.
     views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     pub screen: Screen,
+    /// Frames report the regions they changed (Windows 11 24H2 and later).
+    regions: bool,
+    /// Regions of the frames taken since the last picture was adopted, in frame coordinates.
+    damage: Vec<Rect>,
+    /// The next picture is a whole new one: the first, after a resize, in a new texture, or when a frame
+    /// reported no regions.
+    whole: bool,
+    /// The part of `screen` (in crop coordinates) that the last picture changed; empty is all of it. The CPU
+    /// path can then leave the rest of its staging texture, which keeps the previous picture, alone.
+    pub dirty: Vec<Rect>,
+    /// When the copy path next copies the whole picture.
+    refresh_at: i64,
 }
 
-fn has(property: &str) -> bool {
+pub(super) fn has(property: &str) -> bool {
     let class = HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession");
     ApiInformation::IsPropertyPresent(&class, &HSTRING::from(property)).unwrap_or(false)
 }
@@ -176,6 +193,10 @@ impl Capture {
         if has("IsBorderRequired") {
             let _ = session.SetIsBorderRequired(false); // refused where the user has not allowed it
         }
+        // ReportOnly adds the changed regions to a frame that still holds the whole picture; ReportAndRender
+        // renders only those regions into the buffer, which would leave the rest of it stale.
+        let regions =
+            has("DirtyRegionMode") && session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly).is_ok();
         if has("MinUpdateInterval") {
             // The default delivers every third refresh of a 144 Hz panel: 48 pictures per second.
             // A tenth of a frame, not 80%: at 80% WGC skipped ~41 of 446 frames on fast motion
@@ -206,11 +227,45 @@ impl Capture {
             held: None,
             views: Vec::new(),
             screen: Screen::new(gpu, size, cpu)?,
+            regions,
+            damage: Vec::new(),
+            whole: true,
+            dirty: Vec::new(),
+            refresh_at: 0,
         })
     }
 
-    /// Takes the newest frame, if any, as the screen. `SourceClosed` ends the recording.
-    pub fn update(&mut self, gpu: &Gpu) -> Result<bool> {
+    /// Remembers what `frame` changed; a frame that reports no regions changed all of it.
+    fn note(&mut self, frame: &Direct3D11CaptureFrame) {
+        // shortcut: more than 64 rectangles count as the whole picture, when a scene needs finer, merge them.
+        let regions = self.regions.then(|| frame.DirtyRegions().ok()).flatten();
+        match regions {
+            Some(list) if (1..=64).contains(&list.Size().unwrap_or(0)) && self.damage.len() < 64 => {
+                let rect = |r: windows::Graphics::RectInt32| Rect {
+                    x: r.X,
+                    y: r.Y,
+                    w: r.Width.max(0) as u32,
+                    h: r.Height.max(0) as u32,
+                };
+                self.damage.extend(list.into_iter().map(rect));
+            }
+            _ => self.whole = true,
+        }
+    }
+
+    /// Sets `dirty` from the regions noted since the last picture: in crop coordinates, cut to `inside`.
+    fn take_dirty(&mut self, (ox, oy): (u32, u32), inside: Rect) {
+        let damage = std::mem::take(&mut self.damage);
+        self.dirty = if std::mem::take(&mut self.whole) {
+            Vec::new()
+        } else {
+            let shifted = damage.iter().map(|r| Rect { x: r.x - ox as i32, y: r.y - oy as i32, ..*r });
+            shifted.filter_map(|r| r.intersect(inside)).collect() // none left: all of it
+        };
+    }
+
+    /// Takes the newest frame, if any, as the screen and says what it changed. `SourceClosed` ends the recording.
+    pub fn update(&mut self, gpu: &Gpu) -> Result<Option<Change>> {
         let err = fail("Capturing the screen");
         // A destroyed window raised no Closed event within seconds on Windows 11 (build 26300).
         let gone = self.window.is_some_and(|w| !unsafe { IsWindow(Some(w)) }.as_bool());
@@ -219,16 +274,17 @@ impl Capture {
         }
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
+            self.note(&frame);
             if let Some(old) = newest.replace(frame) {
                 let _ = old.Close();
             }
         }
-        let Some(frame) = newest else { return Ok(false) };
+        let Some(frame) = newest else { return Ok(None) };
         let content = frame.ContentSize().map_err(&err)?;
         // A minimised window reports an empty picture; the last one stays.
         if content.Width <= 0 || content.Height <= 0 {
             let _ = frame.Close();
-            return Ok(false);
+            return Ok(None);
         }
         if (content.Width, content.Height) != (self.pool_size.Width, self.pool_size.Height) {
             self.pool
@@ -236,6 +292,7 @@ impl Capture {
                 .map_err(&err)?;
             self.pool_size = content;
             self.views.clear();
+            self.whole = true;
         }
         let frame_tex = frame
             .Surface()
@@ -253,7 +310,9 @@ impl Capture {
             (y + size.1).min(content.Height as u32).min(surface.Height),
         );
         let inside = x < right && y < bottom;
+        let part = Rect { x: 0, y: 0, w: right.saturating_sub(x), h: bottom.saturating_sub(y) };
         if let Some(srv) = self.view(gpu, &frame_tex, &surface) {
+            self.take_dirty((x, y), part);
             if inside {
                 self.screen =
                     Screen { tex: frame_tex, srv: Some(srv), size, origin: (x, y), last: (right - 1, bottom - 1) };
@@ -263,7 +322,7 @@ impl Capture {
             } else {
                 let _ = frame.Close();
             }
-            return Ok(true);
+            return Ok(Some(Change::of(size.0, size.1, &self.dirty)));
         }
         // The surface cannot be sampled: copy it into a texture of our own.
         let held = self.held.take();
@@ -272,13 +331,43 @@ impl Capture {
         }
         if held.is_some() || self.screen.size != size {
             self.screen = Screen::new(gpu, size, self.cpu)?;
+            self.whole = true;
+        }
+        self.take_dirty((x, y), part);
+        let change = Change::of(size.0, size.1, &self.dirty);
+        // shortcut: trusts the reported regions for up to REFRESH, a recopy of everything then repairs what
+        // a compositor missed; the change stays as reported so quality does not pulse.
+        let now = platform::now();
+        if now >= self.refresh_at {
+            self.dirty.clear();
+            self.refresh_at = now + REFRESH;
         }
         if inside {
-            let part = D3D11_BOX { left: x, top: y, front: 0, right, bottom, back: 1 };
-            unsafe { gpu.ctx.CopySubresourceRegion(&self.screen.tex, 0, 0, 0, 0, &frame_tex, 0, Some(&part)) };
+            // The texture keeps the previous picture, so the changed boxes are enough.
+            let all = [part];
+            let boxes: &[Rect] = if self.dirty.is_empty() { &all } else { &self.dirty };
+            for r in boxes {
+                let (left, top) = (x + r.x as u32, y + r.y as u32);
+                let src = D3D11_BOX { left, top, front: 0, right: left + r.w, bottom: top + r.h, back: 1 };
+                unsafe {
+                    gpu.ctx.CopySubresourceRegion(
+                        &self.screen.tex,
+                        0,
+                        r.x as u32,
+                        r.y as u32,
+                        0,
+                        &frame_tex,
+                        0,
+                        Some(&src),
+                    )
+                };
+            }
+        } else {
+            self.whole = true; // the texture was not written
+            self.dirty.clear();
         }
         let _ = frame.Close();
-        Ok(true)
+        Ok(Some(if inside { change } else { Change::WHOLE }))
     }
 
     /// A view of a pool surface, or `None` where the surface is to be copied: on the CPU path, or when it

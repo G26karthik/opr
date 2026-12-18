@@ -22,6 +22,7 @@ mod avc;
 mod boxes;
 mod index;
 mod recover;
+mod sps;
 mod trim;
 
 use crate::{

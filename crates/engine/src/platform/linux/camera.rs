@@ -175,40 +175,60 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 /// Opens the camera, reports the outcome, then delivers pictures until told to stop. A camera that
-/// disappears leaves no picture behind: its overlay disappears.
+/// disappears leaves no picture behind, so its overlay disappears, and is reopened when it returns.
 fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Result<()>>) {
-    let opened = (|| {
-        let dev = V4l::with_path(path).map_err(io_error)?;
-        let mode =
-            choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
-        let format = dev.set_format(&v4l::Format::new(mode.w, mode.h, mode.kind.fourcc())).map_err(io_error)?;
-        let kind = [Kind::Nv12, Kind::Yuyv, Kind::Mjpeg].into_iter().find(|k| k.fourcc() == format.fourcc);
-        let kind = kind.ok_or_else(|| Error::Unsupported(format!("the camera switched to {}", format.fourcc)))?;
-        // The frame rate is a request: some drivers keep their own.
-        let _ = dev.set_params(&v4l::video::capture::Parameters::with_fps(mode.fps));
-        let mut stream = Stream::with_buffers(&dev, Type::VideoCapture, 4).map_err(io_error)?;
-        stream.set_timeout(POLL);
-        Ok((stream, kind, format))
-    })();
-    let (mut stream, kind, format) = match opened {
+    let (mut stream, mut kind, mut format) = match open(path) {
         Ok(opened) => opened,
         Err(e) => return drop(ready.send(Err(e))),
     };
     let _ = ready.send(Ok(()));
     while !stop.load(Relaxed) {
-        match stream.next() {
+        let lost = match stream.next() {
             Ok((data, meta)) => {
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
                 if let Some(frame) = picture(kind, data, format.width, format.height, format.stride as usize) {
                     latest.publish(Arc::new(frame));
                 }
+                false
             }
-            Err(e) if e.kind() == ErrorKind::TimedOut => {}
-            Err(_) => break,
+            Err(e) => e.kind() != ErrorKind::TimedOut,
+        };
+        if lost {
+            latest.clear();
+            drop(stream);
+            match reopen(path, stop) {
+                Some(opened) => (stream, kind, format) = opened,
+                None => break,
+            }
         }
     }
     latest.clear();
+}
+
+/// Tries the same device node again every `POLL` until it opens or the camera is closed.
+// shortcut: a camera that returns under another /dev/video node stays closed; match by bus info if users hit it.
+fn reopen(path: &str, stop: &AtomicBool) -> Option<(Stream<'static>, Kind, v4l::Format)> {
+    while !stop.load(Relaxed) {
+        thread::sleep(POLL);
+        if let Ok(opened) = open(path) {
+            return Some(opened);
+        }
+    }
+    None
+}
+
+fn open(path: &str) -> Result<(Stream<'static>, Kind, v4l::Format)> {
+    let dev = V4l::with_path(path).map_err(io_error)?;
+    let mode = choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
+    let format = dev.set_format(&v4l::Format::new(mode.w, mode.h, mode.kind.fourcc())).map_err(io_error)?;
+    let kind = [Kind::Nv12, Kind::Yuyv, Kind::Mjpeg].into_iter().find(|k| k.fourcc() == format.fourcc);
+    let kind = kind.ok_or_else(|| Error::Unsupported(format!("the camera switched to {}", format.fourcc)))?;
+    // The frame rate is a request: some drivers keep their own.
+    let _ = dev.set_params(&v4l::video::capture::Parameters::with_fps(mode.fps));
+    let mut stream = Stream::with_buffers(&dev, Type::VideoCapture, 4).map_err(io_error)?;
+    stream.set_timeout(POLL);
+    Ok((stream, kind, format))
 }
 
 fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<CameraFrame> {
@@ -231,6 +251,22 @@ fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<Cam
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn reopen_keeps_trying_a_missing_camera_until_closed() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let closer = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                thread::sleep(POLL * 3);
+                stop.store(true, Relaxed);
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(reopen("/dev/opr-missing-camera", &stop).is_none());
+        assert!(started.elapsed() >= POLL * 3);
+        closer.join().unwrap();
+    }
 
     fn mode(kind: Kind, w: u32, h: u32, fps: u32) -> Mode {
         Mode { kind, w, h, fps }

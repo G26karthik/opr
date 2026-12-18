@@ -76,6 +76,8 @@ pub struct Canvas {
     stale: Vec<Area>,
     /// One per conversion thread.
     works: Vec<Work>,
+    /// When `set_screen` next converts the whole picture whatever its regions say.
+    refresh_at: i64,
 }
 
 impl Canvas {
@@ -90,6 +92,7 @@ impl Canvas {
             works: (0..std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
                 .map(|_| Work::default())
                 .collect(),
+            refresh_at: 0,
         }
     }
 
@@ -110,6 +113,13 @@ impl Canvas {
         if self.source != (screen.w, screen.h) {
             self.reset(w, h);
             dirty = &[];
+        }
+        // shortcut: trusts the reported regions for up to 5 s, a whole conversion then repairs what a
+        // compositor missed. The caller derives the change from the regions, so quality does not pulse.
+        let now = crate::platform::now();
+        if now >= self.refresh_at {
+            dirty = &[];
+            self.refresh_at = now + 5 * crate::timeline::SECOND;
         }
         for r in if dirty.is_empty() { &whole } else { dirty } {
             let span = |at: i32, len: u32, max: usize| {
@@ -320,6 +330,17 @@ mod tests {
                 assert!(worst == 0, "{w}x{h} {r:?} off by {worst}");
             }
         }
+    }
+
+    #[test]
+    fn whole_refresh_repairs_unreported_changes() {
+        let mut canvas = Canvas::new(8, 8);
+        let one = Rect { x: 0, y: 0, w: 1, h: 1 };
+        let black = picture(&mut canvas, 8, 8, &[0; 8 * 8 * 4], &[], &[]);
+        // Damage that misses the change: the old picture stays until the refresh is due.
+        assert_eq!(picture(&mut canvas, 8, 8, &[255; 8 * 8 * 4], &[one], &[])[63], black[63]);
+        canvas.refresh_at = 0;
+        assert_eq!(picture(&mut canvas, 8, 8, &[255; 8 * 8 * 4], &[one], &[])[63], 235);
     }
 
     #[test]

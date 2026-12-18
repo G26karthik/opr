@@ -15,7 +15,7 @@ use crate::{
     schedule::Scheduler,
     soft::SoftwarePath,
     timeline::{SECOND, Timeline},
-    video::{Camera, Change, VideoPacket, VideoPath, merge},
+    video::{Camera, Change, Nv12Encoder, VideoPacket, VideoPath, merge},
     zoom::Zoom,
 };
 use std::{
@@ -231,9 +231,14 @@ impl Recorder {
         let camera_thread = camera_file.clone().map(|(camera, path)| {
             let shared = shared.clone();
             spawn("camera", move || {
-                if let Err(e) = record_camera(&shared, camera, &path, (quality, fps)) {
-                    shared.warn(&e);
-                }
+                record_camera(
+                    &shared,
+                    camera,
+                    &path,
+                    (quality, fps),
+                    &|size| platform::camera_encoder(size, fps),
+                    &platform::free_space,
+                )
             })
         });
         let recorder = Self { shared, writer: Some(writer), camera: camera_thread };
@@ -305,8 +310,12 @@ impl Recorder {
         self.shared.end();
         let writer = self.writer.take().expect("stop runs once");
         let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")));
-        if let Some(camera) = self.camera.take() {
-            let _ = camera.join();
+        match self.camera.take().map(|camera| join_within(camera, CAMERA_END)) {
+            Some(Some(Err(_))) => self.shared.warn(&Error::platform("The camera file", "internal error")),
+            Some(None) => {
+                self.shared.warn(&Error::platform("The camera file", "it did not finish in time and may be incomplete"))
+            }
+            _ => {}
         }
         let files = files?;
         Ok(Recording { files, warning: lock(&self.shared.warning).take() })
@@ -321,7 +330,7 @@ impl Drop for Recorder {
             let _ = writer.join();
         }
         if let Some(camera) = self.camera.take() {
-            let _ = camera.join();
+            join_within(camera, CAMERA_END);
         }
     }
 }
@@ -696,11 +705,10 @@ impl VideoLoop<'_> {
                 Some(Err(e)) => shared.warn(&e),
                 Some(Ok(Some((x, y, buttons))))
                     if let Some(zoom) = &mut self.zoom
-                        && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons) =>
+                        && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons)
+                        && path.set_view(view) =>
                 {
-                    if path.set_view(view) {
-                        changed = Some(Change::WHOLE);
-                    }
+                    changed = Some(Change::WHOLE);
                 }
                 _ => {}
             }
@@ -725,8 +733,32 @@ impl VideoLoop<'_> {
 
 /// Records the camera alone into a file of its own, on the screen recording's clock. The file starts with the
 /// first camera picture after the clock has begun; its first frame shows at that media time.
-// shortcut: no reopening after a device loss, no replay and no disk-space check; the screen file has them.
-fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality, fps): (Quality, u32)) -> Result<()> {
+///
+/// Whatever ends the file, it is finished and the reason goes to `shared.warn`; the screen recording is never ended
+/// from here. A camera that stops delivering keeps the file open and its last picture on show until pictures return.
+// shortcut: an encoder failure ends the camera file for good (the screen file continues in a new one), a camera that
+// returns in another size is fitted into the first, and the replay holds the screen only.
+fn record_camera(
+    shared: &Shared,
+    camera: Arc<dyn Camera>,
+    path: &Path,
+    quality_fps: (Quality, u32),
+    open_encoder: &dyn Fn((u32, u32)) -> Result<Box<dyn Nv12Encoder>>,
+    free_space: &dyn Fn(&Path) -> Option<u64>,
+) {
+    if let Err(e) = write_camera(shared, camera, path, quality_fps, open_encoder, free_space) {
+        shared.warn(&Error::platform("The camera file", e));
+    }
+}
+
+fn write_camera(
+    shared: &Shared,
+    camera: Arc<dyn Camera>,
+    path: &Path,
+    (quality, fps): (Quality, u32),
+    open_encoder: &dyn Fn((u32, u32)) -> Result<Box<dyn Nv12Encoder>>,
+    free_space: &dyn Fn(&Path) -> Option<u64>,
+) -> Result<()> {
     let deadline = platform::now() + OPEN_TIMEOUT;
     let (w, h) = loop {
         if shared.stop.load(Relaxed) {
@@ -740,7 +772,7 @@ fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let mut video = SoftwarePath::new(CameraFeed::new(camera), platform::camera_encoder((w, h), fps)?, w, h);
+    let mut video = SoftwarePath::new(CameraFeed::new(camera), open_encoder((w, h))?, w, h);
     let track = VideoTrack { w, h, codec: video.codec() };
     let mut mp4 = None;
     let spent = Cell::new(0);
@@ -755,11 +787,28 @@ fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality
     let step = SECOND / fps as i64;
     let mut scheduler = Scheduler::new(quality, (w, h), fps);
     let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
+    let (mut check_space_at, mut picture_at, mut silent) = (0, platform::now(), false);
     let mut run = || -> Result<()> {
         while !shared.stop.load(Relaxed) {
             thread::sleep(Duration::from_nanos(wait as u64));
             wait = step / POLLS;
-            changed = merge(changed, video.update()?);
+            let now = platform::now();
+            if !has_room(path, &mut check_space_at, now, free_space) {
+                shared.warn(&Error::platform(
+                    "The camera file",
+                    "the disk is nearly full, so it ends here; the screen recording goes on",
+                ));
+                break;
+            }
+            let picture = video.update()?;
+            if picture.is_some() {
+                (picture_at, silent) = (now, false);
+            } else if !silent && now - picture_at > CAMERA_SILENCE {
+                silent = true; // once per interruption
+                let why = "no pictures arrive (unplugged or used by another application); the file continues when they return";
+                shared.warn(&Error::platform("The camera", why));
+            }
+            changed = merge(changed, picture);
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
             // Nothing before the first picture: the file starts with it.
             if pts <= last || (last == i64::MIN && changed.is_none()) {
@@ -785,6 +834,36 @@ fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality
 
 /// Keeps enough room to write the index and to leave the system usable.
 const MIN_FREE_SPACE: u64 = 200 << 20;
+
+/// How long a camera may deliver no new picture before it counts as interrupted. A camera that works delivers
+/// at least a few a second even in the dark, and `Latest` hides a picture after 2 s, so 3 s means a real gap.
+const CAMERA_SILENCE: i64 = 3 * SECOND;
+
+/// Whether the volume of `path` has room to go on. It looks at most every 5 s: `next` is the time of the next look.
+fn has_room(path: &Path, next: &mut i64, now: i64, free_space: &dyn Fn(&Path) -> Option<u64>) -> bool {
+    if now < *next {
+        return true;
+    }
+    *next = now + 5 * SECOND;
+    free_space(path).is_none_or(|free| free >= MIN_FREE_SPACE)
+}
+
+/// How long stopping waits for the camera file to finish. Its encoder may hang in a driver; the screen file must not wait
+/// for it. A camera file left behind is finished by its thread later or, if the application ends first, stays without an
+/// index.
+const CAMERA_END: Duration = Duration::from_secs(10);
+
+/// Joins `thread` if it ends within `limit`; otherwise leaves it running and returns None.
+fn join_within<T>(thread: JoinHandle<T>, limit: Duration) -> Option<thread::Result<T>> {
+    let begin = std::time::Instant::now();
+    while !thread.is_finished() {
+        if begin.elapsed() > limit {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Some(thread.join())
+}
 
 /// One output file.
 struct Part {
@@ -963,13 +1042,10 @@ impl<'a> Writer<'a> {
     }
 
     fn check_space(&mut self, now: i64) -> Result<()> {
-        if now < self.check_space_at {
-            return Ok(());
-        }
-        self.check_space_at = now + 5 * SECOND;
-        match platform::free_space(self.output) {
-            Some(free) if free < MIN_FREE_SPACE => Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into()),
-            _ => Ok(()),
+        if has_room(self.output, &mut self.check_space_at, now, &platform::free_space) {
+            Ok(())
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
         }
     }
 }
@@ -987,8 +1063,8 @@ fn part_path(output: &Path, index: usize) -> PathBuf {
 mod tests {
     use super::*;
     use crate::{
-        frame::Layer,
-        video::{FrameHint, PacketSink},
+        frame::{Layer, Nv12, PixelFormat},
+        video::{CameraFrame, FrameHint, Latest, PacketSink},
     };
 
     struct Ready;
@@ -1020,5 +1096,148 @@ mod tests {
             Ok(Box::new(Ready))
         });
         assert!(open_and_wait(&Shared::default(), &open, timeout).is_ok());
+    }
+
+    const H264: &[u8] = include_bytes!("../tests/data/video.h264");
+
+    /// The fixture's first picture with its parameter sets, valid for any camera size.
+    fn key_frame() -> Vec<u8> {
+        let starts = (0..H264.len() - 4).filter(|&i| H264[i..i + 3] == [0, 0, 1]);
+        let slice = starts.filter(|&i| matches!(H264[i + 3] & 31, 1 | 5)).nth(1).unwrap();
+        H264[..slice].to_vec()
+    }
+
+    struct Webcam(Latest);
+
+    impl Camera for Webcam {
+        fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+            self.0.get()
+        }
+    }
+
+    fn picture() -> Arc<CameraFrame> {
+        Arc::new(CameraFrame { format: PixelFormat::Bgra, w: 16, h: 16, stride: 64, data: vec![200; 16 * 64] })
+    }
+
+    /// Writes the fixture's picture for every frame, and fails at frame `fail_at`.
+    struct Fixture {
+        fail_at: usize,
+        times: Arc<Mutex<Vec<i64>>>,
+    }
+
+    impl Nv12Encoder for Fixture {
+        fn encode(&mut self, _: &Nv12, pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+            let mut times = lock(&self.times);
+            if times.len() == self.fail_at {
+                return Err(Error::platform("The encoder", "broke"));
+            }
+            times.push(pts);
+            sink(VideoPacket { pts, key: true, data: key_frame() })
+        }
+
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+
+        fn name(&self) -> String {
+            "fixture".into()
+        }
+    }
+
+    /// A camera file being written on a running clock: the shared state, the media time of every frame, the thread.
+    struct Run {
+        shared: Arc<Shared>,
+        camera: Arc<Webcam>,
+        times: Arc<Mutex<Vec<i64>>>,
+        thread: JoinHandle<()>,
+        path: PathBuf,
+    }
+
+    fn run(name: &str, fail_at: usize, free: impl Fn(&Path) -> Option<u64> + Send + 'static) -> Run {
+        let dir = std::env::temp_dir().join(format!("opr-camera-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.camera.mp4");
+        let shared = Arc::new(Shared::default());
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        let camera = Arc::new(Webcam(Latest::default()));
+        camera.0.publish(picture());
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (shared, camera, times, path) = (shared.clone(), camera.clone(), times.clone(), path.clone());
+            let open = move |_| Ok(Box::new(Fixture { fail_at, times: times.clone() }) as Box<dyn Nv12Encoder>);
+            thread::spawn(move || record_camera(&shared, camera, &path, (Quality::Automatic, 30), &open, &free))
+        };
+        Run { shared, camera, times, thread, path }
+    }
+
+    fn until(done: impl Fn() -> bool) {
+        let begin = std::time::Instant::now();
+        while !done() && begin.elapsed() < Duration::from_secs(30) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(done(), "timed out");
+    }
+
+    fn warning(shared: &Shared) -> Option<String> {
+        lock(&shared.warning).take()
+    }
+
+    #[test]
+    fn a_hung_thread_is_left_behind_after_the_limit() {
+        let (_keep, hang) = std::sync::mpsc::channel::<()>();
+        let hung = thread::spawn(move || {
+            let _ = hang.recv();
+        });
+        let begin = std::time::Instant::now();
+        assert!(join_within(hung, Duration::from_millis(200)).is_none());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        assert_eq!(join_within(thread::spawn(|| 7), Duration::from_secs(5)).unwrap().unwrap(), 7);
+    }
+
+    #[test]
+    fn a_full_disk_ends_the_camera_file_complete_and_leaves_the_recording_running() {
+        let low = Arc::new(AtomicBool::new(false));
+        let free = {
+            let low = low.clone();
+            move |_: &Path| Some(if low.load(Relaxed) { MIN_FREE_SPACE - 1 } else { u64::MAX })
+        };
+        let run = run("full", usize::MAX, free);
+        until(|| lock(&run.times).len() >= 3);
+        low.store(true, Relaxed);
+        run.thread.join().unwrap(); // ends by itself at the next look, at most 5 s later
+        assert!(!run.shared.stop.load(Relaxed), "the recording goes on");
+        assert!(warning(&run.shared).unwrap().contains("disk"));
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+
+    #[test]
+    fn a_camera_that_stops_keeps_its_file_open_warns_once_and_continues_when_pictures_return() {
+        let run = run("gap", usize::MAX, |_| Some(u64::MAX));
+        until(|| lock(&run.times).len() >= 3);
+        run.camera.0.clear();
+        until(|| lock(&run.shared.warning).is_some());
+        assert!(warning(&run.shared).unwrap().contains("camera"));
+        thread::sleep(Duration::from_millis(1200));
+        assert!(warning(&run.shared).is_none(), "one warning per interruption");
+        assert!(!run.thread.is_finished(), "the file stays open");
+        run.camera.0.publish(picture());
+        let back = run.shared.clock(|t, now| t.media_time(now)).flatten().unwrap();
+        until(|| lock(&run.times).last().is_some_and(|&t| t > back));
+        run.shared.end();
+        run.thread.join().unwrap();
+        assert!(lock(&run.times).windows(2).all(|w| w[0] < w[1]), "time never runs backwards");
+        assert!(warning(&run.shared).is_none());
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+
+    #[test]
+    fn an_encoder_error_still_finishes_the_camera_file_and_is_reported() {
+        let run = run("encoder", 3, |_| Some(u64::MAX));
+        run.thread.join().unwrap();
+        assert!(!run.shared.stop.load(Relaxed), "the recording goes on");
+        assert!(warning(&run.shared).unwrap().contains("broke"));
+        assert_eq!(lock(&run.times).len(), 3);
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
     }
 }
