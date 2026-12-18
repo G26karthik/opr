@@ -36,6 +36,10 @@ static FRAME: AtomicU32 = AtomicU32::new(0);
 static DESKTOP: Mutex<()> = Mutex::new(());
 /// The window invalidates only the part the white square moves over, as an application that redraws a little.
 static PARTIAL: AtomicBool = AtomicBool::new(false);
+/// The square stands still. GDI paints a window in pieces that the compositor can take between two of them:
+/// a picture of a moving square can show it half moved (the frame Windows.Graphics.Capture delivers is that
+/// way itself), so a test that looks at one picture lets the square stop first.
+static HOLD: AtomicBool = AtomicBool::new(false);
 
 /// One test at a time may use the desktop: windows of two tests would cover each other.
 fn desktop() -> Option<MutexGuard<'static, ()>> {
@@ -59,6 +63,9 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_TIMER => {
+            if HOLD.load(Relaxed) {
+                return LRESULT(0);
+            }
             let frame = FRAME.fetch_add(1, Relaxed) as i32;
             let mut r = RECT::default();
             let _ = unsafe { GetClientRect(hwnd, &mut r) };
@@ -492,8 +499,12 @@ fn cpu_path_leaves_no_stale_pixels_when_only_a_part_changes() {
     let Some(_desktop) = desktop() else { return };
     let window = TestWindow::open();
     PARTIAL.store(true, Relaxed);
-    let recording = record(&request(Source::Window(window.id()), true), &[], 20, |i| hint(i == 0));
+    let recording = record(&request(Source::Window(window.id()), true), &[], 20, |i| {
+        HOLD.store(i >= 16, Relaxed);
+        hint(i == 0)
+    });
     PARTIAL.store(false, Relaxed);
+    HOLD.store(false, Relaxed);
     let frames = decode(&recording);
     let (w, h) = recording.size;
     let row = (h / 2) as usize * w as usize * 3;
