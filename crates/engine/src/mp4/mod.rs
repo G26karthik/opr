@@ -149,7 +149,8 @@ fn ticks(ns: i64) -> u64 {
 struct Held {
     t: u64,
     key: bool,
-    data: Vec<u8>,
+    /// Its bytes are the tail of the video lane's `data`, after the pending samples.
+    size: u32,
 }
 
 /// Samples waiting for the next fragment.
@@ -158,6 +159,13 @@ struct Lane {
     index: Samples,
     pending: Vec<Sample>,
     data: Vec<u8>,
+}
+
+impl Lane {
+    /// The bytes of the pending samples; `data` may go on with a sample that is not pending yet.
+    fn ready(&self) -> usize {
+        self.pending.iter().map(|s| s.size as usize).sum()
+    }
 }
 
 /// Exists once the first key frame has fixed the stream parameters and the header is on disk.
@@ -254,9 +262,24 @@ impl Mp4Writer {
     /// Packets must arrive with strictly increasing pts; the first must be a key frame.
     pub fn video(&mut self, packet: &VideoPacket) -> Result<()> {
         self.check()?;
-        let (config, data) = match self.video.codec {
-            VideoCodec::H264 => avc::convert(&packet.data).map(|(p, d)| (Config::Avc(p), d))?,
-            VideoCodec::Av1 => av1::convert(&packet.data).map(|(h, d)| (Config::Av1(h), d))?,
+        let mark = self.lanes[0].data.len();
+        let added = self.convert_and_add(packet, mark);
+        if added.is_err() {
+            self.lanes[0].data.truncate(mark); // the sample is not part of the file
+        }
+        added
+    }
+
+    /// Converts straight into the video lane, from `mark` on.
+    fn convert_and_add(&mut self, packet: &VideoPacket, mark: usize) -> Result<()> {
+        let data = &mut self.lanes[0].data;
+        let config = match self.video.codec {
+            VideoCodec::H264 => Config::Avc(avc::convert(&packet.data, data)?),
+            VideoCodec::Av1 => {
+                let (header, sample) = av1::convert(&packet.data)?;
+                data.extend_from_slice(&sample);
+                Config::Av1(header)
+            }
         };
         match &self.started {
             None if !packet.key => return Err(err("the first video packet must be a key frame")),
@@ -266,7 +289,7 @@ impl Mp4Writer {
             }
             Some(_) => {}
         }
-        self.add(packet.pts, packet.key, data)
+        self.add(packet.pts, packet.key, mark)
     }
 
     /// A picture in the form of the file (length-prefixed, no parameter sets), for a writer made by `create_from`.
@@ -275,13 +298,21 @@ impl Mp4Writer {
         if self.started.is_none() {
             return Err(err("not started from another recording"));
         }
-        self.add(pts, key, data)
+        let mark = self.lanes[0].data.len();
+        self.lanes[0].data.extend_from_slice(&data);
+        let added = self.add(pts, key, mark);
+        if added.is_err() {
+            self.lanes[0].data.truncate(mark);
+        }
+        added
     }
 
-    fn add(&mut self, pts: i64, key: bool, data: Vec<u8>) -> Result<()> {
+    /// The picture's bytes are in the video lane from `mark` on.
+    fn add(&mut self, pts: i64, key: bool, mark: usize) -> Result<()> {
         if pts <= self.last_pts {
             return Err(err("video timestamps must increase"));
         }
+        let size = (self.lanes[0].data.len() - mark) as u32; // before a flush moves the bytes
         // The first frame starts at media time 0 whatever its pts. Rounded absolute times keep the
         // durations free of accumulated error.
         let t = self.held.as_ref().map_or(0, |h| ticks(pts).max(h.t + 1));
@@ -292,7 +323,7 @@ impl Mp4Writer {
         if !self.lanes[0].pending.is_empty() && (key || t - self.lanes[0].index.ticks >= FRAGMENT_TICKS) {
             self.flush()?;
         }
-        self.held = Some(Held { t, key, data });
+        self.held = Some(Held { t, key, size });
         self.last_pts = pts;
         Ok(())
     }
@@ -374,8 +405,7 @@ impl Mp4Writer {
     fn commit(&mut self, h: Held, dur: u64) {
         let lane = &mut self.lanes[0];
         let dur = u32::try_from(dur).unwrap_or(u32::MAX);
-        lane.pending.push(Sample { size: h.data.len() as u32, dur, key: h.key });
-        lane.data.extend_from_slice(&h.data);
+        lane.pending.push(Sample { size: h.size, dur, key: h.key });
     }
 
     /// Writes everything pending as one fragment.
@@ -397,17 +427,18 @@ impl Mp4Writer {
         let first = at;
         for (run, &i) in runs.iter_mut().zip(&used) {
             run.offset = at;
-            at += self.lanes[i].data.len() as u32;
+            at += self.lanes[i].ready() as u32;
         }
         let moof = boxes::moof(self.seq + 1, &runs);
         let offsets: Vec<u32> = runs.iter().map(|r| r.offset).collect();
         let head = [&moof[..], &(at - first + 8).to_be_bytes(), b"mdat"].concat();
-        let bufs: Vec<&[u8]> = [&head[..]].into_iter().chain(self.lanes.iter().map(|l| &l.data[..])).collect();
+        let bufs: Vec<&[u8]> = [&head[..]].into_iter().chain(self.lanes.iter().map(|l| &l.data[..l.ready()])).collect();
         if let Err(e) = write_all(&mut *self.out, self.end, &bufs) {
             return Err(self.fail(e));
         }
         for (&i, offset) in used.iter().zip(offsets) {
             let lane = &mut self.lanes[i];
+            let ready = lane.ready();
             let mut at = self.end + u64::from(offset);
             if let Some(log) = &mut self.placed {
                 log.extend(lane.pending.iter().map(|s| {
@@ -417,7 +448,7 @@ impl Mp4Writer {
             }
             lane.index.chunks.push((self.end + u64::from(offset), lane.pending.len() as u32));
             lane.pending.drain(..).for_each(|s| lane.index.push(s));
-            lane.data.clear();
+            lane.data.drain(..ready);
         }
         self.seq += 1;
         self.end += u64::from(at);
