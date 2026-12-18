@@ -197,8 +197,12 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   1.0 / 2.2 / 3.3 % of one core for 1 / 2 / 3 tracks. Linux (Opus) with 3 tracks not run.
 - Capture-time timestamps (branch `next-ts`): measured worse frame spacing (std dev 0.96 ms before, 8-11 ms after) and more
   frames; not merged, under investigation with an A/V-sync measurement.
-- The C: drive filled up during the work; only this project's stale build folders were deleted. WSL Ubuntu no longer starts
-  (E_FAIL); Linux checks run on GitHub CI until it is restarted.
+- Windows: the encoder self-test now checks that a QP16 and a QP40 key frame differ in size; an encoder that ignores the quantiser
+  uses the quality scale. AMD Radeon 780M AMF: 2,219,417 vs 529,911 bytes, so it honours QP. Intel QSV and NVIDIA not available here.
+- Chroma siting (type 0, 1-2-1 horizontal) is on branch `next-win`, not merged: the CPU conversion went from about 0.7 to 4.1 ms per
+  1080p frame; being made faster first.
+- The C: drive filled up during the work; only this project's stale build folders were deleted. WSL stopped starting for a while
+  and recovered by itself.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
