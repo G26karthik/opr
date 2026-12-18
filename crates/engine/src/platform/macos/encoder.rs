@@ -39,7 +39,7 @@ use std::{
 
 /// Frames handed to the encoder and not yet returned. Beyond this `encode` blocks, which is how the
 /// session learns that the encoder is slow.
-const IN_FLIGHT: usize = 3;
+pub const IN_FLIGHT: usize = 3;
 const STALL: Duration = Duration::from_secs(3);
 /// A hardware encoder that has not returned a frame after this long holds it back until it has more.
 const HELD: Duration = Duration::from_millis(250);
@@ -251,6 +251,42 @@ unsafe fn flag(session: &VTCompressionSession, key: &CFString) -> bool {
 impl Nv12Encoder for VideoToolbox {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         debug_assert_eq!((frame.w, frame.h), self.size);
+        self.make_room()?;
+        let buffer = self.buffer_of(frame)?;
+        self.submit(&buffer, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        // SAFETY: an invalid time completes every frame.
+        let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
+        self.drain(sink)?;
+        if status != 0 {
+            return Err(Error::platform("Encoding video", format!("VideoToolbox error {status}")));
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        format!("VideoToolbox H.264 ({})", if self.hardware { "hardware" } else { "software" })
+    }
+}
+
+impl VideoToolbox {
+    /// Encodes a screen picture as it came from ScreenCaptureKit: no copy, the session reads the capture surface.
+    /// It must be 420v at the session's size, which `logic::surface_capture` and the capture's own checks ensure.
+    pub fn encode_surface(
+        &mut self,
+        buffer: &CVPixelBuffer,
+        pts: i64,
+        hint: FrameHint,
+        sink: PacketSink,
+    ) -> Result<()> {
+        self.make_room()?;
+        self.submit(buffer, pts, hint, sink)
+    }
+
+    /// Blocks until the encoder can take another frame.
+    fn make_room(&self) -> Result<()> {
         // Apple's software encoder always holds frames back until it is asked for them.
         if !self.has_room(if self.hardware { HELD } else { Duration::ZERO }) {
             // SAFETY: an invalid time completes every frame.
@@ -259,7 +295,10 @@ impl Nv12Encoder for VideoToolbox {
                 return Err(Error::platform("Encoding video", "the encoder stopped answering"));
             }
         }
-        let buffer = self.buffer_of(frame)?;
+        Ok(())
+    }
+
+    fn submit(&mut self, buffer: &CVPixelBuffer, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         // Per-frame properties; with a frame quantiser the encoder's own rate control is off, so every frame needs one.
         let (force, qp) = (CFBoolean::new(true), CFNumber::new_i32(hint.qp.into()));
         let (mut keys, mut values): (Vec<&CFString>, Vec<&CFType>) = (Vec::new(), Vec::new());
@@ -293,7 +332,7 @@ impl Nv12Encoder for VideoToolbox {
         // SAFETY: the buffer, the dictionary and the handler are valid for the call, and VideoToolbox copies the handler.
         let status = unsafe {
             self.session.encode_frame_with_output_handler(
-                &buffer,
+                buffer,
                 CMTime::new(pts, 1_000_000_000),
                 CMTime::new(1, self.fps),
                 Some(properties.as_opaque()),
@@ -306,20 +345,6 @@ impl Nv12Encoder for VideoToolbox {
             return Err(Error::platform("Encoding video", format!("VideoToolbox error {status}")));
         }
         self.drain(sink)
-    }
-
-    fn finish(&mut self, sink: PacketSink) -> Result<()> {
-        // SAFETY: an invalid time completes every frame.
-        let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
-        self.drain(sink)?;
-        if status != 0 {
-            return Err(Error::platform("Encoding video", format!("VideoToolbox error {status}")));
-        }
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        format!("VideoToolbox H.264 ({})", if self.hardware { "hardware" } else { "software" })
     }
 }
 
