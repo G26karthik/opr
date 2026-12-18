@@ -47,6 +47,11 @@ pub fn can_hide_windows() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Only the Windows GPU path encodes AV1.
+pub fn av1_available() -> bool {
+    false
+}
+
 pub fn check_media() -> Result<()> {
     Ok(())
 }

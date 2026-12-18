@@ -89,6 +89,7 @@ fn record_a_moment() {
         fps: 30,
         cursor: false,
         software: false,
+        codec: Default::default(),
     };
     let output = std::env::temp_dir().join(format!("opr-handles-{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&output);

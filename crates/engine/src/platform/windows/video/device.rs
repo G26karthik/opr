@@ -88,7 +88,7 @@ pub(super) struct Output {
     pub name: String,
 }
 
-fn outputs() -> Result<Vec<Output>> {
+pub(super) fn outputs() -> Result<Vec<Output>> {
     let fail = fail("Listing the displays");
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(&fail)?;
     let mut found = Vec::new();

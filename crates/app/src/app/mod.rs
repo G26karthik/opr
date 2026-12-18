@@ -21,6 +21,7 @@ use crate::{
 use opr_engine::{
     frame::Image,
     platform::{Display, Quality, Resolution, Source},
+    video::VideoCodec,
 };
 use slint::{
     ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
@@ -264,6 +265,8 @@ impl App {
     fn push_recording(&self, s: &Settings) {
         let st = self.state();
         st.set_quality(quality_index(s.quality));
+        st.set_av1_available(opr_engine::platform::av1_available());
+        st.set_av1(s.codec == VideoCodec::Av1);
         if let Quality::Custom(strength) = s.quality {
             st.set_strength(f32::from(strength));
         }
@@ -413,6 +416,7 @@ impl App {
             }
             Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
             Field::SeparateAudio => self.update(|s| s.separate_audio = st.get_separate_audio()),
+            Field::Codec => self.update(|s| s.codec = if st.get_av1() { VideoCodec::Av1 } else { VideoCodec::H264 }),
             Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
             Field::Replay => self.update(|s| s.replay = st.get_replay()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),

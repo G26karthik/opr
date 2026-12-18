@@ -3,7 +3,7 @@
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
 //! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
-//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--codec h264|av1] [--out session.mp4]`, or `session --list` for the IDs. Without
 //! a source the first display is recorded; an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
@@ -17,6 +17,7 @@ use opr_engine::{
     frame::Rect,
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
+    video::VideoCodec,
 };
 use std::{
     io::BufRead,
@@ -33,6 +34,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let (mut source, mut camera, mut microphone) = (None, None, None);
+    let mut codec = VideoCodec::H264;
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let (mut resolution, mut audio_bitrate, mut separate_audio) = (Resolution::Automatic, None, false);
@@ -76,6 +78,13 @@ fn run() -> Result<(), String> {
             "--out" => output = value()?.into(),
             "--replay" => replay = Duration::from_secs(value()?.parse().map_err(|e| format!("{e}"))?),
             "--software" => software = true,
+            "--codec" => {
+                codec = match value()?.as_str() {
+                    "h264" => VideoCodec::H264,
+                    "av1" => VideoCodec::Av1,
+                    other => return Err(format!("unknown codec {other}")),
+                }
+            }
             "--separate-audio" => separate_audio = true,
             other => return Err(format!("unknown argument {other}")),
         }
@@ -86,7 +95,7 @@ fn run() -> Result<(), String> {
             Source::Display(platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id)
         }
     };
-    let request = VideoRequest { source, quality, resolution, fps, cursor: false, software };
+    let request = VideoRequest { source, quality, resolution, fps, cursor: false, software, codec };
     let config = Config {
         output,
         fps,

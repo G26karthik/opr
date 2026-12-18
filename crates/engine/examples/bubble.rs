@@ -174,6 +174,7 @@ mod driver {
                 fps: 30,
                 cursor: false,
                 software: false,
+                codec: Default::default(),
             };
             let config = Config {
                 output: self.out.clone().into(),

@@ -129,8 +129,15 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         })
     };
     let asked = Arc::new(AtomicU32::new(0));
-    let request =
-        VideoRequest { source: Source::Display(display.id), quality, resolution, fps, cursor: false, software: false };
+    let request = VideoRequest {
+        source: Source::Display(display.id),
+        quality,
+        resolution,
+        fps,
+        cursor: false,
+        software: false,
+        codec: Default::default(),
+    };
     let config = Config {
         output: output.clone(),
         fps,

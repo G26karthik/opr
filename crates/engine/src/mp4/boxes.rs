@@ -78,13 +78,18 @@ pub(super) fn rescale(v: u64, from: u32, to: u32) -> u64 {
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
+/// The compatible brand that names the video codec of a file.
+const BRANDS: [&[u8; 4]; 2] = [b"avc1", b"av01"];
+
 /// ftyp and the reserved box, which makes the file recognisable as ours.
-fn preamble() -> Vec<u8> {
+fn preamble(brand: &[u8; 4]) -> Vec<u8> {
     let mut o = Vec::new();
     bx(&mut o, b"ftyp", |o| {
         o.extend_from_slice(b"isom");
         put(o, &[0x200]);
-        o.extend_from_slice(b"isomiso5avc1mp41");
+        o.extend_from_slice(b"isomiso5");
+        o.extend_from_slice(brand);
+        o.extend_from_slice(b"mp41");
     });
     bx(&mut o, b"free", |o| o.extend_from_slice(&MAGIC));
     o
@@ -92,17 +97,18 @@ fn preamble() -> Vec<u8> {
 
 /// Everything a player needs to read the fragments that follow.
 pub fn header(tracks: &[Track]) -> Vec<u8> {
-    [preamble(), moov(tracks, None)].concat()
+    let av1 = tracks.first().is_some_and(|t| t.entry.get(4..8) == Some(b"av01"));
+    [preamble(BRANDS[usize::from(av1)]), moov(tracks, None)].concat()
 }
 
 /// True if `b` starts like a file that finish has not completed.
 pub fn is_unfinished(b: &[u8]) -> bool {
-    b.starts_with(&preamble())
+    BRANDS.iter().any(|brand| b.starts_with(&preamble(brand)))
 }
 
 /// True if `b` starts like a file that finish has completed.
 pub fn is_finished(b: &[u8]) -> bool {
-    b.get(..FTYP_LEN as usize) == preamble().get(..FTYP_LEN as usize)
+    BRANDS.iter().any(|brand| b.get(..FTYP_LEN as usize) == preamble(brand).get(..FTYP_LEN as usize))
         && b.get(FTYP_LEN as usize + 4..).is_some_and(|r| r.starts_with(b"mdat"))
 }
 
@@ -298,14 +304,23 @@ pub fn moof(seq: u32, runs: &[Run]) -> Vec<u8> {
 }
 
 pub fn avc1(w: u16, h: u16, avcc: &[u8]) -> Vec<u8> {
+    visual(b"avc1", b"avcC", w, h, avcc)
+}
+
+/// `av1c` is the body of the `av1C` box.
+pub fn av01(w: u16, h: u16, av1c: &[u8]) -> Vec<u8> {
+    visual(b"av01", b"av1C", w, h, av1c)
+}
+
+fn visual(kind: &[u8; 4], config_kind: &[u8; 4], w: u16, h: u16, config: &[u8]) -> Vec<u8> {
     let mut o = Vec::new();
-    bx(&mut o, b"avc1", |o| {
+    bx(&mut o, kind, |o| {
         put(o, &[0, 1, 0, 0, 0, 0]);
         put(o, &[u32::from(w) << 16 | u32::from(h), 0x0048_0000, 0x0048_0000, 0]);
         o.extend_from_slice(&1u16.to_be_bytes());
         o.extend_from_slice(&[0; 32]);
         put(o, &[0x0018_ffff]);
-        bx(o, b"avcC", |o| o.extend_from_slice(avcc));
+        bx(o, config_kind, |o| o.extend_from_slice(config));
         // BT.709 primaries, transfer and matrix, limited range.
         bx(o, b"colr", |o| {
             o.extend_from_slice(b"nclx");

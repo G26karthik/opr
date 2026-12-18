@@ -4,6 +4,7 @@
 //!
 //! OPR_OFFLINE_OUT is the path prefix of the output files (.h264, .pts, .csv), OPR_OFFLINE_ENCODER is
 //! `amd`, `nvidia` or `soft`, OPR_OFFLINE_QUALITY is `compact`, `automatic`, `high` or `maximum`.
+//! OPR_OFFLINE_CODEC=av1 (hardware only) writes an AV1 stream with OBU framing into the .h264 file.
 
 use super::*;
 use crate::{
@@ -11,7 +12,7 @@ use crate::{
     platform::Quality,
     schedule::Scheduler,
     soft::SoftwarePath,
-    video::{CpuCapture, VideoPacket},
+    video::{CpuCapture, VideoCodec, VideoPacket},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -99,10 +100,10 @@ fn adapter(vendor: u32) -> Option<IDXGIAdapter1> {
         .find(|a| unsafe { a.GetDesc1() }.unwrap().VendorId == vendor)
 }
 
-fn hardware(vendor: u32, pending: Pending) -> Hardware {
+fn hardware(vendor: u32, pending: Pending, codec: VideoCodec) -> Hardware {
     let adapter = adapter(vendor).expect("there is an adapter of this vendor");
     let gpu = Gpu::on(&adapter).unwrap();
-    let mut encoder = Encoder::open(Some(&gpu), SIZE, FPS, false).unwrap();
+    let mut encoder = Encoder::open(Some(&gpu), codec, SIZE, FPS, false).unwrap();
     encoder.test().unwrap();
     let composer = Composer::new(&gpu, SIZE).unwrap();
     let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -126,10 +127,12 @@ fn offline() {
         "maximum" => Quality::Maximum,
         other => panic!("quality {other}"),
     };
+    let codec =
+        if std::env::var("OPR_OFFLINE_CODEC").is_ok_and(|c| c == "av1") { VideoCodec::Av1 } else { VideoCodec::H264 };
     let pending = Pending::default();
     let mut path: Box<dyn VideoPath> = match var("OPR_OFFLINE_ENCODER").as_str() {
-        "amd" => Box::new(hardware(0x1002, pending.clone())),
-        "nvidia" => Box::new(hardware(0x10DE, pending.clone())),
+        "amd" => Box::new(hardware(0x1002, pending.clone(), codec)),
+        "nvidia" => Box::new(hardware(0x10DE, pending.clone(), codec)),
         "soft" => {
             let encoder = cpu::SoftMft::open(SIZE, FPS).unwrap();
             Box::new(SoftwarePath::new(Feed(pending.clone()), encoder, SIZE.0, SIZE.1))
@@ -187,7 +190,7 @@ fn offline() {
 #[test]
 fn the_quantiser_changes_the_size() {
     init_com();
-    for which in ["amd", "soft"] {
+    for which in ["amd", "av1", "soft"] {
         let pending = Pending::default();
         let mut path: Box<dyn VideoPath> = match which {
             "soft" => {
@@ -198,7 +201,12 @@ fn the_quantiser_changes_the_size() {
                 println!("no AMD adapter: not tested");
                 continue;
             }
-            _ => Box::new(hardware(0x1002, pending.clone())),
+            "av1" if !adapter(0x1002).and_then(|a| Gpu::on(&a).ok()).is_some_and(|gpu| encode::has_av1(&gpu)) => {
+                println!("no AV1 encoder: not tested");
+                continue;
+            }
+            "av1" => Box::new(hardware(0x1002, pending.clone(), VideoCodec::Av1)),
+            _ => Box::new(hardware(0x1002, pending.clone(), VideoCodec::H264)),
         };
         let mut x = 0x9E37_79B9u32;
         *pending.borrow_mut() = Some(

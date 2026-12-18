@@ -187,7 +187,7 @@ mod tests {
     const FRAME: i64 = SECOND / 25;
 
     fn track() -> VideoTrack {
-        VideoTrack { w: 96, h: 64 }
+        VideoTrack { w: 96, h: 64, codec: Default::default() }
     }
 
     fn aac() -> AudioTrack {
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn a_new_stream_starts_an_empty_ring() {
         let mut ring = filled(10, usize::MAX, 5, 25, 100, false);
-        ring.begin(VideoTrack { w: 32, h: 32 });
+        ring.begin(VideoTrack { w: 32, h: 32, codec: Default::default() });
         assert!(ring.clip().is_err());
         assert_eq!(ring.bytes, 0);
     }

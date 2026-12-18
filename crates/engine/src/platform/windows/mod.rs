@@ -17,7 +17,7 @@ pub use shell::{
     single_instance,
 };
 pub use sources::{displays, screenshot, source_rect, windows};
-pub use video::open_video;
+pub use video::{av1_available, open_video};
 
 use std::{
     cell::RefCell,
