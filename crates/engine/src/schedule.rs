@@ -53,6 +53,8 @@ pub struct Scheduler {
     easy_steps: f64,
     now: i64,
     last_change: i64,
+    /// Whether the newest frame's bits count toward the debts.
+    counted: bool,
     last_frame: Option<i64>,
     last_key: i64,
     /// Frames since the last key frame, and how many there may be: seeking decodes all of them, so
@@ -85,6 +87,7 @@ impl Scheduler {
             easy_steps,
             now: 0,
             last_change: 0,
+            counted: true,
             last_frame: None,
             last_key: 0,
             gop: 0,
@@ -100,19 +103,19 @@ impl Scheduler {
     }
 
     /// `now` is media time. Returns `None` when the tick needs no frame.
-    pub fn tick(&mut self, now: i64, changed: bool) -> Option<FrameHint> {
+    pub fn tick(&mut self, now: i64, screen: bool, camera: bool) -> Option<FrameHint> {
         let seconds = (now - self.now) as f64 / 1e9;
         self.debt = (self.debt - self.cap * seconds).max(0.0);
         self.easy_debt = (self.easy_debt - self.cap * EASY * seconds).max(0.0);
         self.now = now;
-        if changed {
+        if screen {
             self.last_change = now;
         }
         let key = self.last_frame.is_none() || self.gop >= self.max_gop || now - self.last_key >= MAX_GOP;
         let settled = now - self.last_change >= SETTLE;
         let refine = settled && self.last_qp > self.base_qp;
         let due = self.last_frame.is_none_or(|t| now - t >= MAX_GAP);
-        if !(changed || refine || due) {
+        if !(screen || camera || refine || due) {
             return None;
         }
         self.last_frame = Some(now);
@@ -130,11 +133,16 @@ impl Scheduler {
             steps(self.debt, self.cap).min(MAX_PENALTY) + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
         };
         self.last_qp = self.base_qp + penalty as u8;
+        // A camera-only frame is the camera's cost, not a sign of heavy screen change.
+        self.counted = screen || !camera;
         Some(FrameHint { key, qp: self.last_qp })
     }
 
     /// Reports the size of every encoded packet.
     pub fn spent(&mut self, bytes: usize) {
+        if !self.counted {
+            return;
+        }
         // A debt beyond the last step would only keep the quality down long after the heavy change has ended.
         let most = |limit: f64, steps: f64| limit * (BURST + (steps + 1.0) / 3.0);
         let (bits, easy) = (bytes as f64 * 8.0, self.cap * EASY);
@@ -158,13 +166,33 @@ mod tests {
         let mut frames = Vec::new();
         for i in 0..seconds * 30 {
             let now = i * 33_333_333;
-            if let Some(hint) = s.tick(now, changed(now)) {
+            if let Some(hint) = s.tick(now, changed(now), false) {
                 let bits = size(&s, hint);
                 s.spent((bits / 8.0) as usize);
                 frames.push((now / MS, hint, bits / s.cap));
             }
         }
         frames
+    }
+
+    #[test]
+    fn a_camera_neither_holds_back_the_sharp_pass_nor_lowers_the_screen_quality() {
+        // Heavy screen change for 2 s raises the QP; then only the camera changes, at every tick,
+        // with big frames. The screen must still settle and be refined at the base QP, and stay there.
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+        let mut after = Vec::new();
+        for i in 0..150 {
+            let now = i * 33_333_333;
+            let screen = i < 60;
+            if let Some(hint) = s.tick(now, screen, !screen) {
+                s.spent((s.cap / 30.0 * 4.0 / 8.0) as usize);
+                if !screen {
+                    after.push((now / MS - 2000, hint.qp));
+                }
+            }
+        }
+        assert!(after.iter().any(|&(_, qp)| qp > s.base_qp), "the heavy change raised the QP first");
+        assert!(after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp == s.base_qp), "{after:?}");
     }
 
     #[test]
@@ -177,7 +205,7 @@ mod tests {
                 let arrival = (i * distance + (i * 7919) % jitter) * 1000;
                 if arrival >= now + s.rest(now) {
                     now = arrival;
-                    s.tick(now, true).unwrap();
+                    s.tick(now, true, false).unwrap();
                     recorded.push(now / 1000);
                 }
             }

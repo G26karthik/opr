@@ -156,7 +156,7 @@ fn offline() {
         }
         path.update().unwrap();
         let pts = tick * 1_000_000_000 / i64::from(FPS);
-        if let Some(hint) = scheduler.tick(pts, changed) {
+        if let Some(hint) = scheduler.tick(pts, changed, false) {
             path.encode(&[], pts, hint, &mut sink).unwrap();
             scheduler.spent(spent.take());
             hints.push(hint);

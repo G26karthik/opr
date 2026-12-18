@@ -512,7 +512,8 @@ impl VideoLoop<'_> {
         let (mut layout_version, mut camera_version) = (0, 0);
         let mut layers = Vec::new();
         let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
-        let mut changed = true;
+        // The camera changes almost every frame; only screen changes hold back the sharp pass.
+        let (mut changed, mut camera_changed) = (true, false);
         let mut wait = 0;
         while !shared.stop.load(Relaxed) {
             thread::sleep(Duration::from_nanos(wait as u64));
@@ -536,7 +537,11 @@ impl VideoLoop<'_> {
                         camera_version = version;
                         layers.extend(renderer.render(&frame.view()));
                     }
-                    changed |= had_layer || !layers.is_empty();
+                    if moved || layers.is_empty() {
+                        changed |= had_layer || !layers.is_empty();
+                    } else {
+                        camera_changed = true;
+                    }
                 }
             }
 
@@ -547,7 +552,7 @@ impl VideoLoop<'_> {
             if pts <= self.last_pts {
                 continue;
             }
-            if let Some(hint) = scheduler.tick(pts, changed) {
+            if let Some(hint) = scheduler.tick(pts, changed, camera_changed) {
                 let begin = platform::now();
                 path.encode(&layers, pts, hint, &mut sink)?;
                 let busy = platform::now() - begin;
@@ -556,7 +561,7 @@ impl VideoLoop<'_> {
                 scheduler.spent(spent.take());
                 shared.frames.fetch_add(1, Relaxed);
                 self.last_pts = pts;
-                changed = false;
+                (changed, camera_changed) = (false, false);
             }
         }
         path.finish(&mut sink)
