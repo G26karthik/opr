@@ -196,6 +196,9 @@ impl App {
             }
         }
         self.apply_shortcuts();
+        if portal {
+            self.desktop_shortcuts();
+        }
         if let Err(e) = opr_engine::platform::check_media() {
             self.notice(&format!(
                 "Recording is not possible: {e}. Install the Media Feature Pack from Windows optional features."
@@ -304,6 +307,7 @@ impl App {
         st.set_reduce_echo(s.reduce_echo);
         st.set_pointer(s.pointer);
         st.set_click_zoom(s.click_zoom);
+        st.set_desktop_shortcuts(s.desktop_shortcuts);
         st.set_replay(s.replay);
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
@@ -424,6 +428,10 @@ impl App {
             Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
             Field::Pointer => self.update(|s| s.pointer = st.get_pointer()),
             Field::ClickZoom => self.update(|s| s.click_zoom = st.get_click_zoom()),
+            Field::DesktopShortcuts => {
+                self.update(|s| s.desktop_shortcuts = st.get_desktop_shortcuts());
+                self.desktop_shortcuts();
+            }
             Field::Replay => self.update(|s| s.replay = st.get_replay()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
             Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),

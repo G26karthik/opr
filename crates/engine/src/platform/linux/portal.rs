@@ -11,6 +11,7 @@ use crate::{
 };
 use ashpd::desktop::{
     PersistMode, Session,
+    global_shortcuts::{GlobalShortcuts, NewShortcut},
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
 use futures_core::Stream;
@@ -58,6 +59,65 @@ static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
 pub fn keep_portal_choice(path: PathBuf) {
     *TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = recall(&path);
     let _ = TOKEN_FILE.set(path);
+}
+
+/// Asks the desktop's GlobalShortcuts portal for `shortcuts`: (id, description, preferred trigger in
+/// the XDG notation, such as `CTRL+ALT+r`). The desktop may show a dialog and bind other keys or
+/// none. `bound` gets the (id, keys as the desktop describes them) pairs; then `pressed` runs on a
+/// thread of its own with the id of every press, for as long as the program runs. Fails only when
+/// that thread cannot start.
+/// shortcut: keys changed later in the desktop's settings are not reported back, so the hint shown
+/// may go stale until the next start.
+pub fn bind_shortcuts(
+    shortcuts: Vec<(String, String, Option<String>)>,
+    bound: impl FnOnce(Result<Vec<(String, String)>>) + Send + 'static,
+    pressed: impl Fn(&str) + Send + 'static,
+) -> Result<()> {
+    let mut bound = Some(bound);
+    thread::Builder::new().name("opr-shortcuts".into()).spawn(move || {
+        let outcome = pollster::block_on(listen(&shortcuts, &mut bound, &pressed));
+        if let (Err(e), Some(bound)) = (outcome, bound.take()) {
+            bound(Err(shortcut_error(e)));
+        }
+    })?;
+    Ok(())
+}
+
+async fn listen(
+    shortcuts: &[(String, String, Option<String>)],
+    bound: &mut Option<impl FnOnce(Result<Vec<(String, String)>>)>,
+    pressed: &impl Fn(&str),
+) -> ashpd::Result<()> {
+    let portal = GlobalShortcuts::new().await?;
+    // Subscribed before binding so that no press is lost in between.
+    let mut presses = pin!(portal.receive_activated().await?);
+    let session = portal.create_session(Default::default()).await?;
+    let wanted: Vec<_> = shortcuts
+        .iter()
+        .map(|(id, what, keys)| NewShortcut::new(id.as_str(), what.as_str()).preferred_trigger(keys.as_deref()))
+        .collect();
+    let response = portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
+    let keys = response.shortcuts().iter().map(|s| (s.id().to_owned(), s.trigger_description().to_owned())).collect();
+    if let Some(bound) = bound.take() {
+        bound(Ok(keys));
+    }
+    while let Some(press) = std::future::poll_fn(|cx| presses.as_mut().poll_next(cx)).await {
+        pressed(press.shortcut_id());
+    }
+    drop(session);
+    Ok(())
+}
+
+fn shortcut_error(e: ashpd::Error) -> Error {
+    match e {
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
+            Error::platform("Asking the desktop for global shortcuts", "the dialog was closed")
+        }
+        ashpd::Error::PortalNotFound(_) => {
+            Error::Unsupported("this desktop offers no global shortcuts to applications".into())
+        }
+        e => Error::platform("Asking the desktop for global shortcuts", e),
+    }
 }
 
 /// Whether a choice is kept, so the dialog would not show.

@@ -95,6 +95,9 @@ pub struct Settings {
     pub pointer: bool,
     /// Zoom the recording in where the left button is pressed, following the pointer. Off unless asked.
     pub click_zoom: bool,
+    /// Wayland: ask the desktop's portal for the start, pause and camera shortcuts. Off unless asked,
+    /// as the desktop may show a dialog.
+    pub desktop_shortcuts: bool,
     /// Keep the last 30 seconds of the recording, to save on a shortcut.
     pub replay: bool,
     pub folder: Option<PathBuf>,
@@ -130,6 +133,7 @@ impl Default for Settings {
             reduce_echo: false,
             pointer: false,
             click_zoom: false,
+            desktop_shortcuts: false,
             replay: false,
             folder: None,
             cursor: true,
@@ -293,6 +297,7 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"pointer": true}"#).unwrap();
         assert!(Settings::load(&dir).pointer);
         assert!(!old.click_zoom, "click zoom is opt-in");
+        assert!(!old.desktop_shortcuts, "asking the desktop for shortcuts is opt-in");
         assert_eq!(old.codec, VideoCodec::H264, "AV1 is opt-in");
         fs::write(dir.join("settings.json"), r#"{"codec": "Av1"}"#).unwrap();
         assert_eq!(Settings::load(&dir).codec, VideoCodec::Av1);

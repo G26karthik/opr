@@ -12,7 +12,7 @@ mod x11;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use opus::aac_encoder;
-pub use portal::keep_portal_choice;
+pub use portal::{bind_shortcuts, keep_portal_choice};
 pub use x11::copy_file;
 
 use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};

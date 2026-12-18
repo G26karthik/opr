@@ -328,7 +328,12 @@ export component Settings inherits VerticalLayout {
                 Button { text: "Apply"; accessible-label: "Apply " + name; cross-axis-self-alignment: center; clicked => { State.apply-preset(i); } }
                 IconButton { glyph: Glyph.trash; label: "Delete " + name; cross-axis-self-alignment: center; clicked => { State.delete-preset(i); } }
             }
-            if !State.portal: Heading { text: "Shortcuts"; }
+            Heading { text: "Shortcuts"; }
+            if State.portal: Row {
+                label: "Ask the desktop for global shortcuts";
+                help: "Asks your desktop for keys to start or stop, pause and show the camera. It may show a dialog and choose other keys; the start key then shows under the record button.";
+                Switch { label: "Ask the desktop for global shortcuts"; checked <=> State.desktop-shortcuts; cross-axis-self-alignment: center; toggled => { State.edited(Field.desktop-shortcuts); } }
+            }
             for label[i] in State.portal ? [] : ["Start or stop recording", "Pause or resume", "Show or hide the camera", "Save the replay"]: Row {
                 label: label;
                 help: State.shortcut-problems[i];
