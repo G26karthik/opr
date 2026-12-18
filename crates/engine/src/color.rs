@@ -57,34 +57,65 @@ pub fn bgra_to_nv12(
     left: bool,
 ) {
     let first = if left { 4 } else { 0 };
-    for (r, luma) in y.chunks_mut(stride).take(h).enumerate() {
-        let row = &src[r * src_stride + first..][..w * 4];
-        let mut gray = YuvGrayImageMut {
-            y_plane: BufferStoreMut::Borrowed(&mut luma[..w]),
-            y_stride: w as u32,
-            width: w as u32,
-            height: 1,
-        };
-        bgra_to_yuv400(&mut gray, row, w as u32 * 4, YuvRange::Limited, YuvStandardMatrix::Bt709)
-            .expect("the buffers cover w pixels");
+    let mut sums = vec![0u32; 2 * (w + 2)];
+    // Bands of rows, so the rows luma has just read are still in cache when chroma reads them.
+    for top in (0..h).step_by(32) {
+        let rows = 32.min(h - top);
+        luma(&src[top * src_stride + first..], src_stride, (w, rows), &mut y[top * stride..], stride);
+        for (r, out) in uv[top / 2 * stride..].chunks_mut(stride).take(rows / 2).enumerate() {
+            let (a, b) = (&src[(top + 2 * r) * src_stride..], &src[(top + 2 * r + 1) * src_stride..]);
+            chroma_row(a, b, first, &mut out[..w], &mut sums);
+        }
     }
-    // shortcut: scalar chroma, about 3 ms per 1080p frame over the old SIMD pass (release, one thread); vectorise if it shows in profiles.
-    // Both rows added up first, so the pass below is plain arithmetic the compiler can vectorise.
-    let mut rows = vec![0u16; first + w * 4];
-    for (r, out) in uv.chunks_mut(stride).take(h / 2).enumerate() {
-        let (a, b) = (&src[2 * r * src_stride..], &src[(2 * r + 1) * src_stride..]);
-        for (d, (a, b)) in rows.iter_mut().zip(a.iter().zip(b)) {
-            *d = *a as u16 + *b as u16;
-        }
-        for (k, d) in out[..w].as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let at = first + k * 8;
-            let near = if k == 0 { at.saturating_sub(4) } else { at - 4 };
-            let sum = |c: usize| rows[near + c] as i32 + 2 * rows[at + c] as i32 + rows[at + 4 + c] as i32;
-            let bgr = [sum(0), sum(1), sum(2)];
-            for (c, v) in d.iter_mut().enumerate() {
-                *v = (128 + ((weigh(c + 1, bgr) + (1 << 18)) >> 19)) as u8;
-            }
-        }
+}
+
+/// `yuv` skips a last row that is shorter than its stride, so that row goes on its own.
+fn luma(src: &[u8], src_stride: usize, (w, h): (usize, usize), y: &mut [u8], stride: usize) {
+    let gray = |src: &[u8], src_stride: usize, y: &mut [u8], stride: usize, h: usize| {
+        let mut plane = YuvGrayImageMut {
+            y_plane: BufferStoreMut::Borrowed(y),
+            y_stride: stride as u32,
+            width: w as u32,
+            height: h as u32,
+        };
+        bgra_to_yuv400(&mut plane, src, src_stride as u32, YuvRange::Limited, YuvStandardMatrix::Bt709)
+            .expect("the buffers cover w pixels of h rows");
+    };
+    let (body, last) = ((h - 1) * stride, (h - 1) * src_stride);
+    gray(src, src_stride, &mut y[..body], stride, h - 1);
+    gray(&src[last..last + w * 4], w * 4, &mut y[body..body + w], w, 1);
+}
+
+/// One row of chroma samples from a pair of source rows. The first four bytes of a row are the pixel
+/// left of the first sample's column (that column itself when `first` is 0, which repeats it). Colour
+/// channels sit two to a 16-bit lane of a 32-bit word, so adding whole pixels needs no unpacking:
+/// a sum of 16 weights of 255 is 4080, and the mask lets the compiler use 16-bit multiplies.
+/// `sums` is scratch of at least `2 * (w + 2)` words.
+fn chroma_row(a: &[u8], b: &[u8], first: usize, out: &mut [u8], sums: &mut [u32]) {
+    const LANES: u32 = 0x00FF_00FF;
+    let w = out.len();
+    let (br, ga) = sums[..2 * (w + 2)].split_at_mut(w + 2);
+    let px = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+    let (ca, cb) = (a[first..][..w * 4].as_chunks::<4>().0, b[first..][..w * 4].as_chunks::<4>().0);
+    for (((br, ga), pa), pb) in br[1..].iter_mut().zip(&mut ga[1..]).zip(ca).zip(cb) {
+        let (pa, pb) = (u32::from_le_bytes(*pa), u32::from_le_bytes(*pb));
+        *br = (pa & LANES) + (pb & LANES);
+        *ga = (pa >> 8 & LANES) + (pb >> 8 & LANES);
+    }
+    (br[0], ga[0]) = if first > 0 {
+        let (pa, pb) = (px(a), px(b));
+        ((pa & LANES) + (pb & LANES), (pa >> 8 & LANES) + (pb >> 8 & LANES))
+    } else {
+        (br[1], ga[1])
+    };
+    let (br, ga) = (br.as_chunks::<2>().0, ga.as_chunks::<2>().0);
+    for (((d, x), nx), (y, ny)) in
+        out.as_chunks_mut::<2>().0.iter_mut().zip(br).zip(&br[1..]).zip(ga.iter().zip(&ga[1..]))
+    {
+        let (x, y) = (x[0] + 2 * x[1] + nx[0], y[0] + 2 * y[1] + ny[0]);
+        let bgr = [(x & 0xFFF) as i32, (y & 0xFFF) as i32, (x >> 16 & 0xFFF) as i32];
+        d[0] = (128 + ((weigh(1, bgr) + (1 << 18)) >> 19)) as u8;
+        d[1] = (128 + ((weigh(2, bgr) + (1 << 18)) >> 19)) as u8;
     }
 }
 
@@ -125,6 +156,40 @@ impl Inverse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sample k sits on column 2k with weights 1,2,1 across and a plain average down; the picture's left edge repeats.
+    #[test]
+    fn chroma_matches_the_plain_formula_with_and_without_left_context() {
+        let (w, h, stride) = (22, 6, 22 * 4 + 12);
+        let src: Vec<u8> = (0..stride * h).map(|i| (i * 7 + i / 5 * 13) as u8).collect();
+        for left in [false, true] {
+            let (mut y, mut uv) = (vec![0; w * h], vec![0; w * h / 2]);
+            bgra_to_nv12(&src, stride, (w, h), Planes { y: &mut y, uv: &mut uv, stride: w }, left);
+            for (r, row) in uv.chunks(w).enumerate() {
+                for (k, d) in row.chunks(2).enumerate() {
+                    let at = |row: usize, col: isize| {
+                        let col = (col.max(if left { -1 } else { 0 }) + isize::from(left)) as usize;
+                        let p = &src[row * stride + col * 4..][..3];
+                        [p[0] as i32, p[1] as i32, p[2] as i32]
+                    };
+                    let mut sum = [0; 3];
+                    for (dc, wt) in [(-1, 1), (0, 2), (1, 1)] {
+                        for row in [2 * r, 2 * r + 1] {
+                            let p = at(row, 2 * k as isize + dc);
+                            (0..3).for_each(|c| sum[c] += wt * p[c]);
+                        }
+                    }
+                    for (i, d) in d.iter().enumerate() {
+                        assert_eq!(
+                            *d as i32,
+                            128 + ((weigh(i + 1, sum) + (1 << 18)) >> 19),
+                            "left {left} row {r} sample {k} plane {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn convert(b: u8, g: u8, r: u8) -> [u8; 3] {
         let src = [[b, g, r, 255]; 4].concat();
