@@ -1,4 +1,5 @@
-//! Opt-in pointer log: `<recording>.pointer.csv` beside the recording, the base for click zoom.
+//! The pointer during a recording: drives click zoom, and the opt-in log `<recording>.pointer.csv`
+//! beside the recording. The log keeps the unzoomed position: in pixels of the whole output picture.
 //!
 //! Plain CSV, one row per change, header `t_ms,event,x,y`:
 //! - `t_ms` is media time in milliseconds, the clock the video timestamps use. Paused time is not
@@ -79,40 +80,54 @@ impl<W: Write> Log<W> {
     }
 }
 
-/// The log of one recording: reads the pointer and maps it onto the captured source.
+/// Reads the pointer of one recording, maps it onto the captured source and logs it if asked.
 pub struct Pointer {
-    log: Log<BufWriter<File>>,
+    log: Option<Log<BufWriter<File>>>,
     source: Source,
     rect: Option<Rect>,
     refreshed: i64,
 }
 
 impl Pointer {
-    pub fn create(path: &Path, source: Source) -> Result<Self> {
-        let log = Log::new(BufWriter::new(File::create(path)?))?;
+    /// Logs to `log` when given.
+    pub fn create(log: Option<&Path>, source: Source) -> Result<Self> {
+        let log = log.map(|path| Log::new(BufWriter::new(File::create(path)?))).transpose()?;
         Ok(Self { log, source, rect: None, refreshed: i64::MIN })
+    }
+
+    /// Writes to the log; a failed write ends the log, not the pointer.
+    fn write(&mut self, f: impl FnOnce(&mut Log<BufWriter<File>>) -> io::Result<()>) -> Result<()> {
+        match self.log.as_mut().map(f) {
+            Some(Err(e)) => {
+                self.log = None;
+                Err(e.into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The output video has this size from `t_ms` on.
     pub fn size(&mut self, t_ms: i64, (w, h): (u32, u32)) -> Result<()> {
-        Ok(self.log.row(t_ms, "size", w as i32, h as i32)?)
+        self.write(|log| log.row(t_ms, "size", w as i32, h as i32))
     }
 
-    /// Reads the pointer now; `size` is the output size.
-    pub fn sample(&mut self, t_ms: i64, size: (u32, u32)) -> Result<()> {
-        let Some((x, y, buttons)) = platform::pointer() else { return Ok(()) };
+    /// Reads the pointer now and logs it; `size` is the output size. The position in output pixels and
+    /// the buttons, when known; an error is the log's, after which the log stops.
+    pub fn sample(&mut self, t_ms: i64, size: (u32, u32)) -> Result<Option<(i32, i32, u8)>> {
+        let Some((x, y, buttons)) = platform::pointer() else { return Ok(None) };
         let now = platform::now();
         if now.saturating_sub(self.refreshed) >= REFRESH {
             self.rect = platform::source_rect(&self.source);
             self.refreshed = now;
         }
-        let Some(rect) = self.rect else { return Ok(()) };
+        let Some(rect) = self.rect else { return Ok(None) };
         let (x, y) = to_output(x, y, rect, size);
-        Ok(self.log.sample(t_ms, (x, y), buttons)?)
+        self.write(|log| log.sample(t_ms, (x, y), buttons))?;
+        Ok(Some((x, y, buttons)))
     }
 
-    pub fn finish(mut self) -> Result<()> {
-        Ok(self.log.out.flush()?)
+    pub fn finish(self) -> Result<()> {
+        Ok(self.log.map_or(Ok(()), |mut log| log.out.flush())?)
     }
 }
 

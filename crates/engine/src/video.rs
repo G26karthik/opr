@@ -93,6 +93,12 @@ pub trait VideoPath {
 
     /// For diagnostics, e.g. "WGC, D3D11, AMD H.264".
     fn name(&self) -> String;
+
+    /// Shows only `view` of the screen from the next picture; true if this path can.
+    // shortcut: only the Windows GPU path crops; add a crop to the CPU, Linux and macOS paths when wanted.
+    fn set_view(&mut self, _view: crate::zoom::View) -> bool {
+        false
+    }
 }
 
 /// An open webcam. The preview and the recording share it, so starting a recording does not

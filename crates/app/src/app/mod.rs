@@ -303,6 +303,7 @@ impl App {
         st.set_separate_audio(s.separate_audio);
         st.set_reduce_echo(s.reduce_echo);
         st.set_pointer(s.pointer);
+        st.set_click_zoom(s.click_zoom);
         st.set_replay(s.replay);
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
@@ -422,6 +423,7 @@ impl App {
             Field::Codec => self.update(|s| s.codec = if st.get_av1() { VideoCodec::Av1 } else { VideoCodec::H264 }),
             Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
             Field::Pointer => self.update(|s| s.pointer = st.get_pointer()),
+            Field::ClickZoom => self.update(|s| s.click_zoom = st.get_click_zoom()),
             Field::Replay => self.update(|s| s.replay = st.get_replay()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
             Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),

@@ -226,12 +226,13 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - AV1 (opt-in, Windows GPU path), merged from next-av1. Settings shows "Smaller files with AV1" only when the display's adapter has a hardware AV1 MFT; H.264 stays the default. MP4 gets `av01`/`av1C`; finish, recover, trim and replay accept it. If the AV1 encoder does not start, the GPU path records H.264 on the same chip. Measured on the AMD 780M only (physical): offline scenes 30-60 % fewer bytes at equal or better SSIM-edge (browserscroll 1437 → 651 kbit/s, slides 187 → 107); a live 20 s `testsrc2` recording was the same size (15.8 vs 15.9 MB); whole-process CPU 6.7 vs 8.5 % of a core on moving content. The AMD encoder codes 1080 rows as 1082; the MP4 now gives the coded size from the sequence header and a `clap` box that crops the two rows, and ffmpeg (2025-06 build) decodes 1920x1080. Players that ignore `clap` still show the two rows (not checked: Windows Media Player, browsers). NVIDIA and Intel untested.
 - The C: drive filled up during the work; only this project's stale build folders were deleted. WSL stopped starting for a while
   and recovered by itself.
+- Click zoom (opt-in, Settings "Zoom in where you click", off by default): a left press zooms to half the width around the click over about 150 ms, the view follows the pointer with a 20 % margin, and 3 s without moving zooms back out (`zoom.rs`, 5 unit tests). The Windows GPU compositor crops the view and scales it to the output (WARP test). The CPU path, Linux and macOS ignore it; Wayland gives no pointer. The pointer log keeps unzoomed positions. Not checked by eye in a live recording.
 - Camera noise reduction (temporal, per pixel, on the camera picture before the shape): code from next-cam, `CameraRenderer::set_denoise`, off by default and not in Settings. On synthetic clips with OpenH264 at a fixed QP it cut bytes 36-96 % at QP 16-26 when the picture is near the camera's size, but at the usual bubble size it was within about +-8 % at QP 22-30 (compression.md 9.1). Real webcam noise and hardware encoders not measured; switch it on only after that.
 - CI: one Windows run (50301465319, at 7b70c19) hung in four Media Foundation tests for 43 min and was cancelled; the re-run on 0dcef68, same encoder code, passed (Windows 4 min). Intermittent, cause not found. If it returns, look for a Media Foundation call waiting on a hosted runner without a GPU.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
-2. next-engine: click zoom, Wayland global shortcuts, optional separate camera track, compact per-frame info; then a PR to main.
+2. next-engine: Wayland global shortcuts, optional separate camera track, compact per-frame info; then a PR to main.
 
 3. The "Never verified" list, on real computers.
 

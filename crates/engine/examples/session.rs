@@ -3,8 +3,8 @@
 //!
 //! `session [--display ID | --window ID | --region DISPLAY,X,Y,W,H] [--camera ID] [--microphone ID] [--fps 30]
 //! [--quality compact|automatic|high|maximum|custom<0-100>] [--resolution automatic|native|2160|1440|1080|720]
-//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--codec h264|av1] [--pointer] [--out session.mp4]`, or `session --list` for the IDs. Without
-//! a source the first display is recorded; `--pointer` writes `<out stem>.pointer.csv` (see engine `pointer.rs`); an empty camera or microphone ID is the first device.
+//! [--audio-kbps 96|128|160|192] [--separate-audio] [--replay SECONDS] [--software] [--codec h264|av1] [--pointer] [--click-zoom] [--out session.mp4]`, or `session --list` for the IDs. Without
+//! a source the first display is recorded; `--pointer` writes `<out stem>.pointer.csv` (see engine `pointer.rs`), `--click-zoom` zooms in where the left button is pressed; an empty camera or microphone ID is the first device.
 //!
 //! Screen and audio open when a line `go` arrives on stdin; `pause` and `resume` do what they say and the
 //! line `stop` ends the recording. With `--replay`, the line `save PATH` writes the last seconds to PATH
@@ -16,7 +16,7 @@ use opr_engine::{
     camera::CameraLayout,
     frame::Rect,
     platform::{self, Quality, Resolution, Source, VideoRequest},
-    session::{Config, Recorder},
+    session::{Config, PointerUse, Recorder},
     video::VideoCodec,
 };
 use std::{
@@ -38,7 +38,7 @@ fn run() -> Result<(), String> {
     let (mut fps, mut quality, mut software, mut output) =
         (30, Quality::Automatic, false, PathBuf::from("session.mp4"));
     let (mut resolution, mut audio_bitrate, mut separate_audio) = (Resolution::Automatic, None, false);
-    let (mut replay, mut pointer) = (Duration::ZERO, false);
+    let (mut replay, mut pointer, mut click_zoom) = (Duration::ZERO, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -79,6 +79,7 @@ fn run() -> Result<(), String> {
             "--replay" => replay = Duration::from_secs(value()?.parse().map_err(|e| format!("{e}"))?),
             "--software" => software = true,
             "--pointer" => pointer = true,
+            "--click-zoom" => click_zoom = true,
             "--codec" => {
                 codec = match value()?.as_str() {
                     "h264" => VideoCodec::H264,
@@ -96,7 +97,8 @@ fn run() -> Result<(), String> {
             Source::Display(platform::displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?.id)
         }
     };
-    let pointer = pointer.then(|| source.clone());
+    let pointer =
+        (pointer || click_zoom).then(|| PointerUse { source: source.clone(), log: pointer, zoom: click_zoom });
     let request = VideoRequest { source, quality, resolution, fps, cursor: false, software, codec };
     let config = Config {
         output,

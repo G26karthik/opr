@@ -194,6 +194,11 @@ impl VideoPath for Pipeline {
     fn name(&self) -> String {
         self.name.clone()
     }
+
+    fn set_view(&mut self, view: crate::zoom::View) -> bool {
+        self.composer.set_view(view);
+        true
+    }
 }
 
 impl Drop for Pipeline {

@@ -15,6 +15,7 @@ use crate::{
     schedule::Scheduler,
     timeline::{SECOND, Timeline},
     video::{Camera, VideoPacket, VideoPath},
+    zoom::Zoom,
 };
 use std::{
     cell::Cell,
@@ -65,11 +66,22 @@ pub struct Config {
     pub separate_audio: bool,
     /// Keeps this much of the latest video and sound in memory for [`Recorder::save_replay`]; zero is off.
     pub replay: Duration,
-    /// Writes the pointer next to the output as `<name>.pointer.csv` (see [`crate::pointer`]); the source is what
-    /// the video captures. A log that cannot be written is dropped with a warning and the recording goes on.
-    pub pointer: Option<platform::Source>,
+    /// Follows the pointer: for a log, click zoom or both. A log that cannot be written is dropped with a warning
+    /// and the recording goes on.
+    pub pointer: Option<PointerUse>,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
+}
+
+/// What the pointer is followed for.
+#[derive(Clone, Debug)]
+pub struct PointerUse {
+    /// What the video captures.
+    pub source: platform::Source,
+    /// Writes the pointer next to the output as `<name>.pointer.csv` (see [`crate::pointer`]).
+    pub log: bool,
+    /// Zooms in where the left button is pressed (see [`crate::zoom`]); only paths that can crop do.
+    pub zoom: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,8 +185,8 @@ impl Recorder {
         if Vec::<u8>::new().try_reserve_exact(112 << 20).is_err() {
             return Err(Error::platform("Starting the recording", "not enough memory to record"));
         }
-        let pointer = pointer.map(|source| (source, output.with_extension("pointer.csv")));
-        let pointer_file = pointer.as_ref().map(|(_, file)| file.clone());
+        let pointer_file = pointer.as_ref().filter(|p| p.log).map(|_| output.with_extension("pointer.csv"));
+        let pointer = pointer.map(|p| (p, pointer_file.clone()));
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay, MAX_BYTES));
@@ -481,7 +493,7 @@ fn record_video(
     open: &OpenVideo,
     camera: Option<Arc<dyn Camera>>,
     (quality, fps): (Quality, u32),
-    (begin, pointer): (i64, Option<(platform::Source, PathBuf)>),
+    (begin, pointer): (i64, Option<(PointerUse, Option<PathBuf>)>),
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
@@ -497,6 +509,7 @@ fn record_video(
         last_pts: -1,
         delivered: Cell::new(false),
         pointer: None,
+        zoom: None,
     };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
         Ok(path) => path,
@@ -515,8 +528,10 @@ fn record_video(
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
-    video.pointer =
-        pointer.and_then(|(source, file)| Pointer::create(&file, source).inspect_err(|e| shared.warn(e)).ok());
+    if let Some((use_, file)) = pointer {
+        video.zoom = use_.zoom.then(Zoom::default);
+        video.pointer = Pointer::create(file.as_deref(), use_.source).inspect_err(|e| shared.warn(e)).ok();
+    }
     let mut failing_since = platform::now();
     while let Err(e) = video.run(path.as_mut())
         && !matches!(e, Error::SourceClosed)
@@ -583,16 +598,9 @@ struct VideoLoop<'a> {
     last_pts: i64,
     /// The current path has encoded something.
     delivered: Cell<bool>,
-    /// Dropped after a write error: the log must never cost the video.
+    /// Its log stops after a write error: the log must never cost the video.
     pointer: Option<Pointer>,
-}
-
-/// Writes to the pointer log; a log that fails is dropped with a warning and the recording goes on.
-fn log_pointer(pointer: &mut Option<Pointer>, shared: &Shared, write: impl FnOnce(&mut Pointer) -> Result<()>) {
-    if let Some(Err(e)) = pointer.as_mut().map(write) {
-        shared.warn(&e);
-        *pointer = None;
-    }
+    zoom: Option<Zoom>,
 }
 
 impl VideoLoop<'_> {
@@ -602,7 +610,12 @@ impl VideoLoop<'_> {
         let (w, h) = path.size();
         let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h, codec: path.codec() }, self.start));
         let started = self.start / 1_000_000;
-        log_pointer(&mut self.pointer, shared, |p| p.size(started, (w, h)));
+        if let Some(Err(e)) = self.pointer.as_mut().map(|p| p.size(started, (w, h))) {
+            shared.warn(&e);
+        }
+        if let Some(zoom) = &self.zoom {
+            path.set_view(zoom.view()); // a reopened path starts with the whole picture
+        }
         let (packets, delivered) = (self.packets, &self.delivered);
         let spent = Cell::new(0);
         let mut sink = |p: VideoPacket| {
@@ -652,7 +665,17 @@ impl VideoLoop<'_> {
                 changed = true; // show the present state right after a pause
                 continue;
             };
-            log_pointer(&mut self.pointer, shared, |p| p.sample(pts / 1_000_000, (w, h)));
+            let t_ms = pts / 1_000_000;
+            match self.pointer.as_mut().map(|p| p.sample(t_ms, (w, h))) {
+                Some(Err(e)) => shared.warn(&e),
+                Some(Ok(Some((x, y, buttons))))
+                    if let Some(zoom) = &mut self.zoom
+                        && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons) =>
+                {
+                    changed |= path.set_view(view);
+                }
+                _ => {}
+            }
             if pts <= self.last_pts {
                 continue;
             }

@@ -27,6 +27,7 @@ pub mod session;
 pub mod soft;
 pub mod timeline;
 pub mod video;
+pub mod zoom;
 
 pub use error::{Error, Result};
 

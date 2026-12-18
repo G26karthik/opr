@@ -12,7 +12,7 @@ use opr_engine::{
     camera::CameraLayout,
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
-    session::{Config, Recorder, Recording},
+    session::{Config, PointerUse, Recorder, Recording},
     video::{Camera, VideoCodec},
 };
 use slint::{
@@ -60,7 +60,11 @@ fn config(
     cancel: Arc<AtomicBool>,
 ) -> Config {
     let reduce_echo = s.reduce_echo;
-    let pointer = s.pointer.then(|| request.source.clone());
+    let pointer = (s.pointer || s.click_zoom).then(|| PointerUse {
+        source: request.source.clone(),
+        log: s.pointer,
+        zoom: s.click_zoom,
+    });
     Config {
         output,
         fps: s.fps,

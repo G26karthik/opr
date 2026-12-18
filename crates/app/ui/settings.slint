@@ -235,6 +235,11 @@ export component Settings inherits VerticalLayout {
                 help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. Nothing is written on Wayland. Applies to the next recording.";
                 Switch { label: "Save pointer movement and clicks next to the recording"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
             }
+            Row {
+                label: "Zoom in where you click";
+                help: "Zooms the recording in to where you press the left button and follows the pointer, then zooms back out after a few seconds without moving. Windows only, with graphics card encoding. Applies to the next recording.";
+                Switch { label: "Zoom in where you click"; checked <=> State.click-zoom; cross-axis-self-alignment: center; toggled => { State.edited(Field.click-zoom); } }
+            }
             if !State.portal: Row {
                 label: "Keep the last 30 seconds for instant replay";
                 help: "Press the Save the replay shortcut while recording to keep them as a file. Holds up to 128 MB in memory. Applies to the next recording.";

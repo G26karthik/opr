@@ -11,6 +11,7 @@ use super::{
 use crate::{
     Result,
     frame::{Image, Layer, Rect},
+    zoom::View,
 };
 use std::sync::Arc;
 use windows::{
@@ -140,6 +141,8 @@ pub(super) struct Composer {
     /// The scene shows the current screen and layers.
     scene_ok: bool,
     sprites: Vec<Sprite>,
+    /// The part of the screen shown (click zoom).
+    view: View,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
@@ -257,6 +260,7 @@ impl Composer {
             window: window.expect("set on success"),
             scene_ok: false,
             sprites: Vec::new(),
+            view: View::WHOLE,
         })
     }
 
@@ -273,7 +277,7 @@ impl Composer {
             self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.window.clone())]));
         }
         let (mut source, mut from) = (screen.view(), Window::of(screen));
-        if layers.is_empty() && screen.size == self.out {
+        if layers.is_empty() && screen.size == self.out && !self.view.zoomed() {
             self.sprites.clear();
             self.scene_ok = false;
         } else {
@@ -338,8 +342,14 @@ impl Composer {
         Ok(())
     }
 
+    /// Shows only `view` of the screen from the next frame on, enlarged to fill the picture.
+    pub fn set_view(&mut self, view: View) {
+        self.scene_ok &= view == self.view;
+        self.view = view;
+    }
+
     fn draw_scene(&self, screen: &Screen) {
-        if screen.size == self.out {
+        if screen.size == self.out && !self.view.zoomed() {
             // Nothing to scale: a copy costs a fraction of a pass.
             let part = D3D11_BOX {
                 left: screen.origin.0,
@@ -353,7 +363,7 @@ impl Composer {
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
             let area = fit(screen.size, self.out);
-            self.draw(&self.ps.scale, screen.view(), Window::of(screen), &self.scene_rtv, area, false);
+            self.draw(&self.ps.scale, screen.view(), self.crop(screen), &self.scene_rtv, area, false);
         }
         for s in &self.sprites {
             let (w, h) = (s.image.w as i32, s.image.h as i32);
@@ -369,6 +379,19 @@ impl Composer {
                 );
             }
         }
+    }
+
+    /// The part of `screen` that the view shows.
+    fn crop(&self, screen: &Screen) -> Window {
+        let (mut window, v) = (Window::of(screen), self.view);
+        if v.zoomed() {
+            let (w, h) = (screen.size.0 as f32, screen.size.1 as f32);
+            window.origin[0] += (v.x * w).round() as i32;
+            window.origin[1] += (v.y * h).round() as i32;
+            window.size = [((v.w * w).round() as i32).max(1), ((v.w * h).round() as i32).max(1)];
+            window.last = [0, 1].map(|i| (window.origin[i] + window.size[i] - 1).min(window.last[i]));
+        }
+        window
     }
 
     /// Draws `pixel` over the part `area` of the render target; the rasteriser clips what lies outside it.
@@ -424,7 +447,7 @@ mod tests {
 
     /// Renders `pixels` (B, G, R, A) of size `size` on WARP and returns the luma plane and the chroma plane.
     fn render(size: (u32, u32), pixels: &[u8], out: (u32, u32), layers: &[Layer]) -> (Vec<u8>, Vec<u8>) {
-        render_part(size, pixels, (0, 0), size, out, layers)
+        render_part(size, pixels, (0, 0), size, out, layers, View::WHOLE)
     }
 
     /// As `render`, but the picture is the part of `pixels` of size `part` that starts at `origin`.
@@ -435,6 +458,7 @@ mod tests {
         part: (u32, u32),
         out: (u32, u32),
         layers: &[Layer],
+        view: View,
     ) -> (Vec<u8>, Vec<u8>) {
         let gpu = Gpu::warp().expect("WARP exists on every Windows");
         let tex =
@@ -444,7 +468,9 @@ mod tests {
         let last = (origin.0 + part.0 - 1, origin.1 + part.1 - 1);
         let screen = Screen { origin, last, ..Screen::whole(tex, srv, part) };
         let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
-        Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
+        let mut composer = Composer::new(&gpu, out).unwrap();
+        composer.set_view(view);
+        composer.render(&screen, true, layers, &target).unwrap();
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { target.tex.GetDesc(&mut desc) };
@@ -488,7 +514,7 @@ mod tests {
         for (out, layers) in [(part, vec![]), (part, vec![layer.clone()]), ((24, 16), vec![]), ((24, 16), vec![layer])]
         {
             let whole = render(part, &cut, out, &layers);
-            let inside = render_part(size, &pixels, origin, part, out, &layers);
+            let inside = render_part(size, &pixels, origin, part, out, &layers, View::WHOLE);
             assert!(whole == inside, "{out:?}, {} layers", layers.len());
         }
     }
@@ -549,6 +575,30 @@ mod tests {
             let slack = if factor % 2 == 0 { 3.0 } else { 219.0 / (2.0 * (factor * factor) as f32) + 1.5 };
             assert!(f32::from(*lo) >= 126.0 - slack && f32::from(*hi) <= 126.0 + slack, "factor {factor}: {lo}..{hi}");
         }
+    }
+
+    #[test]
+    fn a_zoomed_view_fills_the_picture_with_its_part() {
+        // Four quadrants; the view is the bottom-right one, of a part that starts inside a larger texture.
+        let (size, origin, part) = ((80u32, 70u32), (10u32, 4u32), (64u32, 64u32));
+        let blue = [40, 60, 200];
+        let pixels: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| {
+                let (x, y) = (i % size.0, i / size.0);
+                let br = x >= origin.0 + part.0 / 2 && y >= origin.1 + part.1 / 2;
+                let [r, g, b] = if br { blue } else { [250, 250, 250] };
+                [b, g, r, 255]
+            })
+            .collect();
+        let view = View { x: 0.5, y: 0.5, w: 0.5 };
+        let (zoomed, _) = render_part(size, &pixels, origin, part, part, &[], view);
+        let (solid_blue, _) = render(part, &solid(part.0, part.1, blue), part, &[]);
+        assert!(
+            zoomed.iter().zip(&solid_blue).all(|(a, b)| a.abs_diff(*b) <= 1),
+            "only the bottom-right quadrant shows"
+        );
+        let (whole, _) = render_part(size, &pixels, origin, part, part, &[], View::WHOLE);
+        assert!(whole[0].abs_diff(solid_blue[0]) > 50, "without zoom the top-left is white");
     }
 
     #[test]
