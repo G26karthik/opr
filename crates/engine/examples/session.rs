@@ -96,7 +96,7 @@ fn run() -> Result<(), String> {
         video: Box::new(move || platform::open_video(&request)),
         camera: camera.map(|id| platform::open_camera(&id)).transpose().map_err(|e| e.to_string())?,
         layout: CameraLayout::default(),
-        microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id)) as _),
+        microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id, false)) as _),
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),
         separate_audio,

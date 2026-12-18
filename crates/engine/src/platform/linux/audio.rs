@@ -54,7 +54,7 @@ pub fn microphones() -> Result<Vec<Device>> {
 }
 
 /// An empty `id` is the default microphone, which the capture then follows.
-pub fn open_microphone(id: &str) -> Result<Box<dyn AudioInput>> {
+pub fn open_microphone(id: &str, _reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
     Capture::open(Pick::Microphone(id.to_owned())).map(|c| Box::new(c) as _)
 }
 
@@ -311,10 +311,10 @@ mod tests {
         };
         assert!(list.iter().all(|d| !d.id.ends_with(MONITOR) && !d.name.is_empty()), "{list:?}");
         if let Some(first) = list.first() {
-            let mut mic = open_microphone(&first.id).unwrap();
+            let mut mic = open_microphone(&first.id, false).unwrap();
             record(&mut *mic, 200);
         }
-        assert!(matches!(open_microphone("pulseaudio:no-such-source"), Err(Error::DeviceLost("microphone"))));
+        assert!(matches!(open_microphone("pulseaudio:no-such-source", false), Err(Error::DeviceLost("microphone"))));
     }
 
     #[test]
