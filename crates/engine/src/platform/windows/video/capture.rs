@@ -405,7 +405,15 @@ impl Drop for Capture {
         if let Some(frame) = self.held.take() {
             let _ = frame.Close();
         }
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        // StopCapture once never answered (ALPC wait inside Close); a bounded wait keeps the recording
+        // thread free. shortcut: a hung Close leaves its helper thread and the session behind until exit.
+        let (session, pool) = (self.session.clone(), self.pool.clone());
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = session.Close();
+            let _ = pool.Close();
+            let _ = done.send(());
+        });
+        let _ = closed.recv_timeout(std::time::Duration::from_secs(2));
     }
 }

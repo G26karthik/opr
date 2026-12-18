@@ -404,6 +404,40 @@ fn check_resize(software: bool) {
     assert!(matches!(ended, Error::SourceClosed), "{ended}");
 }
 
+/// Closing the capture of a destroyed window once waited forever inside Windows (StopCapture never answered),
+/// and with it the recording thread and every test behind the desktop lock.
+#[test]
+fn the_capture_of_a_closed_window_is_let_go_in_time() {
+    let Some(_desktop) = desktop() else { return };
+    for round in 0..30 {
+        let (done, ended) = mpsc::channel();
+        // The path is not Send, so the whole round runs on a thread that may be left waiting.
+        thread::spawn(move || {
+            let mut window = TestWindow::open();
+            let source = request(Source::Window(window.id()), false);
+            // As in the recording test: an earlier capture of the window, a resize, then a new capture.
+            let mut first = open_video(&source).unwrap();
+            for i in 0..12 {
+                thread::sleep(TICK);
+                let _ = first.update();
+                if i == 6 {
+                    window.resize(400 + round, 500);
+                }
+            }
+            drop(first);
+            let mut path = open_video(&source).unwrap();
+            window.close();
+            let start = Instant::now();
+            while path.update().is_ok() && start.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            drop(path);
+            let _ = done.send(());
+        });
+        assert!(ended.recv_timeout(Duration::from_secs(15)).is_ok(), "round {round}: letting the capture go hung");
+    }
+}
+
 #[test]
 fn region_is_cut_to_the_display() {
     let rect = |x, y, w, h| Rect { x, y, w, h };
