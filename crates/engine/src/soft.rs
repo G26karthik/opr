@@ -103,6 +103,9 @@ impl Canvas {
     /// Converts the changed parts of `screen`, scaled to fit with black bars if the aspect differs.
     pub fn set_screen(&mut self, screen: &FrameView) {
         let (w, h) = (screen.w as usize, screen.h as usize);
+        if screen.format == PixelFormat::Nv12 {
+            return self.copy_nv12(screen);
+        }
         // The signature cannot report a malformed frame; the previous picture stays.
         let sane = w > 0 && h > 0 && screen.stride >= w * 4 && screen.data.len() >= (h - 1) * screen.stride + w * 4;
         if screen.format != PixelFormat::Bgra || !sane {
@@ -131,6 +134,25 @@ impl Canvas {
                 self.convert(screen, x, y);
             }
         }
+    }
+
+    /// Takes an NV12 picture of exactly the canvas size as it is: no conversion, no scaling.
+    /// Anything else is ignored and the previous picture stays.
+    fn copy_nv12(&mut self, s: &FrameView) {
+        let (w, h) = (s.w as usize, s.h as usize);
+        if (s.w, s.h) != self.size() || s.stride < w || s.data.len() < s.stride * (h + h / 2) {
+            return;
+        }
+        if self.source != (s.w, s.h) {
+            self.reset(w, h);
+        }
+        let (luma, chroma) = self.clean.planes_mut();
+        for (rows, plane, from) in [(h, luma, 0), (h / 2, chroma, s.stride * h)] {
+            for (y, row) in plane.chunks_exact_mut(w).take(rows).enumerate() {
+                row.copy_from_slice(&s.data[from + y * s.stride..][..w]);
+            }
+        }
+        self.mark(Area { x: 0..w, y: 0..h });
     }
 
     /// Adopts a new source size: refits it and blanks the bars.
@@ -373,6 +395,22 @@ mod tests {
         let want: Vec<u8> =
             (0..h).flat_map(|r| [20 + r as u8; 6]).chain((0..h / 2).flat_map(|r| [100 + r as u8; 6])).collect();
         assert_eq!(got.data, want);
+    }
+
+    #[test]
+    fn an_nv12_picture_of_the_canvas_size_is_copied_not_converted() {
+        let (w, h, stride) = (16usize, 8usize, 20usize);
+        let data = Rng(3).bytes(stride * (h + h / 2));
+        let mut canvas = Canvas::new(w as u32, h as u32);
+        let nv12 = FrameView { format: PixelFormat::Nv12, w: w as u32, h: h as u32, stride, data: &data, dirty: &[] };
+        canvas.set_screen(&nv12);
+        let got = canvas.compose(&[]).data.clone();
+        let rows = |plane: usize, n: usize| (0..n).flat_map(move |y| (0..w).map(move |x| plane + y * stride + x));
+        let want: Vec<u8> = rows(0, h).chain(rows(stride * h, h / 2)).map(|i| data[i]).collect();
+        assert!(got == want);
+        // Another size is refused and the old picture stays.
+        canvas.set_screen(&FrameView { w: 7, ..nv12 });
+        assert!(canvas.compose(&[]).data == got);
     }
 
     #[test]
