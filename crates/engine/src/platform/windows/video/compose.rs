@@ -602,6 +602,21 @@ mod tests {
     }
 
     #[test]
+    fn a_zoomed_view_keeps_the_detail_of_the_capture() {
+        // One pixel stripes on a capture twice the size of the output, zoomed twice: the view is cut from the
+        // capture and scaled once. A view cut from the already shrunk picture would be flat grey.
+        let (size, out) = ((256u32, 144u32), (128u32, 72u32));
+        let stripes: Vec<u8> =
+            (0..size.0 * size.1).flat_map(|i| if i % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+        let contrast = |luma: Vec<u8>| luma.iter().max().unwrap() - luma.iter().min().unwrap();
+        let shrunk = contrast(render(size, &stripes, out, &[]).0);
+        assert!(shrunk < 10, "a box filter averages the stripes away: {shrunk}");
+        let view = View { x: 0.25, y: 0.25, w: 0.5 };
+        let zoomed = contrast(render_part(size, &stripes, (0, 0), size, out, &[], view).0);
+        assert!(zoomed >= 200, "the zoomed stripes keep their contrast: {zoomed}");
+    }
+
+    #[test]
     fn a_narrow_picture_gets_black_bars_and_a_layer_may_hang_over_the_edge() {
         let red =
             Layer { image: Arc::new(Image { w: 40, h: 40, data: [0, 0, 255, 255].repeat(1600) }), x: -20, y: -20 };
