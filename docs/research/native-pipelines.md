@@ -19,7 +19,7 @@ Ranked by expected saving per unit of work. Savings are expectations, not measur
 
 | # | Step | Platform | Expected saving | Effort | Needs hardware |
 |---|------|----------|-----------------|--------|----------------|
-| 1 | Wake the video thread from the capture callback; event wait in the Windows encoder | all | up to one poll (step/8: 4.2 ms at 30 fps, 2.1 ms at 60) of latency; fewer idle wakeups | small | no for the wake; yes to measure |
+| 1 | Wake the video thread from the capture callback; event wait in the Windows encoder | all | up to one poll (step/8: 4.2 ms at 30 fps, 2.1 ms at 60) of latency; fewer idle wakeups. Measured 2026-12-18: POLLS=1 against 8 at 60 fps, no CPU gain beyond run-to-run noise (PROGRESS.md) | small | no for the wake; yes to measure |
 | 2 | Compose from the WGC pool surface, drop the per-frame copy | Windows | the copy measured at 1.6 to 3.3% of a core ([windows.md](windows.md) B) | medium | yes (Windows GPU) |
 | 3 | Ask PipeWire for damage, convert and copy only changed rows | Linux Wayland | skips most of the BGRA copy and conversion on mostly static desktops | small to medium | partly |
 | 4 | Ask ScreenCaptureKit for NV12, skip the CPU conversion | macOS | removes one full-frame conversion, halves the copied bytes (3.1 MB against 8.3 MB at 1080p) | medium | yes (Mac) |
