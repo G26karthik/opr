@@ -1,14 +1,15 @@
 //! Wayland screen capture. The xdg-desktop-portal ScreenCast dialog lets the user pick the source;
 //! PipeWire delivers its pictures in shared memory, which the PipeWire thread crops and copies.
-//! DMA-BUF is not requested: the formats offered carry no modifier, so compositors fall back to
-//! shared memory.
+//! When the encoder's driver can import DMA-BUF, those are offered first (with the modifiers it lists) and
+//! handed to the encoder without a copy; shared memory stays the second choice for compositors and
+//! drivers without it.
 
 use crate::{
     Error, Result,
     frame::{FrameView, PixelFormat, Rect},
     platform::{Source, VideoRequest},
     timeline::SECOND,
-    video::CpuCapture,
+    video::{Change, CpuCapture, merge},
 };
 use ashpd::desktop::{
     PersistMode, Session,
@@ -27,15 +28,23 @@ use spa::{
         format::{FormatProperties, MediaSubtype, MediaType},
         video::{VideoFormat, VideoInfoRaw},
     },
-    pod::{Object, Pod, Property, Value, serialize::PodSerializer},
-    utils::{Direction, Fraction, Id, Rectangle, SpaTypes},
+    pod::{
+        ChoiceValue, Object, Pod, Property, PropertyFlags, Value, deserialize::PodDeserializer,
+        serialize::PodSerializer,
+    },
+    utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes},
 };
 use std::{
+    cell::{Cell, RefCell},
     fs,
     io::{Cursor, Write},
-    os::{fd::OwnedFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::{BorrowedFd, OwnedFd, RawFd},
+        unix::fs::OpenOptionsExt,
+    },
     path::{Path, PathBuf},
     pin::pin,
+    rc::Rc,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         mpsc::{self, RecvTimeoutError, Sender},
@@ -169,6 +178,9 @@ struct Latest {
     back: Option<Vec<Rect>>,
     /// When the next whole copy is due whatever the compositor reports.
     refresh_at: i64,
+    /// The newest DMA-BUF picture the reader has not taken; `bgra` stays empty while these arrive.
+    dma: Option<DmaFrame>,
+    dma_mode: bool,
 }
 
 /// More rectangles than this are merged into the one around them.
@@ -182,6 +194,14 @@ fn inside(found: &[Rect], area: Rect) -> impl Iterator<Item = Rect> + '_ {
 }
 
 impl Latest {
+    /// Keeps `frame` as the newest DMA-BUF picture. One the reader never took is dropped, which hands its buffer
+    /// back, and its change joins the new one's: the reader saw neither. So at most one buffer waits here.
+    fn put_dma(&mut self, mut frame: DmaFrame) {
+        let old = self.dma.take();
+        frame.change = merge(old.as_ref().and_then(|o| o.change), frame.change);
+        self.dma = Some(frame);
+    }
+
     /// Stores a new picture of `area`. Only the damaged parts are copied when the compositor's
     /// `found` list can be trusted: the picture directly follows the last one (`contiguous`), the
     /// area and buffer are as before and no whole copy is due at `now`. False if the picture is too short.
@@ -250,7 +270,7 @@ pub struct Capture {
     /// What changed in `front`, lent with it; empty is everything.
     dirty: Vec<Rect>,
     seen: u64,
-    quit: Option<pw::channel::Sender<()>>,
+    commands: Option<pw::channel::Sender<Command>>,
     thread: Option<JoinHandle<()>>,
     /// Dropping the sender closes the session.
     session: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
@@ -258,8 +278,9 @@ pub struct Capture {
 
 impl Capture {
     /// Shows the portal dialog and waits for it. The first picture tells the size: only it says
-    /// which part of the buffer a shared window fills.
-    pub fn open(request: &VideoRequest) -> Result<Self> {
+    /// which part of the buffer a shared window fills. `modifiers` are the DRM modifiers the encoder can
+    /// import; with none, pictures come in shared memory.
+    pub fn open(request: &VideoRequest, modifiers: &[u64]) -> Result<Self> {
         let (region, display) = match &request.source {
             Source::Display(d) => (None, d),
             Source::Region(d, rect) => (Some(*rect), d),
@@ -275,12 +296,13 @@ impl Capture {
             let latest = latest.clone();
             thread::Builder::new().name("opr-portal".into()).spawn(move || hold(session, &latest, &done_rx))?
         };
-        let (quit, quit_rx) = pw::channel::channel();
+        let (commands, inbox) = pw::channel::channel();
         let (ready, negotiated) = mpsc::channel();
         let thread = {
             let latest = latest.clone();
-            let work = Work { remote, node, region, fps: request.fps, latest, ready };
-            thread::Builder::new().name("opr-pipewire".into()).spawn(move || run(work, quit_rx))?
+            let (modifiers, commands) = (modifiers.to_vec(), commands.clone());
+            let work = Work { remote, node, region, fps: request.fps, modifiers, latest, ready, commands };
+            thread::Builder::new().name("opr-pipewire".into()).spawn(move || run(work, inbox))?
         };
         let size = match negotiated.recv_timeout(NEGOTIATION) {
             Ok(Ok(size)) => size,
@@ -293,7 +315,7 @@ impl Capture {
             front: Vec::new(),
             dirty: Vec::new(),
             seen: 0,
-            quit: Some(quit),
+            commands: Some(commands),
             thread: Some(thread),
             session: Some((done, hold)),
         })
@@ -301,6 +323,37 @@ impl Capture {
 
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Whether pictures arrive as DMA-BUF (`take_dma`) rather than in memory (`CpuCapture::latest`).
+    pub(super) fn dmabuf(&self) -> bool {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner).dma_mode
+    }
+
+    /// The newest DMA-BUF picture, if one arrived since the last call. Holding it holds a compositor
+    /// buffer: drop it as soon as the encoder has read it.
+    pub(super) fn take_dma(&mut self) -> Result<Option<DmaFrame>> {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if latest.ended {
+            return Err(Error::SourceClosed);
+        }
+        Ok(latest.dma.take())
+    }
+
+    /// Asks the compositor for shared memory from now on, once. Pictures follow in `CpuCapture::latest`
+    /// after the stream is renegotiated; until then it shows nothing new.
+    pub(super) fn use_shm(&mut self) {
+        let dropped = {
+            let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+            if !std::mem::replace(&mut latest.dma_mode, false) {
+                return;
+            }
+            latest.dma.take()
+        };
+        drop(dropped);
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Shm);
+        }
     }
 }
 
@@ -337,8 +390,8 @@ impl CpuCapture for Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if let Some(quit) = self.quit.take() {
-            let _ = quit.send(());
+        if let Some(commands) = self.commands.take() {
+            let _ = commands.send(Command::Quit);
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -409,134 +462,128 @@ struct Work {
     node: u32,
     region: Option<Rect>,
     fps: u32,
+    /// The DRM modifiers the encoder's driver can import; none offers shared memory only.
+    modifiers: Vec<u64>,
     latest: Arc<Mutex<Latest>>,
     /// Told the size of the first picture, or why there is none.
     ready: Sender<Result<(u32, u32)>>,
+    /// The sender of the channel `run` listens on: DMA-BUF pictures give their buffers back through it.
+    commands: pw::channel::Sender<Command>,
 }
 
-fn run(work: Work, quit: pw::channel::Receiver<()>) {
+/// What the owner of a capture asks of the PipeWire thread.
+enum Command {
+    Quit,
+    /// Leave DMA-BUF: reconnect, offering shared memory only.
+    Shm,
+    /// Give a DMA-BUF picture's buffer (address, generation) back to the compositor.
+    Release(usize, u64),
+}
+
+/// How a DMA-BUF stream was settled.
+#[derive(Clone, Copy)]
+struct DmaInfo {
+    modifier: u64,
+    drm_format: u32,
+    va_fourcc: u32,
+}
+
+/// One picture still in the compositor's buffer. The buffer goes back when this is dropped, so keep it
+/// only while the encoder reads it.
+pub(super) struct DmaFrame {
+    /// A duplicate: it outlives the stream's own descriptor.
+    pub fd: OwnedFd,
+    pub offset: u32,
+    pub stride: u32,
+    /// Size of the memory behind `fd`.
+    pub bytes: u32,
+    pub modifier: u64,
+    pub drm_format: u32,
+    pub va_fourcc: u32,
+    /// The whole buffer.
+    pub size: (u32, u32),
+    /// The part to record.
+    pub area: Rect,
+    pub change: Option<Change>,
+    release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for DmaFrame {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+/// What the compositor lists for the modifier of a format.
+#[derive(Debug, PartialEq)]
+enum Modifiers {
+    /// Shared memory: the format has none.
+    Absent,
+    /// Settled.
+    Fixed(u64),
+    /// The compositor waits for one pick.
+    Open(Vec<u64>),
+}
+
+fn modifiers_of(format: &[u8]) -> Modifiers {
+    let Ok((_, Value::Object(object))) = PodDeserializer::deserialize_any_from(format) else {
+        return Modifiers::Absent;
+    };
+    let Some(p) = object.properties.iter().find(|p| p.key == spa::sys::SPA_FORMAT_VIDEO_modifier) else {
+        return Modifiers::Absent;
+    };
+    let open = p.flags.bits() & spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE != 0;
+    let mut all = match &p.value {
+        Value::Long(m) | Value::Choice(ChoiceValue::Long(Choice(_, ChoiceEnum::None(m)))) => vec![*m as u64],
+        Value::Choice(ChoiceValue::Long(Choice(_, ChoiceEnum::Enum { default, alternatives }))) => {
+            std::iter::once(default).chain(alternatives).map(|m| *m as u64).collect()
+        }
+        _ => return Modifiers::Absent,
+    };
+    let mut seen = Vec::new();
+    all.retain(|m| {
+        !seen.contains(m) && {
+            seen.push(*m);
+            true
+        }
+    });
+    match (open, all.first()) {
+        (true, _) => Modifiers::Open(all),
+        (false, Some(m)) => Modifiers::Fixed(*m),
+        (false, None) => Modifiers::Absent,
+    }
+}
+
+/// The compositor's first modifier that `ours` can import.
+fn fixate(theirs: &[u64], ours: &[u64]) -> Option<u64> {
+    theirs.iter().copied().find(|m| ours.contains(m))
+}
+
+/// The DRM and VA-API names of a format that can be imported without a conversion.
+fn fourcc(format: VideoFormat) -> Option<(u32, u32)> {
+    match format {
+        VideoFormat::BGRx => Some((u32::from_le_bytes(*b"XR24"), u32::from_le_bytes(*b"BGRX"))),
+        VideoFormat::BGRA => Some((u32::from_le_bytes(*b"AR24"), u32::from_le_bytes(*b"BGRA"))),
+        _ => None,
+    }
+}
+
+fn run(work: Work, inbox: pw::channel::Receiver<Command>) {
     let ready = work.ready.clone();
     let latest = work.latest.clone();
-    if let Err(e) = stream(work, quit) {
+    if let Err(e) = stream(work, inbox) {
         let _ = ready.send(Err(Error::platform("Starting screen sharing", e)));
     }
     latest.lock().unwrap_or_else(PoisonError::into_inner).ended = true;
 }
 
-fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<(), pw::Error> {
-    pw::init();
-    let main_loop = pw::main_loop::MainLoopRc::new(None)?;
-    let context = pw::context::ContextRc::new(&main_loop, None)?;
-    let core = context.connect_fd_rc(work.remote, None)?;
-    let properties = pw::properties::properties! {
-        *pw::keys::MEDIA_TYPE => "Video",
-        *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::MEDIA_ROLE => "Screen",
-    };
-    let stream = pw::stream::StreamRc::new(core, "opr", properties)?;
-    let _quit = quit.attach(main_loop.loop_(), {
-        let main_loop = main_loop.clone();
-        move |()| main_loop.quit()
-    });
-
-    let (region, latest, mut ready) = (work.region, work.latest, Some(work.ready));
-    let ending = main_loop.clone();
-    // Without this the compositor keeps the part that a shared window fills to itself.
-    let crop_meta = pod(Object {
-        type_: SpaTypes::ObjectParamMeta.as_raw(),
-        id: ParamType::Meta.as_raw(),
-        properties: vec![
-            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoCrop))),
-            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(size_of::<MetaRegion>() as i32)),
-        ],
-    })?;
-    // The compositor says which parts of each picture changed, so only those are converted.
-    let damage_meta = pod(Object {
-        type_: SpaTypes::ObjectParamMeta.as_raw(),
-        id: ParamType::Meta.as_raw(),
-        properties: vec![
-            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoDamage))),
-            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int((size_of::<MetaRegion>() * DAMAGE_RECTS) as i32)),
-        ],
-    })?;
-    let mut found = Vec::with_capacity(DAMAGE_RECTS);
-    let mut last_seq: Option<u64> = None;
-    let _listener = stream
-        // The user data is the picture size, once the compositor has settled the format.
-        .add_local_listener_with_user_data((0, 0))
-        .state_changed(move |_, _, _, state| {
-            if matches!(state, StreamState::Error(_) | StreamState::Unconnected) {
-                // The user stopped sharing, or the shared window closed.
-                ending.quit();
-            }
-        })
-        .param_changed(move |stream, negotiated, id, param| {
-            let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) else { return };
-            let mut info = VideoInfoRaw::new();
-            if info.parse(param).is_err() {
-                return;
-            }
-            let Rectangle { width, height } = info.size();
-            *negotiated = (width, height);
-            if let (Some(crop), Some(damage)) = (Pod::from_bytes(&crop_meta), Pod::from_bytes(&damage_meta)) {
-                // refused: whole buffers are recorded, and every picture counts as changed
-                let _ = stream.update_params(&mut [crop, damage]);
-            }
-        })
-        .process(move |stream, negotiated| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            let filled = buffer.find_meta::<MetaVideoCrop>().map(MetaVideoCrop::meta_region).filter(|m| m.is_valid());
-            let filled = filled.map(|m| (m.position(), m.size()));
-            // The damage lists what changed since the previous buffer the compositor filled (Mutter keeps adding
-            // until a frame is recorded, meta-stream-source.c; see spa/buffer/meta.h): a gap in `seq` breaks that chain.
-            let seq = buffer.find_meta::<MetaHeader>().map(MetaHeader::seq);
-            let contiguous = seq.zip(last_seq).is_some_and(|(s, l)| s == l.wrapping_add(1));
-            last_seq = None; // a skipped buffer leaves it so, and the next picture is copied whole
-            let damage = buffer.find_meta::<MetaVideoDamage>().map(|d| {
-                found.clear();
-                let rect = |r: &MetaRegion| Rect {
-                    x: r.position().x,
-                    y: r.position().y,
-                    w: r.size().width,
-                    h: r.size().height,
-                };
-                found.extend(d.iter().map(rect));
-            });
-            let Some(data) = buffer.datas_mut().first_mut() else { return };
-            if data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
-                return; // a cursor-only update: the picture is not to be read
-            }
-            let (offset, size, stride) = (data.chunk().offset() as usize, data.chunk().size(), data.chunk().stride());
-            let Some(bytes) = data.data().filter(|_| size > 0) else { return };
-            let (w, h) = *negotiated;
-            let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-            let filled = filled.map(|(at, size)| Rect { x: at.x, y: at.y, w: size.width, h: size.height });
-            let Some(area) = visible((w, h), filled, region) else {
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Err(Error::SourceClosed));
-                }
-                return;
-            };
-            let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
-            let picture = &bytes[offset.min(bytes.len())..];
-            if latest.store(
-                picture,
-                stride,
-                area,
-                damage.map(|()| found.as_slice()),
-                contiguous,
-                crate::platform::now(),
-            ) {
-                last_seq = seq;
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Ok(latest.size));
-                }
-            }
-        })
-        .register()?;
-
+/// The formats offered. With `modifiers` they are DMA-BUF formats and the compositor picks one of the
+/// modifiers; without, shared memory.
+fn enum_format(fps: u32, modifiers: &[u64]) -> std::result::Result<Vec<u8>, pw::Error> {
     let formats = [VideoFormat::BGRx, VideoFormat::BGRA];
-    let format = pod(spa::pod::object!(
+    let mut format = spa::pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
@@ -556,14 +603,406 @@ fn stream(work: Work, quit: pw::channel::Receiver<()>) -> std::result::Result<()
             Choice,
             Range,
             Fraction,
-            Fraction { num: work.fps, denom: 1 },
+            Fraction { num: fps, denom: 1 },
             Fraction { num: 0, denom: 1 },
             Fraction { num: 1000, denom: 1 }
         ),
-    ))?;
-    let mut params = [Pod::from_bytes(&format).ok_or(pw::Error::CreationFailed)?];
-    let flags = pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS;
-    stream.connect(Direction::Input, Some(work.node), flags, &mut params)?;
+    );
+    if let Some(first) = modifiers.first() {
+        let list =
+            ChoiceEnum::Enum { default: *first as i64, alternatives: modifiers.iter().map(|m| *m as i64).collect() };
+        format.properties.push(Property {
+            key: spa::sys::SPA_FORMAT_VIDEO_modifier,
+            // the compositor must pick a modifier, and may do so after seeing what the other side lists
+            flags: PropertyFlags::MANDATORY | PropertyFlags::from_bits_retain(spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE),
+            value: Value::Choice(ChoiceValue::Long(Choice(ChoiceFlags::empty(), list))),
+        });
+    }
+    pod(format)
+}
+
+/// The answer to a compositor that waits for a modifier: its format and size, with the one modifier.
+fn fixed_format(
+    fps: u32,
+    format: VideoFormat,
+    size: Rectangle,
+    modifier: u64,
+) -> std::result::Result<Vec<u8>, pw::Error> {
+    let mut object = spa::pod::object!(
+        SpaTypes::ObjectParamFormat,
+        ParamType::EnumFormat,
+        spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+        spa::pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+        spa::pod::property!(FormatProperties::VideoFormat, Id, format),
+        spa::pod::property!(FormatProperties::VideoSize, Rectangle, size),
+        spa::pod::property!(
+            FormatProperties::VideoFramerate,
+            Choice,
+            Range,
+            Fraction,
+            Fraction { num: fps, denom: 1 },
+            Fraction { num: 0, denom: 1 },
+            Fraction { num: 1000, denom: 1 }
+        ),
+    );
+    object.properties.push(Property {
+        key: spa::sys::SPA_FORMAT_VIDEO_modifier,
+        flags: PropertyFlags::MANDATORY,
+        value: Value::Long(modifier as i64),
+    });
+    pod(object)
+}
+
+/// DMA-BUF buffers only, at least four so that the compositor keeps drawing while two are held.
+fn dma_buffers() -> std::result::Result<Vec<u8>, pw::Error> {
+    let count = ChoiceEnum::Range { default: 4, min: 4, max: 16 };
+    pod(Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![
+            Property::new(
+                spa::sys::SPA_PARAM_BUFFERS_buffers,
+                Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), count))),
+            ),
+            Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, Value::Int(1)),
+            Property::new(spa::sys::SPA_PARAM_BUFFERS_dataType, Value::Int(1 << spa::sys::SPA_DATA_DmaBuf)),
+        ],
+    })
+}
+
+/// What a DMA-BUF buffer says, read without mapping it.
+struct DmaRead {
+    fd: RawFd,
+    offset: u32,
+    stride: u32,
+    bytes: u32,
+    corrupted: bool,
+    filled: Option<Rect>,
+    seq: Option<u64>,
+    /// Whether the compositor sent a damage list, which is then in `found`.
+    damage: bool,
+}
+
+/// None if the buffer is not a DMA-BUF.
+///
+/// # Safety
+/// `raw` is a buffer PipeWire lent, not yet queued again.
+unsafe fn read_dma(raw: *mut pw::sys::pw_buffer, found: &mut Vec<Rect>) -> Option<DmaRead> {
+    use spa::sys::*;
+    let region = |m: &spa_meta_region| Rect {
+        x: m.region.position.x,
+        y: m.region.position.y,
+        w: m.region.size.width,
+        h: m.region.size.height,
+    };
+    // SAFETY: the metas and datas of a lent buffer stay valid until it is queued; each is checked for null.
+    unsafe {
+        let buffer = (*raw).buffer.as_ref()?;
+        let data = buffer.datas.as_ref().filter(|_| buffer.n_datas > 0)?;
+        let chunk = data.chunk.as_ref().filter(|_| data.type_ == SPA_DATA_DmaBuf)?;
+        let crop = spa_buffer_find_meta_data(buffer, SPA_META_VideoCrop, size_of::<spa_meta_region>())
+            as *const spa_meta_region;
+        let filled = crop.as_ref().map(region).filter(|r| r.w > 0 && r.h > 0);
+        let header =
+            spa_buffer_find_meta_data(buffer, SPA_META_Header, size_of::<spa_meta_header>()) as *const spa_meta_header;
+        let list = spa_buffer_find_meta(buffer, SPA_META_VideoDamage);
+        found.clear();
+        if let Some(list) = list.as_ref() {
+            let regions = list.data as *const spa_meta_region;
+            for i in 0..list.size as usize / size_of::<spa_meta_region>() {
+                let r = &*regions.add(i);
+                if r.region.size.width == 0 && r.region.size.height == 0 {
+                    break; // the list ends with an empty region
+                }
+                found.push(region(r));
+            }
+        }
+        Some(DmaRead {
+            fd: data.fd as RawFd,
+            offset: chunk.offset,
+            stride: chunk.stride.max(0) as u32,
+            // the descriptor's size is not known here; its largest use is the buffer's own size
+            bytes: data.maxsize,
+            corrupted: ChunkFlags::from_bits_retain(chunk.flags).contains(ChunkFlags::CORRUPTED) || chunk.size == 0,
+            filled,
+            seq: header.as_ref().map(|h| h.seq),
+            damage: list.as_ref().is_some(),
+        })
+    }
+}
+
+fn stream(work: Work, inbox: pw::channel::Receiver<Command>) -> std::result::Result<(), pw::Error> {
+    pw::init();
+    let main_loop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&main_loop, None)?;
+    let core = context.connect_fd_rc(work.remote, None)?;
+    let properties = pw::properties::properties! {
+        *pw::keys::MEDIA_TYPE => "Video",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Screen",
+    };
+    let stream = pw::stream::StreamRc::new(core, "opr", properties)?;
+
+    let (region, latest, mut ready, fps) = (work.region, work.latest, Some(work.ready), work.fps);
+    let ending = main_loop.clone();
+    // Without this the compositor keeps the part that a shared window fills to itself.
+    let crop_meta = pod(Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoCrop))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int(size_of::<MetaRegion>() as i32)),
+        ],
+    })?;
+    // The compositor says which parts of each picture changed, so only those are converted.
+    let damage_meta = pod(Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PARAM_META_type, Value::Id(Id(spa::sys::SPA_META_VideoDamage))),
+            Property::new(spa::sys::SPA_PARAM_META_size, Value::Int((size_of::<MetaRegion>() * DAMAGE_RECTS) as i32)),
+        ],
+    })?;
+    let dma_pod = dma_buffers()?;
+    let latest_cmd = latest.clone();
+    let mut found = Vec::with_capacity(DAMAGE_RECTS);
+    let mut last_seq: Option<u64> = None;
+    // Shared by the callbacks and the commands, which all run on this thread.
+    let ours = Rc::new(RefCell::new(work.modifiers.clone()));
+    let dma: Rc<Cell<Option<DmaInfo>>> = Rc::default();
+    // Buffers are only valid until the stream drops them; releases from before that are stale.
+    // shortcut: any removed buffer voids every outstanding release, fine as they all go together, revisit if buffers are added one by one
+    let generation: Rc<Cell<u64>> = Rc::default();
+    // Unconnected events that are ours (a switch to shared memory), not the user stopping the share.
+    let switching: Rc<Cell<u32>> = Rc::default();
+    let commands_out = work.commands;
+    // Mapping a DMA-BUF into memory can fail for tiled buffers, so it is only asked for once shared memory is the plan.
+    let mapped = Rc::new(Cell::new(work.modifiers.is_empty()));
+    let _listener = stream
+        // The user data is the picture size, once the compositor has settled the format.
+        .add_local_listener_with_user_data((0, 0))
+        .state_changed({
+            let switching = switching.clone();
+            move |_, _, _, state| {
+                match state {
+                    StreamState::Unconnected if switching.get() > 0 => switching.set(switching.get() - 1),
+                    // The user stopped sharing, or the shared window closed.
+                    StreamState::Error(_) | StreamState::Unconnected => ending.quit(),
+                    _ => {}
+                }
+            }
+        })
+        .param_changed({
+            let (ours, dma, mapped, commands) = (ours.clone(), dma.clone(), mapped.clone(), commands_out.clone());
+            move |stream, negotiated, id, param| {
+                let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) else { return };
+                let mut info = VideoInfoRaw::new();
+                if info.parse(param).is_err() {
+                    return;
+                }
+                let Rectangle { width, height } = info.size();
+                *negotiated = (width, height);
+                dma.set(None);
+                match modifiers_of(param.as_bytes()) {
+                    Modifiers::Absent if !mapped.get() => {
+                        // Shared memory was chosen on a stream that does not map buffers: connect again with mapping.
+                        let _ = commands.send(Command::Shm);
+                        return;
+                    }
+                    Modifiers::Absent => {}
+                    Modifiers::Open(theirs) => {
+                        // The compositor waits for the pick. If none fits, shared memory is what is left to offer.
+                        let picked = fixate(&theirs, &ours.borrow()).filter(|_| fourcc(info.format()).is_some());
+                        let answer = match picked {
+                            Some(m) => fixed_format(fps, info.format(), info.size(), m),
+                            None => enum_format(fps, &[]),
+                        };
+                        if let Some(answer) = answer.ok().as_deref().and_then(Pod::from_bytes) {
+                            let _ = stream.update_params(&mut [answer]);
+                        }
+                        return;
+                    }
+                    Modifiers::Fixed(modifier) => {
+                        dma.set(fourcc(info.format()).map(|(drm_format, va_fourcc)| DmaInfo {
+                            modifier,
+                            drm_format,
+                            va_fourcc,
+                        }));
+                    }
+                }
+                if let (Some(crop), Some(damage), Some(buffers)) =
+                    (Pod::from_bytes(&crop_meta), Pod::from_bytes(&damage_meta), Pod::from_bytes(&dma_pod))
+                {
+                    // refused: whole buffers are recorded, and every picture counts as changed
+                    let _ = if dma.get().is_some() {
+                        stream.update_params(&mut [crop, damage, buffers])
+                    } else {
+                        stream.update_params(&mut [crop, damage])
+                    };
+                }
+            }
+        })
+        .remove_buffer({
+            let generation = generation.clone();
+            move |_, _, _| generation.set(generation.get() + 1)
+        })
+        .process({
+            let (dma, generation) = (dma.clone(), generation.clone());
+            move |stream, negotiated| {
+                if let Some(mode) = dma.get() {
+                    // SAFETY: the buffer is lent until it is queued, which happens once on every path below, or
+                    // later through `DmaFrame::release`.
+                    let raw = unsafe { stream.dequeue_raw_buffer() };
+                    if raw.is_null() {
+                        return;
+                    }
+                    let give_back = |raw| unsafe { stream.queue_raw_buffer(raw) };
+                    // SAFETY: `raw` was just dequeued.
+                    let Some(read) = (unsafe { read_dma(raw, &mut found) }) else { return give_back(raw) };
+                    let contiguous = read.seq.zip(last_seq).is_some_and(|(s, l)| s == l.wrapping_add(1));
+                    last_seq = None;
+                    let (w, h) = *negotiated;
+                    let Some(area) = visible((w, h), read.filled, region) else {
+                        if let Some(ready) = ready.take() {
+                            let _ = ready.send(Err(Error::SourceClosed));
+                        }
+                        return give_back(raw);
+                    };
+                    if read.corrupted || read.stride == 0 {
+                        return give_back(raw); // a cursor-only update: the picture is not to be read
+                    }
+                    let change = if read.damage && contiguous && !found.is_empty() {
+                        let hit: Vec<_> = inside(&found, area).collect();
+                        if hit.is_empty() {
+                            last_seq = read.seq; // nothing changed where we record
+                            return give_back(raw);
+                        }
+                        Change::of(area.w, area.h, &hit)
+                    } else {
+                        Change::WHOLE
+                    };
+                    // SAFETY: the descriptor is open while the buffer is lent.
+                    let Ok(fd) = (unsafe { BorrowedFd::borrow_raw(read.fd) }).try_clone_to_owned() else {
+                        return give_back(raw);
+                    };
+                    let (commands, at, now) = (commands_out.clone(), raw as usize, generation.get());
+                    let frame = DmaFrame {
+                        fd,
+                        offset: read.offset,
+                        stride: read.stride,
+                        bytes: read.bytes,
+                        modifier: mode.modifier,
+                        drm_format: mode.drm_format,
+                        va_fourcc: mode.va_fourcc,
+                        size: (w, h),
+                        area,
+                        change: Some(change),
+                        release: Some(Box::new(move || drop(commands.send(Command::Release(at, now))))),
+                    };
+                    last_seq = read.seq;
+                    let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+                    latest.put_dma(frame);
+                    latest.dma_mode = true;
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Ok((area.w, area.h)));
+                    }
+                    return;
+                }
+                let Some(mut buffer) = stream.dequeue_buffer() else { return };
+                let filled =
+                    buffer.find_meta::<MetaVideoCrop>().map(MetaVideoCrop::meta_region).filter(|m| m.is_valid());
+                let filled = filled.map(|m| (m.position(), m.size()));
+                // The damage lists what changed since the previous buffer the compositor filled (Mutter keeps adding
+                // until a frame is recorded, meta-stream-source.c; see spa/buffer/meta.h): a gap in `seq` breaks that chain.
+                let seq = buffer.find_meta::<MetaHeader>().map(MetaHeader::seq);
+                let contiguous = seq.zip(last_seq).is_some_and(|(s, l)| s == l.wrapping_add(1));
+                last_seq = None; // a skipped buffer leaves it so, and the next picture is copied whole
+                let damage = buffer.find_meta::<MetaVideoDamage>().map(|d| {
+                    found.clear();
+                    let rect = |r: &MetaRegion| Rect {
+                        x: r.position().x,
+                        y: r.position().y,
+                        w: r.size().width,
+                        h: r.size().height,
+                    };
+                    found.extend(d.iter().map(rect));
+                });
+                let Some(data) = buffer.datas_mut().first_mut() else { return };
+                if data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
+                    return; // a cursor-only update: the picture is not to be read
+                }
+                let (offset, size, stride) =
+                    (data.chunk().offset() as usize, data.chunk().size(), data.chunk().stride());
+                let Some(bytes) = data.data().filter(|_| size > 0) else { return };
+                let (w, h) = *negotiated;
+                let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
+                let filled = filled.map(|(at, size)| Rect { x: at.x, y: at.y, w: size.width, h: size.height });
+                let Some(area) = visible((w, h), filled, region) else {
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err(Error::SourceClosed));
+                    }
+                    return;
+                };
+                let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+                let picture = &bytes[offset.min(bytes.len())..];
+                if latest.store(
+                    picture,
+                    stride,
+                    area,
+                    damage.map(|()| found.as_slice()),
+                    contiguous,
+                    crate::platform::now(),
+                ) {
+                    last_seq = seq;
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Ok(latest.size));
+                    }
+                }
+            }
+        })
+        .register()?;
+
+    let flags = |map: bool| {
+        let flags = pw::stream::StreamFlags::AUTOCONNECT;
+        if map { flags | pw::stream::StreamFlags::MAP_BUFFERS } else { flags }
+    };
+    let shm = enum_format(fps, &[])?;
+    let _inbox = inbox.attach(main_loop.loop_(), {
+        let (main_loop, stream, latest, node, shm) =
+            (main_loop.clone(), stream.clone(), latest_cmd, work.node, shm.clone());
+        move |command| match command {
+            Command::Quit => main_loop.quit(),
+            Command::Release(at, was) => {
+                if was == generation.get() {
+                    // SAFETY: a buffer of this generation is still the stream's, and was lent exactly once.
+                    unsafe { stream.queue_raw_buffer(at as *mut pw::sys::pw_buffer) }
+                }
+            }
+            Command::Shm => {
+                ours.borrow_mut().clear();
+                dma.set(None);
+                mapped.set(true);
+                {
+                    let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+                    latest.dma_mode = false;
+                    latest.dma = None;
+                }
+                switching.set(switching.get() + 1);
+                let _ = stream.disconnect();
+                let again =
+                    Pod::from_bytes(&shm).map(|p| stream.connect(Direction::Input, Some(node), flags(true), &mut [p]));
+                if !matches!(again, Some(Ok(()))) {
+                    main_loop.quit(); // the stream cannot be reopened: the recording ends
+                }
+            }
+        }
+    });
+    let format = enum_format(fps, &work.modifiers)?;
+    let mut params = vec![Pod::from_bytes(&format).ok_or(pw::Error::CreationFailed)?];
+    if !work.modifiers.is_empty() {
+        params.push(Pod::from_bytes(&shm).ok_or(pw::Error::CreationFailed)?);
+    }
+    stream.connect(Direction::Input, Some(work.node), flags(work.modifiers.is_empty()), &mut params)?;
     main_loop.run();
     Ok(())
 }
@@ -620,6 +1059,68 @@ fn copy_rows(picture: &[u8], stride: usize, area: Rect, out: &mut Vec<u8>) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn dma_frame(released: &Arc<AtomicUsize>, area: f32) -> DmaFrame {
+        let released = released.clone();
+        DmaFrame {
+            fd: OwnedFd::from(fs::File::open("/dev/null").unwrap()),
+            offset: 0,
+            stride: 0,
+            bytes: 0,
+            modifier: 0,
+            drm_format: 0,
+            va_fourcc: 0,
+            size: (8, 8),
+            area: Rect { x: 0, y: 0, w: 8, h: 8 },
+            change: Some(Change { area }),
+            release: Some(Box::new(move || {
+                released.fetch_add(1, Ordering::SeqCst);
+            })),
+        }
+    }
+
+    #[test]
+    fn a_picture_the_reader_never_took_is_replaced_and_its_buffer_released() {
+        let released = Arc::new(AtomicUsize::new(0));
+        let mut latest = Latest::default();
+        for _ in 0..5 {
+            latest.put_dma(dma_frame(&released, 0.1));
+        }
+        assert_eq!(released.load(Ordering::SeqCst), 4, "only the newest buffer stays held");
+        assert_eq!(
+            latest.dma.as_ref().unwrap().change,
+            Some(Change { area: 0.5 }),
+            "the skipped pictures' changes are kept"
+        );
+        latest.put_dma(dma_frame(&released, 0.9));
+        assert_eq!(latest.dma.as_ref().unwrap().change, Some(Change::WHOLE), "the area caps at the whole picture");
+        drop(latest.dma.take());
+        assert_eq!(released.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn modifiers_survive_the_format_pods() {
+        let ours = [0, 0x0100_0000_0000_0001];
+        assert_eq!(modifiers_of(&enum_format(30, &[]).unwrap()), Modifiers::Absent);
+        assert_eq!(modifiers_of(&enum_format(30, &ours).unwrap()), Modifiers::Open(ours.to_vec()));
+        let fixed = fixed_format(30, VideoFormat::BGRx, Rectangle { width: 64, height: 32 }, ours[1]).unwrap();
+        assert_eq!(modifiers_of(&fixed), Modifiers::Fixed(ours[1]));
+    }
+
+    #[test]
+    fn the_first_modifier_both_sides_know_is_chosen() {
+        assert_eq!(fixate(&[7, 0, 5], &[0, 5]), Some(0), "the compositor's order wins");
+        assert_eq!(fixate(&[7], &[0, 5]), None);
+        assert_eq!(fixate(&[0], &[]), None);
+    }
+
+    #[test]
+    fn only_formats_the_driver_can_import_have_fourccs() {
+        assert_eq!(fourcc(VideoFormat::BGRx), Some((0x3432_5258, 0x5852_4742)));
+        assert_eq!(fourcc(VideoFormat::BGRA), Some((0x3432_5241, 0x4152_4742)));
+        assert_eq!(fourcc(VideoFormat::RGB), None);
+    }
 
     /// Reads a live PipeWire video source without the portal. Needs one that sends BGRx pictures
     /// of at least 110x70 filled with 0x2060e0: set `OPR_TEST_PIPEWIRE_NODE` to its node id.
@@ -631,11 +1132,20 @@ mod tests {
         let socket = std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR").unwrap()).join("pipewire-0");
         let remote = OwnedFd::from(std::os::unix::net::UnixStream::connect(socket).unwrap());
         let latest = Arc::new(Mutex::new(Latest::default()));
-        let (quit, quit_rx) = pw::channel::channel();
+        let (commands, inbox) = pw::channel::channel();
         let (ready, negotiated) = mpsc::channel();
         let region = Some(Rect { x: 10, y: 20, w: 100, h: 50 });
-        let work = Work { remote, node, region, fps: 30, latest: latest.clone(), ready };
-        let thread = thread::spawn(move || run(work, quit_rx));
+        let work = Work {
+            remote,
+            node,
+            region,
+            fps: 30,
+            modifiers: Vec::new(),
+            latest: latest.clone(),
+            ready,
+            commands: commands.clone(),
+        };
+        let thread = thread::spawn(move || run(work, inbox));
 
         assert_eq!(negotiated.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), (100, 50));
         for _ in 0..100 {
@@ -650,7 +1160,7 @@ mod tests {
             assert!(picture.bgra.chunks(4).all(|p| p[..3] == [0xe0, 0x60, 0x20]), "{:?}", &picture.bgra[..4]);
             assert!(!picture.ended);
         }
-        quit.send(()).unwrap();
+        assert!(commands.send(Command::Quit).is_ok());
         thread.join().unwrap();
         assert!(latest.lock().unwrap().ended, "the end of the thread is visible to the reader");
     }
@@ -718,7 +1228,16 @@ mod tests {
 
     fn reader(latest: &Arc<Mutex<Latest>>) -> Capture {
         let latest = latest.clone();
-        Capture { latest, size: (0, 0), front: vec![], dirty: vec![], seen: 0, quit: None, thread: None, session: None }
+        Capture {
+            latest,
+            size: (0, 0),
+            front: vec![],
+            dirty: vec![],
+            seen: 0,
+            commands: None,
+            thread: None,
+            session: None,
+        }
     }
 
     #[test]
