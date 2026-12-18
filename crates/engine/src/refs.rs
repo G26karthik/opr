@@ -6,6 +6,7 @@ use crate::{schedule::SMALL, video::Change};
 
 /// Long-term reference slots wanted. Two cover the alt-tab case; four gave the same bytes and eight were worse
 /// on AMD (measured, docs/research/compression.md).
+#[cfg(not(target_os = "macos"))]
 pub(crate) const KEPT: u32 = 2;
 /// Encoded frames a picture has to stay before it is worth keeping: text on a slide settles within these.
 const STABLE: u32 = 5;

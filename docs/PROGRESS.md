@@ -265,14 +265,21 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 ## Corrective direction (from 2026-12-18; next-engine frozen for new features)
 An outside review of next-engine at 0b24138 found regressions; the review file is not in the repo, so its points were checked against the code at baedac2.
 Confirmed in code: High (and Custom) stop at 2160 lines while hardware Automatic records at native size, so High is blurrier on 5K/6K screens; the Windows encoder's speed/quality setting is skipped above a fixed 1920x1080x60 pixel rate; the bitrate cap grows linearly with pixels and the base QP is the same at every resolution and DPI. The camera size and macOS copy regressions are being measured.
-Branches in progress, each from baedac2 (merged into next-engine only when the numbers hold): next-quality (the three above), next-camsize (camera bytes, adaptive denoise, camera conversions), next-ondisk (replay read back from the recording file instead of RAM), next-macnv12 (ScreenCaptureKit NV12, IOSurface to VideoToolbox, NEON), next-dmabuf (PipeWire DMA-BUF into VA-API with GPU conversion), next-nvltr (NVENC long-term references and a camera region hint).
-Parked with partial edits, not merged: next-hevc, next-wake.
+Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/compression.md, synthetic unless marked physical):
+- High blurrier than Automatic: fixed (High/Custom on hardware record at native size, up to 4096 px).
+- Encoder effort skipped at high resolution: fixed (applied whenever a GPU encodes); -4.6 to -13.6 % bytes at higher SSIM.
+- 4K / high-DPI bitrate: Automatic on Windows hardware H.264 adds 6 QP when the monitor scale is 2 or more (`Scheduler::viewed_at`); physical AMD 780M and RTX 4060, synthetic scenes: -21 to -56 % bytes, edge-SSIM and PSNR at or above a 1080 downscale (compression.md 11). Open: macOS Retina, Linux, a real 200 % capture, ROI for text.
+- Camera recordings larger: camera file 5973 -> 3028 KB/min, NV12 lent without conversion (0.25 ms instead of 15.2 ms per frame). Temporal denoise not built (measured 3-4 % saving). Open: YUY2 cameras still go through BGRA.
+- macOS copies: zero-copy SurfacePath merged, compile-checked only; no Mac to measure.
+- Merged also: replay index on disk (next-ondisk), PipeWire DMA-BUF into VA-API (next-dmabuf, untested on hardware), NVENC long-term references and camera-region QP (next-nvltr, -61.5 % camera-region bytes, synthetic), live zoom check (next-zoom: the GPU path crops the native surface and samples once, no fix needed), allocation and duplication cleanup (next-lean).
+- In progress: NVIDIA Media Foundation ROI and dirty-rect test (next-roi2).
+- Parked with partial edits, not merged: next-hevc, next-wake.
 
 Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Metric | v0.1.2 (main) | next-engine baedac2 | latest |
 |---|---|---|---|
 | Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
-| Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | - |
+| Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | 28,496 (same count as the baedac2 column) |
 | File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
 | CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | - |
 | Peak memory while recording (replay on / off) | - | replay cap 128 MiB | replay index, no cap: 30 MiB at 8 MB/s for a full 30 s (was 145 MiB holding 16 s; synthetic, debug) |
