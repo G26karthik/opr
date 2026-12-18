@@ -66,11 +66,11 @@ struct Hardware {
 }
 
 impl VideoPath for Hardware {
-    fn update(&mut self) -> Result<bool> {
-        let Some(data) = self.pending.borrow_mut().take() else { return Ok(false) };
+    fn update(&mut self) -> Result<Option<Change>> {
+        let Some(data) = self.pending.borrow_mut().take() else { return Ok(None) };
         unsafe { self.gpu.ctx.UpdateSubresource(&self.screen.tex, 0, None, data.as_ptr().cast(), SIZE.0 * 4, 0) };
         self.fresh = true;
-        Ok(true)
+        Ok(Some(Change::WHOLE))
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
@@ -160,9 +160,9 @@ fn offline() {
             *pending.borrow_mut() = Some(now_picture.clone());
             std::mem::swap(&mut now_picture, &mut last_picture);
         }
-        path.update().unwrap();
+        let change = path.update().unwrap();
         let pts = tick * 1_000_000_000 / i64::from(FPS);
-        if let Some(hint) = scheduler.tick(pts, changed, false) {
+        if let Some(hint) = scheduler.tick(pts, change, false) {
             path.encode(&[], pts, hint, &mut sink).unwrap();
             scheduler.spent(spent.take());
             hints.push(hint);

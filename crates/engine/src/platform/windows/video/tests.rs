@@ -204,7 +204,7 @@ fn record(
 ) -> Recording {
     let mut path = open_video(request).expect("the video path opens");
     let start = Instant::now();
-    while !path.update().unwrap() {
+    while path.update().unwrap().is_none() {
         assert!(start.elapsed() < Duration::from_secs(5), "no picture arrived");
         thread::sleep(Duration::from_millis(5));
     }

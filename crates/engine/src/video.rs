@@ -2,7 +2,7 @@
 
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12, PixelFormat},
+    frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
     platform::{Quality, Resolution},
 };
 use serde::{Deserialize, Serialize};
@@ -66,15 +66,45 @@ pub struct VideoPacket {
 
 pub type PacketSink<'a> = &'a mut dyn FnMut(VideoPacket) -> Result<()>;
 
+/// What a new screen picture changed. A capture that reports no damage changes the whole picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    /// Share of the picture inside the changed rectangles: above 0, at most 1.
+    pub area: f32,
+}
+
+impl Change {
+    pub const WHOLE: Self = Self { area: 1.0 };
+
+    /// The change of a `w` x `h` picture whose `dirty` rectangles changed; none means all of it.
+    pub fn of(w: u32, h: u32, dirty: &[Rect]) -> Self {
+        if dirty.is_empty() {
+            return Self::WHOLE;
+        }
+        let whole = Rect { x: 0, y: 0, w, h };
+        let pixels: u64 =
+            dirty.iter().filter_map(|r| r.intersect(whole)).map(|r| u64::from(r.w) * u64::from(r.h)).sum();
+        Self { area: (pixels as f64 / (f64::from(w) * f64::from(h)).max(1.0)).clamp(1e-9, 1.0) as f32 }
+    }
+}
+
+/// Two changes as one. Overlaps count twice, so the result errs on the large side.
+pub fn merge(a: Option<Change>, b: Option<Change>) -> Option<Change> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Change { area: (a.area + b.area).min(1.0) }),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The complete route from the screen to the bitstream, owned by the video thread.
 ///
 /// It retains the newest screen picture, because the camera or a layer can change while the
 /// screen does not. Backends keep every resource bounded: when the encoder falls behind,
 /// `encode` blocks and the session skips ticks; nothing queues up.
 pub trait VideoPath {
-    /// Adopts the newest captured picture and says whether there was one. Never blocks.
+    /// Adopts the newest captured picture and says what it changed; `None` when there was none. Never blocks.
     /// `Error::SourceClosed` ends the recording normally.
-    fn update(&mut self) -> Result<bool>;
+    fn update(&mut self) -> Result<Option<Change>>;
 
     /// Composes the retained picture with `layers` and encodes the result at media time `pts`
     /// (nanoseconds, strictly increasing). Finished packets may belong to earlier calls.

@@ -261,7 +261,7 @@ mod tests {
             // Events cross the socket asynchronously, so a change may take a few polls to show.
             let mut changed = false;
             for _ in 0..20 {
-                changed = path.update().unwrap();
+                changed = path.update().unwrap().is_some();
                 if changed || !matches!(tick, 10 | 25) {
                     break;
                 }

@@ -8,7 +8,7 @@ use opr_engine::{
     frame::{Layer, PixelFormat},
     platform::{self, Quality},
     session::{Config, OpenVideo, Recorder},
-    video::{Camera, CameraFrame, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
+    video::{Camera, CameraFrame, Change, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
     path::{Path, PathBuf},
@@ -48,11 +48,11 @@ struct Replay {
 }
 
 impl VideoPath for Replay {
-    fn update(&mut self) -> Result<bool> {
+    fn update(&mut self) -> Result<Option<Change>> {
         if self.lost {
             return Err(Error::platform("The graphics driver", "gone"));
         }
-        if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(true) }
+        if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(Some(Change::WHOLE)) }
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
@@ -643,8 +643,8 @@ fn a_late_first_packet_costs_no_audio() {
         held: Option<i64>,
     }
     impl VideoPath for Late {
-        fn update(&mut self) -> Result<bool> {
-            Ok(self.replay.encoded == 0 && self.held.is_none()) // one picture, then a static screen
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok((self.replay.encoded == 0 && self.held.is_none()).then_some(Change::WHOLE)) // one picture, then a static screen
         }
         fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
             match self.held.replace(pts) {

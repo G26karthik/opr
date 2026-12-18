@@ -17,7 +17,7 @@ use crate::{
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
     soft::SoftwarePath,
-    video::{FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size},
+    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size},
 };
 use capture::{Capture, Item};
 use compose::Composer;
@@ -178,10 +178,10 @@ impl VideoPath for Pipeline {
         self.encoder.format
     }
 
-    fn update(&mut self) -> Result<bool> {
+    fn update(&mut self) -> Result<Option<Change>> {
         let new = self.capture.update(&self.gpu)?;
         self.fresh |= new;
-        Ok(new)
+        Ok(new.then_some(Change::WHOLE))
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {

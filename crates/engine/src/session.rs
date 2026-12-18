@@ -15,7 +15,7 @@ use crate::{
     schedule::Scheduler,
     soft::SoftwarePath,
     timeline::{SECOND, Timeline},
-    video::{Camera, VideoPacket, VideoPath},
+    video::{Camera, Change, VideoPacket, VideoPath, merge},
     zoom::Zoom,
 };
 use std::{
@@ -602,7 +602,7 @@ fn open_and_wait(shared: &Shared, open: &OpenVideo, timeout: i64) -> Result<Box<
 fn first_picture(shared: &Shared, mut path: Box<dyn VideoPath>) -> Result<Box<dyn VideoPath>> {
     let deadline = platform::now() + OPEN_TIMEOUT;
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
-        if path.update()? {
+        if path.update()?.is_some() {
             *lock(&shared.backend) = path.name();
             return Ok(path);
         }
@@ -653,12 +653,12 @@ impl VideoLoop<'_> {
         let mut layers = Vec::new();
         let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
         // The camera changes almost every frame; only screen changes hold back the sharp pass.
-        let (mut changed, mut camera_changed) = (true, false);
+        let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
         let mut wait = 0;
         while !shared.stop.load(Relaxed) {
             thread::sleep(Duration::from_nanos(wait as u64));
             wait = step / POLLS;
-            changed |= path.update()?;
+            changed = merge(changed, path.update()?);
             if let Some(camera) = &self.camera {
                 let (version, layout) = &*lock(&shared.layout);
                 let moved = *version != layout_version;
@@ -678,7 +678,9 @@ impl VideoLoop<'_> {
                         layers.extend(renderer.render(&frame.view()));
                     }
                     if moved || layers.is_empty() {
-                        changed |= had_layer || !layers.is_empty();
+                        if had_layer || !layers.is_empty() {
+                            changed = Some(Change::WHOLE);
+                        }
                     } else {
                         camera_changed = true;
                     }
@@ -686,7 +688,7 @@ impl VideoLoop<'_> {
             }
 
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
-                changed = true; // show the present state right after a pause
+                changed = Some(Change::WHOLE); // show the present state right after a pause
                 continue;
             };
             let t_ms = pts / 1_000_000;
@@ -696,7 +698,9 @@ impl VideoLoop<'_> {
                     if let Some(zoom) = &mut self.zoom
                         && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons) =>
                 {
-                    changed |= path.set_view(view);
+                    if path.set_view(view) {
+                        changed = Some(Change::WHOLE);
+                    }
                 }
                 _ => {}
             }
@@ -712,7 +716,7 @@ impl VideoLoop<'_> {
                 scheduler.spent(spent.take());
                 shared.frames.fetch_add(1, Relaxed);
                 self.last_pts = pts;
-                (changed, camera_changed) = (false, false);
+                (changed, camera_changed) = (None, false);
             }
         }
         path.finish(&mut sink)
@@ -750,15 +754,15 @@ fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality
     };
     let step = SECOND / fps as i64;
     let mut scheduler = Scheduler::new(quality, (w, h), fps);
-    let (mut changed, mut last, mut wait) = (false, i64::MIN, 0);
+    let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
     let mut run = || -> Result<()> {
         while !shared.stop.load(Relaxed) {
             thread::sleep(Duration::from_nanos(wait as u64));
             wait = step / POLLS;
-            changed |= video.update()?;
+            changed = merge(changed, video.update()?);
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
             // Nothing before the first picture: the file starts with it.
-            if pts <= last || (last == i64::MIN && !changed) {
+            if pts <= last || (last == i64::MIN && changed.is_none()) {
                 continue;
             }
             if let Some(hint) = scheduler.tick(pts, changed, false) {
@@ -766,7 +770,7 @@ fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality
                 video.encode(&[], pts, hint, &mut sink)?;
                 wait = wait.max(scheduler.rest(pts) - (platform::now() - begin));
                 scheduler.spent(spent.take());
-                (changed, last) = (false, pts);
+                (changed, last) = (None, pts);
             }
         }
         video.finish(&mut sink)
@@ -990,8 +994,8 @@ mod tests {
     struct Ready;
 
     impl VideoPath for Ready {
-        fn update(&mut self) -> Result<bool> {
-            Ok(true)
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
         }
         fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
             unreachable!()

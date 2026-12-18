@@ -7,7 +7,7 @@ use crate::{
     color::{self, Planes},
     frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
     scale::{Scratch, Taps, resample},
-    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
+    video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
 };
 use std::ops::Range;
 
@@ -237,9 +237,13 @@ impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
 }
 
 impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
-    fn update(&mut self) -> Result<bool> {
-        let canvas = &mut self.canvas;
-        self.capture.latest(&mut |frame| canvas.set_screen(&frame))
+    fn update(&mut self) -> Result<Option<Change>> {
+        let (canvas, mut change) = (&mut self.canvas, None);
+        self.capture.latest(&mut |frame| {
+            change = Some(Change::of(frame.w, frame.h, frame.dirty));
+            canvas.set_screen(&frame);
+        })?;
+        Ok(change)
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
