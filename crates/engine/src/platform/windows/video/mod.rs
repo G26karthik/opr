@@ -18,7 +18,7 @@ use crate::{
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
     soft::{SoftwarePath, camera_rect},
-    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size},
+    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
 };
 use capture::{Capture, Item};
 use compose::Composer;
@@ -46,7 +46,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     if let Some(gpu) = gpu {
         let size = output_size(source, request.quality, request.resolution, false);
         // Only a picture at the screen's own pixels is seen at half its size on a 200 % display.
-        let scale = if size == source { super::sources::monitor_scale(output.monitor) } else { 1.0 };
+        let scale = seen_scale(source, size, super::sources::monitor_scale(output.monitor));
         match gpu.and_then(|gpu| open_gpu(gpu, (target, item.clone()), crop, size, request, scale)) {
             Ok(pipeline) => return Ok(Box::new(pipeline)),
             Err(e @ (Error::SourceClosed | Error::PermissionDenied(_))) => return Err(e),
@@ -63,7 +63,8 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         Some(gpu) => Error::platform("Opening the video path", format!("{gpu}; {e}")),
         None => e,
     })?;
-    let path = SoftwarePath::new(capture, encoder, size.0, size.1);
+    let scale = seen_scale(source, size, super::sources::monitor_scale(output.monitor));
+    let path = SoftwarePath::new(capture, encoder, size.0, size.1).viewed_at(scale);
     Ok(Box::new(match failure {
         Some(gpu) => path.because(gpu.to_string()),
         None => path,

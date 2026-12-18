@@ -276,6 +276,7 @@ pub struct SoftwarePath<C, E> {
     change: Option<Change>,
     /// Why the hardware encoder was not used, shown with the name; empty when it was not tried.
     why: String,
+    scale: f32,
 }
 
 /// Where the camera is: the bounds of the layers.
@@ -287,7 +288,12 @@ pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
 
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
     pub fn new(capture: C, encoder: E, w: u32, h: u32) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new() }
+        Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new(), scale: 1.0 }
+    }
+
+    /// See `VideoPath::display_scale`.
+    pub fn viewed_at(self, scale: f32) -> Self {
+        Self { scale, ..self }
     }
 
     pub fn because(self, why: String) -> Self {
@@ -322,6 +328,10 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
     fn name(&self) -> String {
         let name = format!("{}, CPU, {}", self.capture.name(), self.encoder.name());
         if self.why.is_empty() { name } else { format!("{name} (the hardware encoder failed: {})", self.why) }
+    }
+
+    fn display_scale(&self) -> f32 {
+        self.scale
     }
 }
 

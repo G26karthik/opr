@@ -25,6 +25,7 @@ pub struct SurfacePath {
     /// The newest picture; encoded again when only the layers changed.
     picture: Unchecked<CFRetained<CVPixelBuffer>>,
     size: (u32, u32),
+    scale: f32,
 }
 
 impl SurfacePath {
@@ -34,8 +35,9 @@ impl SurfacePath {
         first: Unchecked<CFRetained<CVPixelBuffer>>,
         encoder: VideoToolbox,
         size: (u32, u32),
+        scale: f32,
     ) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(size.0, size.1), picture: first, size }
+        Self { capture, encoder, canvas: Canvas::new(size.0, size.1), picture: first, size, scale }
     }
 }
 
@@ -83,5 +85,9 @@ impl VideoPath for SurfacePath {
 
     fn name(&self) -> String {
         format!("{}, zero-copy NV12, {}", self.capture.name(), self.encoder.name())
+    }
+
+    fn display_scale(&self) -> f32 {
+        self.scale
     }
 }

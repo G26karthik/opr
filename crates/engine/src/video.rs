@@ -88,6 +88,12 @@ impl Change {
     }
 }
 
+/// The display's scale for a picture recorded at the source's own pixels, else 1.0: a reduced picture has already
+/// lost the doubled detail that lets a scaled display's picture take a coarser quantiser.
+pub fn seen_scale(source: (u32, u32), output: (u32, u32), scale: f32) -> f32 {
+    if source == output { scale } else { 1.0 }
+}
+
 /// Two changes as one. Overlaps count twice, so the result errs on the large side.
 pub fn merge(a: Option<Change>, b: Option<Change>) -> Option<Change> {
     match (a, b) {
@@ -229,6 +235,12 @@ impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_picture_at_the_sources_pixels_keeps_the_display_scale() {
+        assert_eq!(seen_scale((3840, 2160), (3840, 2160), 2.0), 2.0);
+        assert_eq!(seen_scale((3840, 2160), (1920, 1080), 2.0), 1.0);
+    }
 
     #[test]
     fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {

@@ -21,7 +21,7 @@ use crate::{
     Error, Result,
     frame::{FrameView, Image, Nv12, Rect},
     soft::SoftwarePath,
-    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size},
+    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size, seen_scale},
 };
 use ashpd::zbus;
 use std::{
@@ -172,13 +172,16 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         (Screen::X11(Box::new(c)), size)
     };
     let mut why = Vec::new();
+    // X11 has one scale for the whole screen (Xft.dpi); Wayland's portal gives none.
+    let scale = if wayland() { 1.0 } else { displays().ok().and_then(|d| d.first().map(|d| d.scale)).unwrap_or(1.0) };
     if !request.software {
         let (w, h) = output_size(size, request.quality, request.resolution, false);
+        let scale = seen_scale(size, (w, h), scale);
         match vaapi::VaApi::new(w, h, request.fps) {
             Ok(encoder) => {
                 return Ok(match capture {
                     Screen::Portal(c) if c.dmabuf() => dmabuf::open(c, encoder, w, h),
-                    capture => Box::new(SoftwarePath::new(capture, encoder, w, h)),
+                    capture => Box::new(SoftwarePath::new(capture, encoder, w, h).viewed_at(scale)),
                 });
             }
             Err(e) => why.push(format!("VA-API: {e}")),
@@ -188,14 +191,15 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
             c.use_shm();
         }
         match nvenc::Nvenc::new(w, h, request.fps) {
-            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).viewed_at(scale))),
             Err(e) => why.push(format!("NVENC: {e}")),
         }
     }
     let (w, h) = output_size(size, request.quality, request.resolution, true);
     // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
-    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; "))))
+    let scale = seen_scale(size, (w, h), scale);
+    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; ")).viewed_at(scale)))
 }
 
 /// An encoder for the camera's own file, in the same order as the screen's.

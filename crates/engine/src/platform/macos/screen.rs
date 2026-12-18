@@ -15,7 +15,7 @@ use crate::{
     },
     pointer::{LEFT, RIGHT},
     soft::SoftwarePath,
-    video::{CpuCapture, Nv12Encoder, VideoPath, output_size},
+    video::{CpuCapture, Nv12Encoder, VideoPath, output_size, seen_scale},
 };
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::NSEvent;
@@ -121,14 +121,15 @@ pub fn open_video(req: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let (w, h) = output_size(target.pixels, req.quality, req.resolution, req.software);
     let size = capture_size(target.pixels, (w, h));
     let encoder = VideoToolbox::new((w, h), req.fps, req.software)?;
+    let scale = seen_scale(target.pixels, (w, h), target.scale as f32);
     if surface_capture(size, (w, h)) {
         // Any failure here, or no picture in time, leaves the BGRA path below, which reports its own errors.
         if let Ok((capture, first)) = SckCapture::open_surface(&target, size, req.fps, req.cursor) {
-            return Ok(Box::new(SurfacePath::new(capture, first, encoder, (w, h))));
+            return Ok(Box::new(SurfacePath::new(capture, first, encoder, (w, h), scale)));
         }
     }
     let capture = SckCapture::open(&target, size, req.fps, req.cursor, false)?;
-    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
+    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).viewed_at(scale)))
 }
 
 /// An encoder for the camera's own file.
@@ -141,6 +142,8 @@ struct Target {
     filter: Retained<SCContentFilter>,
     source_rect: Option<CGRect>,
     pixels: (u32, u32),
+    /// The scale of the display it is on.
+    scale: f64,
 }
 
 impl Target {
@@ -154,19 +157,35 @@ impl Target {
         match source {
             Source::Display(id) => {
                 let display = find_display(id)?;
-                Ok(Self { filter: display_filter(&display, content), source_rect: None, pixels: pixel_size(&display) })
+                Ok(Self {
+                    filter: display_filter(&display, content),
+                    source_rect: None,
+                    pixels: pixel_size(&display),
+                    scale: scale_of(&display),
+                })
             }
             Source::Region(id, r) => {
                 let display = find_display(id)?;
-                let (x, y, w, h) = region_points(*r, scale_of(&display));
+                let scale = scale_of(&display);
+                let (x, y, w, h) = region_points(*r, scale);
                 let rect = CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
-                Ok(Self { filter: display_filter(&display, content), source_rect: Some(rect), pixels: (r.w, r.h) })
+                Ok(Self {
+                    filter: display_filter(&display, content),
+                    source_rect: Some(rect),
+                    pixels: (r.w, r.h),
+                    scale,
+                })
             }
             Source::Window(id) => {
                 let (window, frame, scale) = find_window(content, *id).ok_or(Error::SourceClosed)?;
                 let filter =
                     unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window) };
-                Ok(Self { filter, source_rect: None, pixels: pixels((frame.size.width, frame.size.height), scale) })
+                Ok(Self {
+                    filter,
+                    source_rect: None,
+                    pixels: pixels((frame.size.width, frame.size.height), scale),
+                    scale,
+                })
             }
         }
     }
