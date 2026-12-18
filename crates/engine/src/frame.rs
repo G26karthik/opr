@@ -16,7 +16,7 @@ impl Rect {
         let (x0, y0) = (self.x.max(other.x), self.y.max(other.y));
         let x1 = self.x.saturating_add_unsigned(self.w).min(other.x.saturating_add_unsigned(other.w));
         let y1 = self.y.saturating_add_unsigned(self.h).min(other.y.saturating_add_unsigned(other.h));
-        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: x1.abs_diff(x0), h: y1.abs_diff(y0) })
     }
 
     /// The smallest rectangle that holds all of `rects`; empty for none.
@@ -104,5 +104,31 @@ mod tests {
         assert_eq!(rect(-50, 1000, 300, 200).intersect(rect(0, 0, 1920, 1080)), Some(rect(0, 1000, 250, 80)));
         assert_eq!(Rect::bounds(&[rect(5, 5, 2, 2), rect(0, 8, 3, 4)]), rect(0, 5, 7, 7));
         assert_eq!(Rect::bounds(&[]), rect(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn intersecting_rectangles_as_wide_as_the_coordinate_range_does_not_overflow() {
+        let widest = rect(i32::MIN, i32::MIN, u32::MAX, u32::MAX);
+        assert_eq!(widest.intersect(widest), Some(widest));
+    }
+}
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn intersect_lies_inside_both_rectangles() {
+        let any = || Rect { x: kani::any(), y: kani::any(), w: kani::any(), h: kani::any() };
+        let (a, b) = (any(), any());
+        if let Some(r) = a.intersect(b) {
+            assert!(r.w > 0 && r.h > 0);
+            for o in [a, b] {
+                assert!(r.x >= o.x && r.y >= o.y);
+                assert!(r.x as i64 + r.w as i64 <= o.x as i64 + o.w as i64);
+                assert!(r.y as i64 + r.h as i64 <= o.y as i64 + o.h as i64);
+            }
+        }
     }
 }

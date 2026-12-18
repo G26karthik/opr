@@ -632,3 +632,43 @@ mod tests {
         assert_eq!(path.encoder.0.len(), 1);
     }
 }
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::frame::Image;
+    use std::sync::Arc;
+
+    /// A sprite of up to 3 x 3 pixels at any position (a whole `Layer` has an owned buffer, so its size is bounded).
+    fn any_layer() -> Layer {
+        let (w, h): (u32, u32) = (kani::any(), kani::any());
+        kani::assume(w <= 3 && h <= 3);
+        Layer { image: Arc::new(Image { w, h, data: vec![0; 36] }), x: kani::any(), y: kani::any() }
+    }
+
+    /// For any even picture the patch is even-aligned, lies inside it, covers every visible pixel of the
+    /// layer, and is absent only when nothing of the layer is visible. `blend_planes` indexes the planes with it.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn patch_is_even_inside_the_picture_and_covers_the_layer() {
+        let (w, h): (u32, u32) = (kani::any(), kani::any());
+        kani::assume(w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0 && w <= i32::MAX as u32 && h <= i32::MAX as u32);
+        let layer = any_layer();
+        let (iw, ih) = (layer.image.w as i64, layer.image.h as i64);
+        let seen_x = (layer.x as i64).max(0)..(layer.x as i64 + iw).min(w as i64);
+        let seen_y = (layer.y as i64).max(0)..(layer.y as i64 + ih).min(h as i64);
+        match patch(&layer, w, h) {
+            None => assert!(seen_x.is_empty() || seen_y.is_empty()),
+            Some(r) => {
+                let (x1, y1) = (r.x as i64 + r.w as i64, r.y as i64 + r.h as i64);
+                assert!(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0);
+                assert!(r.x % 2 == 0 && r.y % 2 == 0 && r.h % 2 == 0);
+                assert!(x1 <= w as i64 && y1 <= h as i64);
+                assert!(!seen_x.is_empty() && !seen_y.is_empty());
+                assert!(r.x as i64 <= seen_x.start && x1 >= seen_x.end);
+                assert!(r.y as i64 <= seen_y.start && y1 >= seen_y.end);
+            }
+        }
+    }
+}
