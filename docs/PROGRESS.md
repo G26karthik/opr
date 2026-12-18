@@ -195,8 +195,11 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Optional separate tracks: Settings switch "Separate tracks for microphone and system audio" (off). The mixed track stays first and
   enabled; microphone and system audio follow as disabled alternates. Real WGC recording: 3 AAC streams, all decode. AAC CPU
   1.0 / 2.2 / 3.3 % of one core for 1 / 2 / 3 tracks. Linux (Opus) with 3 tracks not run.
-- Capture-time timestamps (branch `next-ts`): measured worse frame spacing (std dev 0.96 ms before, 8-11 ms after) and more
-  frames; not merged, under investigation with an A/V-sync measurement.
+- Capture-time timestamps (branch `next-ts`, not merged): real laptop, WGC + AMD, bench `avsync` 60 s at 30 fps, 4 runs each,
+  interleaved. A/V offset median the same (base 16.0/5.9/15.8/15.8 ms, new 16.0/6.0/15.9/15.6), drift the same; only the pts-vs-shown
+  jitter p95 fell (2.7-6.1 to 2.4-2.8 ms), while frame intervals became uneven (as low as 10 ms vs 17 ms). Tick stamps kept.
+  Open: the A/V offset is either about 6 or about 16 ms per run in both builds; cause unknown. If revived, 9ca372b needs a separate
+  `last_tick` for the guard and a minimum frame gap.
 - Windows: the encoder self-test now checks that a QP16 and a QP40 key frame differ in size; an encoder that ignores the quantiser
   uses the quality scale. AMD Radeon 780M AMF: 2,219,417 vs 529,911 bytes, so it honours QP. Intel QSV and NVIDIA not available here.
 - Chroma siting (type 0, 1-2-1 horizontal) is on branch `next-win`, not merged: the CPU conversion went from about 0.7 to 4.1 ms per
