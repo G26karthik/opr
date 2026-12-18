@@ -202,8 +202,9 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   `last_tick` for the guard and a minimum frame gap.
 - Windows: the encoder self-test now checks that a QP16 and a QP40 key frame differ in size; an encoder that ignores the quantiser
   uses the quality scale. AMD Radeon 780M AMF: 2,219,417 vs 529,911 bytes, so it honours QP. Intel QSV and NVIDIA not available here.
-- Chroma siting (type 0, 1-2-1 horizontal) is on branch `next-win`, not merged: the CPU conversion went from about 0.7 to 4.1 ms per
-  1080p frame; being made faster first.
+- Chroma is sited like H.264 type 0 (on the even column, 1-2-1 horizontal) on the GPU and CPU paths, matching what the streams
+  already declare, so colour no longer sits half a pixel off. CPU cost (laptop, synthetic 1080p, one thread): `bgra_to_nv12` 0.6-0.8 ms
+  before, 2.05 ms min / 2.11 median now (first version 3.6). Next ideas: pmaddwd-friendly lane pairing, one shared luma/chroma pass.
 - The C: drive filled up during the work; only this project's stale build folders were deleted. WSL stopped starting for a while
   and recovered by itself.
 
