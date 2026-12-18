@@ -18,8 +18,9 @@ pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution,
         Resolution::Automatic => match quality {
             Quality::Compact => 1080.0,
             Quality::Automatic if software => 1080.0,
-            Quality::Automatic => 1440.0,
             Quality::High | Quality::Custom(_) => 2160.0,
+            // Hardware: the screen's own pixels, so 4K and Retina text is not blurred by scaling.
+            Quality::Automatic => f32::INFINITY,
             Quality::Maximum => f32::INFINITY,
         },
         Resolution::Native => f32::INFINITY,
@@ -176,7 +177,9 @@ mod tests {
         let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft);
         assert_eq!(size((1920, 1080), Automatic, false), (1920, 1080));
         assert_eq!(size((1001, 701), High, false), (1002, 702)); // half rounds away from zero
-        assert_eq!(size((3840, 2160), Automatic, false), (2560, 1440));
+        // Hardware keeps the screen's own pixels (text stays sharp); software stops at 1080 lines.
+        assert_eq!(size((3840, 2160), Automatic, false), (3840, 2160));
+        assert_eq!(size((5120, 2880), Automatic, false), (4096, 2304));
         assert_eq!(size((3840, 2160), Automatic, true), (1920, 1080));
         assert_eq!(size((3840, 2160), High, false), (3840, 2160));
         assert_eq!(size((1080, 1920), Compact, false), (1080, 1920));
