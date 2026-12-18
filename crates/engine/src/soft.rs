@@ -60,6 +60,13 @@ impl Job<'_> {
     }
 }
 
+/// Copies `rows` rows of `w` bytes from `src` (data, row stride) into `dst`, whose rows are `w` apart.
+fn copy_rows(dst: &mut [u8], w: usize, (src, stride): (&[u8], usize), rows: usize) {
+    for (d, s) in dst.chunks_exact_mut(w).zip(src.chunks(stride)).take(rows) {
+        d.copy_from_slice(&s[..w]);
+    }
+}
+
 /// Keeps the converted screen picture and blends layers into it.
 pub struct Canvas {
     /// The converted screen, black outside the fitted picture.
@@ -147,11 +154,8 @@ impl Canvas {
             self.reset(w, h);
         }
         let (luma, chroma) = self.clean.planes_mut();
-        for (rows, plane, from) in [(h, luma, 0), (h / 2, chroma, s.stride * h)] {
-            for (y, row) in plane.chunks_exact_mut(w).take(rows).enumerate() {
-                row.copy_from_slice(&s.data[from + y * s.stride..][..w]);
-            }
-        }
+        copy_rows(luma, w, (s.data, s.stride), h);
+        copy_rows(chroma, w, (&s.data[s.stride * h..], s.stride), h / 2);
         self.mark(Area { x: 0..w, y: 0..h });
     }
 
@@ -228,14 +232,10 @@ impl Canvas {
     /// with `layers` blended in. Rows are copied as they are: no conversion, and no stale tracking since every call
     /// overwrites the whole picture.
     pub fn compose_nv12(&mut self, luma: (&[u8], usize), chroma: (&[u8], usize), layers: &[Layer]) -> &Nv12 {
-        let w = self.comp.w as usize;
-        let rows = self.comp.h as usize;
+        let (w, h) = (self.comp.w as usize, self.comp.h as usize);
         let (dst_y, dst_uv) = self.comp.planes_mut();
-        for (dst, (src, stride), rows) in [(dst_y, luma, rows), (dst_uv, chroma, rows / 2)] {
-            for (d, s) in dst.chunks_exact_mut(w).zip(src.chunks(stride)).take(rows) {
-                d.copy_from_slice(&s[..w]);
-            }
-        }
+        copy_rows(dst_y, w, luma, h);
+        copy_rows(dst_uv, w, chroma, h / 2);
         for layer in layers {
             blend::blend(&mut self.comp, layer);
         }
@@ -247,7 +247,7 @@ impl Canvas {
         // Only what the last frame's layers and the new screen content touched needs restoring.
         let w = self.clean.w as usize;
         let luma = w * self.clean.h as usize;
-        for a in std::mem::take(&mut self.stale) {
+        for a in self.stale.drain(..) {
             for y in a.y.clone() {
                 let at = y * w;
                 self.comp.data[at + a.x.start..at + a.x.end]
@@ -282,8 +282,7 @@ pub struct SoftwarePath<C, E> {
 // shortcut: the camera is the only layer today (session.rs); upgrade when annotations or masks become
 // layers, so that the encoder keeps quality on the camera alone.
 fn camera_rect(layers: &[Layer]) -> Option<Rect> {
-    let rects: Vec<_> = layers.iter().map(|l| Rect { x: l.x, y: l.y, w: l.image.w, h: l.image.h }).collect();
-    (!rects.is_empty()).then(|| Rect::bounds(&rects))
+    layers.iter().map(|l| Rect { x: l.x, y: l.y, w: l.image.w, h: l.image.h }).reduce(|a, b| Rect::bounds(&[a, b]))
 }
 
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {

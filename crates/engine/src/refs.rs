@@ -2,10 +2,11 @@
 //! (alt-tab back, a slide deck going back), an encoder that kept it predicts from it instead of coding a
 //! near-intra frame. Pure bookkeeping on tiny luma thumbnails; the encoder backend does the marking.
 
-use crate::video::Change;
+use crate::{schedule::SMALL, video::Change};
 
-/// A change above this share of the picture is a new picture (the scheduler's "small" limit).
-const BIG: f32 = 1.0 / 64.0;
+/// Long-term reference slots wanted. Two cover the alt-tab case; four gave the same bytes and eight were worse
+/// on AMD (measured, docs/research/compression.md).
+pub(crate) const KEPT: u32 = 2;
 /// Encoded frames a picture has to stay before it is worth keeping: text on a slide settles within these.
 const STABLE: u32 = 5;
 /// Consecutive big changes (video, scrolling) that are looked at; later ones are not worth a thumbnail each.
@@ -58,7 +59,7 @@ impl Refs {
             (self.quiet, self.unkept) = (0, true);
             return Action::None;
         }
-        let big = change.is_some_and(|c| c.area > BIG);
+        let big = change.is_some_and(|c| c.area > SMALL);
         self.busy = if big { self.busy + 1 } else { 0 };
         if big {
             (self.quiet, self.unkept) = (0, true);

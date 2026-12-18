@@ -82,14 +82,15 @@ impl Reader {
         &self.entry
     }
 
-    /// `size` bytes at `at`. The writer seeks before every write, but not between its seek and its write.
-    pub fn read(&self, at: u64, size: u32) -> io::Result<Vec<u8>> {
+    /// Replaces `buf` with the `size` bytes at `at`. The writer seeks before every write, but not between its seek and its write.
+    pub fn read(&self, at: u64, size: u32, buf: &mut Vec<u8>) -> io::Result<()> {
         let mut file = lock(&self.file);
         let back = file.stream_position()?;
         file.seek(SeekFrom::Start(at))?;
-        let mut buf = vec![0; size as usize];
-        let done = file.read_exact(&mut buf);
+        buf.clear();
+        buf.resize(size as usize, 0);
+        let done = file.read_exact(buf);
         file.seek(SeekFrom::Start(back))?;
-        done.map(|()| buf)
+        done
     }
 }
