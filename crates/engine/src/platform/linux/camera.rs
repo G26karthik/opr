@@ -27,7 +27,7 @@ use v4l::{
 };
 use zune_jpeg::{
     JpegDecoder,
-    zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
 /// The picture a camera overlay needs: sharp enough for a large overlay, cheap to convert.
@@ -237,7 +237,7 @@ fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<Cam
         Kind::Nv12 => Some(CameraFrame { format: PixelFormat::Nv12, w, h, stride, data: data.to_vec() }),
         Kind::Mjpeg => {
             let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
-            let mut decoder = JpegDecoder::new_with_options(data, options);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
             decoder.decode_headers().ok()?;
             let (w, h) = decoder.dimensions()?;
             let mut bgra = vec![0; decoder.output_buffer_size()?];
