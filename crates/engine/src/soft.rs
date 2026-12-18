@@ -277,6 +277,8 @@ pub struct SoftwarePath<C, E> {
     /// Why the hardware encoder was not used, shown with the name; empty when it was not tried.
     why: String,
     scale: f32,
+    /// The capture has lent no picture yet, so the canvas is empty.
+    blank: bool,
 }
 
 /// Where the camera is: the bounds of the layers.
@@ -288,7 +290,7 @@ pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
 
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
     pub fn new(capture: C, encoder: E, w: u32, h: u32) -> Self {
-        Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new(), scale: 1.0 }
+        Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new(), scale: 1.0, blank: true }
     }
 
     /// See `VideoPath::display_scale`.
@@ -309,10 +311,18 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
             canvas.set_screen(&frame);
         })?;
         self.change = crate::video::merge(self.change, change);
+        self.blank &= change.is_none();
         Ok(change)
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        // A path opened mid-recording (DMA-BUF falling back to memory) keeps the last frame shown
+        // rather than an empty canvas.
+        // shortcut: a compositor that sends no memory frame until the screen changes also holds the
+        // camera overlay still until then; upgrade by keeping the last GPU picture for the canvas.
+        if self.blank {
+            return Ok(());
+        }
         self.encoder.scene(self.change.take(), camera_rect(layers));
         self.encoder.encode(self.canvas.compose(layers), pts, hint, sink)
     }
@@ -523,5 +533,49 @@ mod tests {
         // Clipped sprites at the border and odd positions touch no pixel outside themselves.
         let edge = canvas.compose(&[solid([255; 4], -1, 7)]).data.clone();
         assert_eq!((edge[7 * 8], edge[7 * 8 + 1], edge[6 * 8]), (235, 16, 16));
+    }
+
+    /// A capture that lends its picture only once it has one, like a stream just reconnected.
+    struct Later(Option<Vec<u8>>);
+
+    impl CpuCapture for Later {
+        fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
+            let Some(data) = &self.0 else { return Ok(false) };
+            lend(view(8, 8, data, &[]));
+            Ok(true)
+        }
+        fn name(&self) -> String {
+            "later".into()
+        }
+    }
+
+    struct Pictures(Vec<Vec<u8>>);
+
+    impl Nv12Encoder for Pictures {
+        fn encode(&mut self, frame: &Nv12, _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            self.0.push(frame.data.clone());
+            Ok(())
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn name(&self) -> String {
+            "pictures".into()
+        }
+    }
+
+    #[test]
+    fn nothing_is_encoded_before_the_capture_lends_its_first_picture() {
+        // A fallback (DMA-BUF to memory) opens this path mid-recording: until the new stream
+        // delivers, encoding would show an empty canvas instead of keeping the last frame.
+        let mut path = SoftwarePath::new(Later(None), Pictures(Vec::new()), 8, 8);
+        let hint = FrameHint { key: false, qp: 24 };
+        assert!(path.update().unwrap().is_none());
+        path.encode(&[], 0, hint, &mut |_| Ok(())).unwrap();
+        assert!(path.encoder.0.is_empty(), "a blank picture was encoded");
+        path.capture.0 = Some(vec![200; 8 * 8 * 4]);
+        assert!(path.update().unwrap().is_some());
+        path.encode(&[], 1, hint, &mut |_| Ok(())).unwrap();
+        assert_eq!(path.encoder.0.len(), 1);
     }
 }

@@ -271,6 +271,13 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Running in parallel, each on its own branch from `dev`: dependency updates (PR #2 ported), Windows camera file on the hardware
   encoder, root causes of the four CI failures, UI redesign with real screenshots, README rebuild (done, branch `readme`, waits for the
   screenshots).
+- Diagnostics: the encoder name shown during a recording was set once at the start; a DMA-BUF path that fell back to memory still
+  showed the GPU name. The session now refreshes it once a second (test `the_reported_backend_follows_a_fallback_during_the_recording`).
+- DMA-BUF fallback: switching to memory capture opened a new CPU path with an empty canvas and encoded it at once, so the file showed
+  blank (green/black) frames until the first memory frame arrived. A CPU path now encodes nothing until its capture lends a picture,
+  so the last GPU frame stays on screen (test `nothing_is_encoded_before_the_capture_lends_its_first_picture`). Linux lib tests pass
+  in WSL (191, on stable 1.100.1: a concurrent rustup install broke the pinned 1.99.1 there; CI uses the pin). Not tried on a real
+  Wayland session.
 
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
