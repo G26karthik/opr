@@ -21,8 +21,8 @@ pub mod pointer;
 pub mod preview;
 mod replay;
 pub use replay::Clip;
-// Only the Windows encoder keeps long-term references so far.
-#[cfg(any(windows, test))]
+// Only the Windows and NVENC (Linux) encoders keep long-term references so far.
+#[cfg(any(windows, target_os = "linux", test))]
 mod refs;
 mod scale;
 pub mod schedule;

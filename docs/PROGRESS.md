@@ -211,6 +211,12 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Instant replay (Settings, off by default; not on Wayland): keeps the last 30 s of encoded video and sound in memory (cap 128 MiB) and
   saves them on Ctrl+Alt+S as "Replay <date>.mp4" while the recording goes on. A real WGC+AMD recording saved a clip that decodes.
   A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
+- Linux NVENC long-term references (same `refs.rs` as Windows) and a -6 quantiser delta over the camera rectangle while the scheduler has raised the QP
+  (NVENC `qpDeltaMap`; VA-API `VAEncMiscParameterTypeROI` only if the driver reports `VAConfigAttribEncROI`). Measured on the RTX 4060 through WSL (physical
+  NVIDIA hardware via the WSL driver, not a native Linux desktop; debug build, synthetic 1080p, one run): returns A B A B 3 662 278 -> 10 258 bytes, file
+  6 092 324 -> 2 342 858 (-61.5 %), 180/180 frames decode in ffmpeg, also with QP changing between mark and use; camera PSNR 26.62 -> 31.73 dB at QP 36 with
+  the control region unchanged, but 82 635 -> 444 616 bytes on a noisy camera. VA-API ROI is compiled and layout-tested only (no /dev/dri in WSL). Not done:
+  native Linux NVENC, real content, tuning of -6, Windows MFT (ignores ROI, section 9.2). Numbers: docs/research/compression.md section 10.1.
 - Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
   then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
 - Echo reduction (Windows, off by default, Settings → "Reduce echo from the speakers"): the microphone stream asks for the Communications category (no RAW mode) and, where Windows 11 offers it, points the echo reference at the default output. A stream that refuses falls back to plain recording. Measured on the laptop: the properties are accepted and the echo control exists. How much echo it removes is NOT measured; the reference does not follow a later change of default output. Linux and macOS ignore the setting.
