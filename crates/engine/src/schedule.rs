@@ -440,3 +440,30 @@ mod tests {
         assert_eq!(Quality::High.fixed_qp(), None);
     }
 }
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Whatever debts have built up, the quantiser handed to the encoder is at most 51, where H.264 ends.
+    #[kani::proof]
+    fn quantiser_never_exceeds_51() {
+        let quality = match kani::any::<u8>() % 5 {
+            0 => Quality::Automatic,
+            1 => Quality::Compact,
+            2 => Quality::High,
+            3 => Quality::Maximum,
+            _ => Quality::Custom(kani::any()),
+        };
+        let mut s = Scheduler::new(quality, (1920, 1080), 30).viewed_at(if kani::any() { 2.0 } else { 1.0 });
+        (s.debt, s.easy_debt) = (kani::any(), kani::any());
+        let now: i64 = kani::any();
+        kani::assume((0..1 << 40).contains(&now));
+        let screen = kani::any::<bool>().then(|| Change { area: kani::any() });
+        if let Some(hint) = s.tick(now, screen, kani::any()) {
+            assert!(hint.qp <= 51);
+            kani::cover!(hint.qp > s.base_qp, "a raised quantiser is reachable");
+        }
+    }
+}

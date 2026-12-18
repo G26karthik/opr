@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lints.rust]
+# `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/PROGRESS.md, "Formal checks").
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [dependencies]
 # Camera frame PNGs, decoded with explicit size limits.
 png = "0.18"

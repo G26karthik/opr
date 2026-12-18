@@ -321,3 +321,62 @@ mod tests {
         assert_eq!(size((1080, 1920), Quality::Maximum, Resolution::Native), (1080, 1920));
     }
 }
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// The change of any picture and up to two rectangles is a number in (0, 1], so the scheduler's
+    /// `area < SMALL` and `merge` never see NaN, zero or more than the whole picture.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn change_area_is_finite_and_within_the_picture() {
+        let any = || Rect { x: kani::any(), y: kani::any(), w: kani::any(), h: kani::any() };
+        let all = [any(), any()];
+        let n: usize = kani::any();
+        kani::assume(n <= 2);
+        let area = Change::of(kani::any(), kani::any(), &all[..n]).area;
+        assert!(area.is_finite() && area > 0.0 && area <= 1.0);
+        kani::cover!(n > 0 && area < 1.0, "a partial change is reachable");
+    }
+
+    #[kani::proof]
+    fn merge_keeps_the_area_in_range() {
+        let valid = || {
+            let area: f32 = kani::any();
+            kani::assume(area.is_finite() && area > 0.0 && area <= 1.0);
+            Change { area }
+        };
+        let both = merge(Some(valid()), Some(valid())).unwrap();
+        assert!(both.area > 0.0 && both.area <= 1.0);
+    }
+
+    /// Both sides even and at least 2 (the encoders refuse odd sizes), never above the source rounded up
+    /// to even (nothing is enlarged), and the long side within the codec's limit.
+    #[kani::proof]
+    fn output_size_is_even_never_enlarged_and_within_the_codec_limit() {
+        let source: (u32, u32) = (kani::any(), kani::any());
+        kani::assume(source.0 >= 1 && source.1 >= 1 && source.0 <= 16384 && source.1 <= 16384);
+        let quality = match kani::any::<u8>() % 5 {
+            0 => Quality::Automatic,
+            1 => Quality::Compact,
+            2 => Quality::High,
+            3 => Quality::Maximum,
+            _ => Quality::Custom(kani::any()),
+        };
+        let resolution = match kani::any::<u8>() % 6 {
+            0 => Resolution::Automatic,
+            1 => Resolution::Native,
+            2 => Resolution::P2160,
+            3 => Resolution::P1440,
+            4 => Resolution::P1080,
+            _ => Resolution::P720,
+        };
+        let codec = if kani::any() { VideoCodec::H264 } else { VideoCodec::Av1 };
+        let (w, h) = output_size(source, quality, resolution, kani::any(), codec);
+        assert!(w % 2 == 0 && h % 2 == 0 && w >= 2 && h >= 2);
+        assert!(w <= (source.0 + 1) & !1 && h <= (source.1 + 1) & !1);
+        assert!(w.max(h) as f32 <= codec.max_side());
+    }
+}
