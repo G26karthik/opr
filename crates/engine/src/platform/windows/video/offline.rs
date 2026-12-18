@@ -109,7 +109,7 @@ fn hardware(vendor: u32, pending: Pending) -> Hardware {
     let tex = compose::texture(&gpu.dev, SIZE, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None).unwrap();
     let mut srv = None;
     unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
-    let screen = capture::Screen { tex, srv, size: SIZE };
+    let screen = capture::Screen::whole(tex, srv, SIZE);
     Hardware { encoder, composer, screen, gpu, pending, fresh: true }
 }
 

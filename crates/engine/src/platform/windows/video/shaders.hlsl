@@ -2,6 +2,18 @@
 Texture2D<float4> src : register(t0);
 SamplerState bilinear : register(s0);
 
+// The part of src that a pass reads: the picture starts at origin, ends at pixel last and is size big.
+// The screen is a WGC pool surface read in place, which may be larger than the picture.
+cbuffer window : register(b0) {
+    int2 origin;
+    int2 last;
+    int2 size;
+};
+
+float4 load(int2 p) {
+    return src.Load(int3(clamp(p + origin, origin, last), 0));
+}
+
 struct Vertex {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
@@ -18,8 +30,8 @@ Vertex vs(uint id : SV_VertexID) {
 // Scales the whole of src to the viewport. Beyond 1.5 source pixels per output pixel a single
 // bilinear tap skips pixels and thin text breaks up, so several taps average the area instead.
 float4 scale(Vertex v) : SV_Target {
-    float2 size;
-    src.GetDimensions(size.x, size.y);
+    float2 dim;
+    src.GetDimensions(dim.x, dim.y);
     float2 step = abs(float2(ddx(v.uv.x), ddy(v.uv.y)));
     float2 foot = step * size;
     int nx = foot.x > 1.5 ? (int)min(ceil(foot.x), 8) : 1;
@@ -27,15 +39,16 @@ float4 scale(Vertex v) : SV_Target {
     float3 sum = 0;
     for (int y = 0; y < ny; y++)
         for (int x = 0; x < nx; x++)
-            sum += src.SampleLevel(bilinear, v.uv + ((float2(x, y) + 0.5) / float2(nx, ny) - 0.5) * step, 0).rgb;
+        {
+            float2 at = origin + (v.uv + ((float2(x, y) + 0.5) / float2(nx, ny) - 0.5) * step) * size;
+            sum += src.SampleLevel(bilinear, clamp(at, origin + 0.5, last + 0.5) / dim, 0).rgb;
+        }
     return float4(sum / (nx * ny), 1);
 }
 
 // Premultiplied pixels, one to one.
 float4 sprite(Vertex v) : SV_Target {
-    float2 size;
-    src.GetDimensions(size.x, size.y);
-    return src.Load(int3(v.uv * size, 0));
+    return load(int2(v.uv * size));
 }
 
 // BT.709, limited range, from gamma-encoded RGB.
@@ -46,17 +59,17 @@ float3 yuv(float3 c) {
 }
 
 float luma(Vertex v) : SV_Target {
-    return yuv(src.Load(int3(v.pos.xy, 0)).rgb).x;
+    return yuv(load(int2(v.pos.xy)).rgb).x;
 }
 
 // One chroma sample per 2x2 pixels, sited like H.264 without chroma_loc_info says (type 0): on the even
 // column, halfway between its two rows. The columns either side weigh half as much; left of the picture
 // repeats the first column. soft/blend.rs and color.rs compute the same.
 float2 chroma(Vertex v) : SV_Target {
-    int3 p = int3(int2(v.pos.xy) * 2, 0);
-    int3 left = int3(max(p.x - 1, 0), p.y, 0);
-    int3 down = int3(0, 1, 0);
-    float3 c = src.Load(left).rgb + src.Load(left + down).rgb + 2 * (src.Load(p).rgb + src.Load(p + down).rgb) +
-               src.Load(p + int3(1, 0, 0)).rgb + src.Load(p + int3(1, 1, 0)).rgb;
+    int2 p = int2(v.pos.xy) * 2;
+    int2 left = int2(max(p.x - 1, 0), p.y);
+    int2 down = int2(0, 1);
+    float3 c = load(left).rgb + load(left + down).rgb + 2 * (load(p).rgb + load(p + down).rgb) +
+               load(p + int2(1, 0)).rgb + load(p + int2(1, 1)).rgb;
     return yuv(c * 0.125).yz;
 }
