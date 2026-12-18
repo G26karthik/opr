@@ -10,7 +10,7 @@ use crate::{
     },
     pointer::{LEFT, RIGHT},
     soft::SoftwarePath,
-    video::{CpuCapture, VideoPath, output_size},
+    video::{CpuCapture, Nv12Encoder, VideoPath, output_size},
 };
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::NSEvent;
@@ -114,6 +114,11 @@ pub fn open_video(req: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let capture = SckCapture::open(&target, capture_size(target.pixels, (w, h)), req.fps, req.cursor)?;
     let encoder = super::encoder::VideoToolbox::new((w, h), req.fps, req.software)?;
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h)))
+}
+
+/// An encoder for the camera's own file.
+pub fn camera_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    Ok(Box::new(super::encoder::VideoToolbox::new(size, fps, false)?))
 }
 
 /// What a stream captures: a filter, the part of it to show, and that part's size in pixels.

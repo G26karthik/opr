@@ -108,6 +108,7 @@ fn record_a_moment() {
         separate_audio: false,
         replay: Duration::ZERO,
         pointer: None,
+        camera_file: false,
         cancel: Default::default(),
     })
     .unwrap();
@@ -186,6 +187,7 @@ fn starting_without_memory_is_an_error_not_a_crash() {
         separate_audio: false,
         replay: Duration::ZERO,
         pointer: None,
+        camera_file: false,
         cancel: Default::default(),
     })
     .err()

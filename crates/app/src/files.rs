@@ -71,14 +71,20 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("A file with this name already exists. Choose another name.".into());
     }
     fs::rename(path, &target).map_err(|e| format!("The file could not be renamed: {e}"))?;
-    // The pointer log follows its recording; without it there is nothing to move.
+    // The pointer log and camera file follow their recording; without it there is nothing to move.
     drop(fs::rename(pointer_log(path), pointer_log(&target)));
+    drop(fs::rename(camera_file(path), camera_file(&target)));
     Ok(target)
 }
 
 /// The pointer log of a recording (see opr_engine::pointer): `name.mp4` has `name.pointer.csv`.
 pub fn pointer_log(path: &Path) -> PathBuf {
     path.with_extension("pointer.csv")
+}
+
+/// The separate camera file of a recording (see opr_engine::session::Config::camera_file).
+pub fn camera_file(path: &Path) -> PathBuf {
+    path.with_extension("camera.mp4")
 }
 
 /// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist.
@@ -90,10 +96,12 @@ pub fn parts(path: &Path) -> Vec<PathBuf> {
 
 /// Deletes the files; one that is gone already counts as deleted, so that a retry can finish the job.
 pub fn delete(files: &[PathBuf]) -> io::Result<()> {
-    files.iter().cloned().chain(files.first().map(|f| pointer_log(f))).try_for_each(|f| match fs::remove_file(f) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    })
+    files.iter().cloned().chain(files.first().into_iter().flat_map(|f| [pointer_log(f), camera_file(f)])).try_for_each(
+        |f| match fs::remove_file(f) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    )
 }
 
 /// Copies an imported shape or frame into `dir` under an unused name, so that it stays available
@@ -214,7 +222,7 @@ mod tests {
     fn a_recording_and_its_continuations_are_found_and_deleted_even_after_a_partial_delete() {
         let dir = temp("parts");
         let name = |n: &str| dir.join(n);
-        for n in ["a.mp4", "a (2).mp4", "a (3).mp4", "a (5).mp4", "b.mp4"] {
+        for n in ["a.mp4", "a (2).mp4", "a (3).mp4", "a (5).mp4", "b.mp4", "a.camera.mp4"] {
             fs::write(name(n), b"x").unwrap();
         }
         let all = parts(&name("a.mp4"));
@@ -222,6 +230,7 @@ mod tests {
         fs::remove_file(name("a (2).mp4")).unwrap();
         delete(&all).unwrap();
         assert!(!name("a.mp4").exists() && !name("a (3).mp4").exists() && name("b.mp4").exists());
+        assert!(!name("a.camera.mp4").exists(), "the camera file goes with its recording");
     }
 
     #[test]

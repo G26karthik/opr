@@ -16,7 +16,7 @@ pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use preview::Preview;
-pub use screen::{displays, open_video, pointer, screenshot, source_rect, windows};
+pub use screen::{camera_encoder, displays, open_video, pointer, screenshot, source_rect, windows};
 pub use shell::{Awake, float_window, keep_awake, on_quit};
 
 use crate::{Error, Result};

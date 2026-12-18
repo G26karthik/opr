@@ -173,6 +173,18 @@ pub trait Nv12Encoder {
     fn name(&self) -> String;
 }
 
+impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        (**self).encode(frame, pts, hint, sink)
+    }
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        (**self).finish(sink)
+    }
+    fn name(&self) -> String {
+        (**self).name()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -179,6 +179,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         separate_audio: false,
         replay: Duration::ZERO,
         pointer: None,
+        camera_file: false,
         cancel: Arc::default(),
     }
 }
@@ -465,6 +466,33 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
 }
 
 #[test]
+fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
+    let path = output("camera_file");
+    let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
+    camera.0.publish(Arc::new(CameraFrame {
+        format: PixelFormat::Bgra,
+        w: 16,
+        h: 16,
+        stride: 64,
+        data: vec![200; 16 * 64],
+    }));
+    let counter = layers.clone();
+    let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
+    let config = Config { camera: Some(camera.clone()), camera_file: true, ..config(&path, Box::new(video)) };
+    let recorder = Recorder::start(config).unwrap();
+    sleep(Duration::from_millis(600));
+    assert_eq!(layers.load(Relaxed), 0, "the camera is not drawn into the screen recording");
+    recorder.stop().unwrap();
+    let camera_file = path.with_extension("camera.mp4");
+    if platform::camera_encoder((16, 16), 30).is_ok() {
+        assert!(camera_file.exists(), "no camera file");
+        if let Some(video) = probe(&camera_file, "v") {
+            assert!(video.0 > 0.0, "{video:?}");
+        }
+    }
+}
+
+#[test]
 fn a_lost_microphone_becomes_silence_and_returns() {
     let path = output("lost");
     let recorder =
@@ -530,6 +558,7 @@ fn a_start_can_be_given_up_while_a_device_does_not_answer() {
     });
     let config = Config {
         microphone: Some(silent),
+        camera_file: false,
         cancel: cancel.clone(),
         ..config(&path, Box::new(|| Ok(Box::new(replay()))))
     };

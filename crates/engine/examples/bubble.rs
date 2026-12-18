@@ -191,6 +191,7 @@ mod driver {
                 separate_audio: false,
                 replay: Duration::ZERO,
                 pointer: None,
+                camera_file: false,
                 cancel: Default::default(),
             };
             *self.recorder.lock().unwrap() = Some(Recorder::start(config).expect("recording starts"));

@@ -82,6 +82,7 @@ fn config(
         separate_audio: s.separate_audio,
         replay: if s.replay { REPLAY } else { Duration::ZERO },
         pointer,
+        camera_file: s.camera_file,
         cancel,
     }
 }

@@ -307,6 +307,7 @@ impl App {
         st.set_reduce_echo(s.reduce_echo);
         st.set_pointer(s.pointer);
         st.set_click_zoom(s.click_zoom);
+        st.set_camera_file(s.camera_file);
         st.set_desktop_shortcuts(s.desktop_shortcuts);
         st.set_replay(s.replay);
         st.set_version(env!("CARGO_PKG_VERSION").into());
@@ -428,6 +429,7 @@ impl App {
             Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
             Field::Pointer => self.update(|s| s.pointer = st.get_pointer()),
             Field::ClickZoom => self.update(|s| s.click_zoom = st.get_click_zoom()),
+            Field::CameraFile => self.update(|s| s.camera_file = st.get_camera_file()),
             Field::DesktopShortcuts => {
                 self.update(|s| s.desktop_shortcuts = st.get_desktop_shortcuts());
                 self.desktop_shortcuts();

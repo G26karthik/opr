@@ -12,6 +12,7 @@ use crate::{
     color::{BT601, BT709, Inverse},
     frame::{FrameView, Image, Layer, PixelFormat},
     scale::{Scratch as Resampler, Taps, resample},
+    video::{Camera, CpuCapture},
 };
 use frame::Png;
 use serde::{Deserialize, Serialize};
@@ -283,6 +284,48 @@ fn clamped(layout: &CameraLayout) -> Result<CameraLayout> {
     Ok(l)
 }
 
+/// The camera picture alone, full size, for the camera's own file.
+// shortcut: YUV goes to BGRA here and back to NV12 in the canvas; pass NV12 straight through if the CPU cost shows.
+pub(crate) struct CameraFeed {
+    camera: Arc<dyn Camera>,
+    version: u64,
+    bgra: Vec<u8>,
+    scratch: Scratch,
+}
+
+impl CameraFeed {
+    pub(crate) fn new(camera: Arc<dyn Camera>) -> Self {
+        Self { camera, version: 0, bgra: Vec::new(), scratch: Scratch::default() }
+    }
+}
+
+impl CpuCapture for CameraFeed {
+    fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
+        let Some((version, frame)) = self.camera.latest() else { return Ok(false) };
+        if version == self.version {
+            return Ok(false);
+        }
+        self.version = version;
+        let cam = frame.view();
+        if !readable(&cam) {
+            return Ok(false);
+        }
+        if cam.format == PixelFormat::Bgra {
+            lend(cam);
+            return Ok(true);
+        }
+        let (w, h) = (cam.w as usize, cam.h as usize);
+        self.bgra.resize(w * h * 4, 0);
+        sample(&cam, [0.0, 0.0, w as f64, h as f64], false, (w, h), &mut self.bgra, &mut self.scratch);
+        lend(FrameView { format: PixelFormat::Bgra, w: cam.w, h: cam.h, stride: w * 4, data: &self.bgra, dirty: &[] });
+        Ok(true)
+    }
+
+    fn name(&self) -> String {
+        "camera".into()
+    }
+}
+
 /// Whether `f` has the pixels its header promises.
 fn readable(f: &FrameView) -> bool {
     let (w, h, stride) = (f.w as usize, f.h as usize, f.stride);
@@ -409,6 +452,34 @@ mod tests {
             assert_eq!((layer.x, layer.y), (70, 90), "{:?}", camera.format);
             assert!(pixel(&layer, 90, 90).iter().all(|&v| v >= 254), "{:?} {:?}", camera.format, pixel(&layer, 90, 90));
             assert_eq!(pixel(&layer, 0, 0), [0; 4]);
+        }
+    }
+
+    #[test]
+    fn the_camera_feed_lends_each_new_picture_once_as_full_size_bgra() {
+        use crate::video::{CameraFrame, Latest};
+        let (w, h) = (16u32, 8u32);
+        let n = (w * h) as usize;
+        let frames = [
+            (PixelFormat::Nv12, w as usize, [vec![235; n], vec![128; n / 2]].concat()),
+            (PixelFormat::Yuy2, w as usize * 2, [235, 128, 235, 128].repeat(n / 2)),
+            (PixelFormat::Bgra, w as usize * 4, vec![255; n * 4]),
+        ];
+        struct Fake(Arc<Latest>);
+        impl Camera for Fake {
+            fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+                self.0.get()
+            }
+        }
+        let latest = Arc::new(Latest::default());
+        let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())));
+        assert!(!feed.latest(&mut |_| panic!("nothing published yet")).unwrap());
+        for (format, stride, data) in frames {
+            latest.publish(Arc::new(CameraFrame { format, w, h, stride, data }));
+            let mut seen = None;
+            assert!(feed.latest(&mut |f| seen = Some((f.format, f.w, f.h, f.data.iter().all(|&v| v >= 254)))).unwrap());
+            assert_eq!(seen, Some((PixelFormat::Bgra, w, h, true)), "{format:?}");
+            assert!(!feed.latest(&mut |_| panic!("same picture lent twice")).unwrap());
         }
     }
 

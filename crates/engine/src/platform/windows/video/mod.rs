@@ -17,7 +17,7 @@ use crate::{
     frame::{Layer, Rect},
     platform::{Source, VideoRequest},
     soft::SoftwarePath,
-    video::{FrameHint, PacketSink, VideoCodec, VideoPath, output_size},
+    video::{FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size},
 };
 use capture::{Capture, Item};
 use compose::Composer;
@@ -65,6 +65,14 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         Some(gpu) => path.because(gpu.to_string()),
         None => path,
     }))
+}
+
+/// An encoder for the camera's own file.
+// shortcut: always the Media Foundation CPU encoder, since the GPU one takes Direct3D textures; move the
+// camera onto the GPU device if its CPU cost shows on slow computers.
+pub fn camera_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    init_com();
+    Ok(Box::new(cpu::SoftMft::open(size, fps)?))
 }
 
 /// Whether the adapter of the first display has a hardware AV1 encoder. Asked once: it takes a Direct3D

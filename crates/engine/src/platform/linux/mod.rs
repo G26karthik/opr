@@ -186,6 +186,17 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; "))))
 }
 
+/// An encoder for the camera's own file, in the same order as the screen's.
+pub fn camera_encoder((w, h): (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    if let Ok(e) = vaapi::VaApi::new(w, h, fps) {
+        return Ok(Box::new(e));
+    }
+    if let Ok(e) = nvenc::Nvenc::new(w, h, fps) {
+        return Ok(Box::new(e));
+    }
+    Ok(Box::new(OpenH264::new(w, h, fps)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

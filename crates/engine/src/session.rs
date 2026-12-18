@@ -7,12 +7,13 @@
 use crate::{
     Error, Result,
     audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
-    camera::{CameraLayout, CameraRenderer},
+    camera::{CameraFeed, CameraLayout, CameraRenderer},
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
     pointer::Pointer,
     replay::{Clip, MAX_BYTES, Ring},
     schedule::Scheduler,
+    soft::SoftwarePath,
     timeline::{SECOND, Timeline},
     video::{Camera, VideoPacket, VideoPath},
     zoom::Zoom,
@@ -69,6 +70,9 @@ pub struct Config {
     /// Follows the pointer: for a log, click zoom or both. A log that cannot be written is dropped with a warning
     /// and the recording goes on.
     pub pointer: Option<PointerUse>,
+    /// Writes the camera alone to `<name>.camera.mp4` instead of onto the screen. A camera file that cannot be
+    /// written is dropped with a warning and the screen recording goes on.
+    pub camera_file: bool,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
 }
@@ -149,6 +153,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Recorder {
     shared: Arc<Shared>,
     writer: Option<JoinHandle<Result<Vec<PathBuf>>>>,
+    camera: Option<JoinHandle<()>>,
 }
 
 pub struct Recording {
@@ -177,6 +182,7 @@ impl Recorder {
             separate_audio,
             replay,
             pointer,
+            camera_file,
             cancel,
         } = config;
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
@@ -187,6 +193,9 @@ impl Recorder {
         }
         let pointer_file = pointer.as_ref().filter(|p| p.log).map(|_| output.with_extension("pointer.csv"));
         let pointer = pointer.map(|p| (p, pointer_file.clone()));
+        let camera_file =
+            camera.as_ref().filter(|_| camera_file).map(|c| (c.clone(), output.with_extension("camera.mp4")));
+        let camera = camera.filter(|_| camera_file.is_none());
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay, MAX_BYTES));
@@ -219,7 +228,15 @@ impl Recorder {
                 result
             })
         };
-        let recorder = Self { shared, writer: Some(writer) };
+        let camera_thread = camera_file.clone().map(|(camera, path)| {
+            let shared = shared.clone();
+            spawn("camera", move || {
+                if let Err(e) = record_camera(&shared, camera, &path, (quality, fps)) {
+                    shared.warn(&e);
+                }
+            })
+        });
+        let recorder = Self { shared, writer: Some(writer), camera: camera_thread };
         // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
         let started = audio
             .map_or(Ok(()), |audio| report(&audio, &cancel, Error::DeviceLost("audio device")))
@@ -230,7 +247,7 @@ impl Recorder {
             for file in recorder.stop().map(|r| r.files).unwrap_or_default() {
                 let _ = fs::remove_file(file);
             }
-            if let Some(file) = pointer_file {
+            for file in pointer_file.into_iter().chain(camera_file.map(|(_, path)| path)) {
                 let _ = fs::remove_file(file);
             }
             return Err(e);
@@ -287,7 +304,11 @@ impl Recorder {
     pub fn stop(mut self) -> Result<Recording> {
         self.shared.end();
         let writer = self.writer.take().expect("stop runs once");
-        let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")))?;
+        let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")));
+        if let Some(camera) = self.camera.take() {
+            let _ = camera.join();
+        }
+        let files = files?;
         Ok(Recording { files, warning: lock(&self.shared.warning).take() })
     }
 }
@@ -298,6 +319,9 @@ impl Drop for Recorder {
         self.shared.end();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
+        }
+        if let Some(camera) = self.camera.take() {
+            let _ = camera.join();
         }
     }
 }
@@ -692,6 +716,66 @@ impl VideoLoop<'_> {
             }
         }
         path.finish(&mut sink)
+    }
+}
+
+/// Records the camera alone into a file of its own, on the screen recording's clock. The file starts with the
+/// first camera picture after the clock has begun; its first frame shows at that media time.
+// shortcut: no reopening after a device loss, no replay and no disk-space check; the screen file has them.
+fn record_camera(shared: &Shared, camera: Arc<dyn Camera>, path: &Path, (quality, fps): (Quality, u32)) -> Result<()> {
+    let deadline = platform::now() + OPEN_TIMEOUT;
+    let (w, h) = loop {
+        if shared.stop.load(Relaxed) {
+            return Ok(());
+        }
+        if let Some((_, f)) = camera.latest() {
+            break ((f.w & !1).max(2), (f.h & !1).max(2));
+        }
+        if platform::now() > deadline {
+            return Err(Error::DeviceLost("camera"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let mut video = SoftwarePath::new(CameraFeed::new(camera), platform::camera_encoder((w, h), fps)?, w, h);
+    let track = VideoTrack { w, h, codec: video.codec() };
+    let mut mp4 = None;
+    let spent = Cell::new(0);
+    let mut sink = |p: VideoPacket| {
+        spent.set(spent.get() + p.data.len());
+        let file = match &mut mp4 {
+            Some(file) => file,
+            None => mp4.insert(Mp4Writer::create(path, track, Vec::new())?),
+        };
+        file.video(&p)
+    };
+    let step = SECOND / fps as i64;
+    let mut scheduler = Scheduler::new(quality, (w, h), fps);
+    let (mut changed, mut last, mut wait) = (false, i64::MIN, 0);
+    let mut run = || -> Result<()> {
+        while !shared.stop.load(Relaxed) {
+            thread::sleep(Duration::from_nanos(wait as u64));
+            wait = step / POLLS;
+            changed |= video.update()?;
+            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
+            // Nothing before the first picture: the file starts with it.
+            if pts <= last || (last == i64::MIN && !changed) {
+                continue;
+            }
+            if let Some(hint) = scheduler.tick(pts, changed, false) {
+                let begin = platform::now();
+                video.encode(&[], pts, hint, &mut sink)?;
+                wait = wait.max(scheduler.rest(pts) - (platform::now() - begin));
+                scheduler.spent(spent.take());
+                (changed, last) = (false, pts);
+            }
+        }
+        video.finish(&mut sink)
+    };
+    let result = run();
+    let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    match mp4 {
+        Some(file) => result.and(file.finish(duration)),
+        None => result,
     }
 }
 

@@ -115,6 +115,7 @@ fn run() -> Result<(), String> {
         separate_audio,
         replay,
         pointer,
+        camera_file: false,
         cancel: Default::default(),
     };
 
