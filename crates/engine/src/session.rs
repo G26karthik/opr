@@ -723,7 +723,10 @@ impl VideoLoop<'_> {
                 shared.dropped.fetch_add((busy / step) as u64, Relaxed);
                 wait = wait.max(scheduler.rest(pts) - busy);
                 scheduler.spent(spent.take());
-                shared.frames.fetch_add(1, Relaxed);
+                // Once a second: a path that falls back mid-recording (DMA-BUF to memory) changes its name.
+                if shared.frames.fetch_add(1, Relaxed) % self.fps as u64 == 0 {
+                    *lock(&shared.backend) = path.name();
+                }
                 self.last_pts = pts;
                 (changed, camera_changed) = (None, false);
             }
@@ -1242,5 +1245,51 @@ mod tests {
         assert!(warning(&run.shared).unwrap().contains("broke"));
         assert_eq!(lock(&run.times).len(), 3);
         assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+    /// A path that falls back to the CPU after its third frame, as the DMA-BUF path does, and stops the run at frame 70.
+    struct FallsBack(Arc<Shared>, usize);
+
+    impl VideoPath for FallsBack {
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
+        }
+        fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            self.1 += 1;
+            if self.1 == 70 {
+                self.0.stop.store(true, Relaxed);
+            }
+            Ok(())
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            if self.1 < 3 { "gpu".into() } else { "cpu".into() }
+        }
+    }
+
+    #[test]
+    fn the_reported_backend_follows_a_fallback_during_the_recording() {
+        let shared = Arc::new(Shared::default());
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        *lock(&shared.backend) = "gpu".into();
+        let (packets, _rx) = std::sync::mpsc::sync_channel(1000);
+        let mut video = VideoLoop {
+            shared: &shared,
+            camera: None,
+            packets: &packets,
+            quality: Quality::Automatic,
+            fps: 60,
+            start: 0,
+            last_pts: -1,
+            delivered: Cell::new(false),
+            pointer: None,
+            zoom: None,
+        };
+        video.run(&mut FallsBack(shared.clone(), 0)).unwrap();
+        assert_eq!(*lock(&shared.backend), "cpu");
     }
 }
