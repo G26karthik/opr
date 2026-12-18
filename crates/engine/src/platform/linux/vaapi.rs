@@ -6,6 +6,7 @@
 //! Struct layouts are translated from the system `va/va.h` and `va/va_enc_h264.h` (VA-API 1.20)
 //! and pinned by the size test below; `va_reserved` tails must stay zero.
 
+use super::portal::DmaFrame;
 use crate::{
     Error, Result,
     frame::Nv12,
@@ -14,7 +15,7 @@ use crate::{
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     fs::File,
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd},
 };
 
 // IDs and constants from va.h / va_enc_h264.h.
@@ -35,6 +36,26 @@ const BUF_PICTURE: u32 = 23;
 const BUF_SLICE: u32 = 24;
 const INIT_QP: u8 = 26;
 const PIC_SHORT_TERM_REF: u32 = 0x0000_0008;
+// Video processing (VPP) and DRM PRIME 2 import, from va.h / va_vpp.h / va_drmcommon.h.
+const PROFILE_NONE: i32 = -1;
+const ENTRYPOINT_VIDEO_PROC: i32 = 10;
+const RT_FORMAT_RGB32: u32 = 0x0000_0010;
+const BUF_PIPELINE: u32 = 41;
+const ATTRIB_MEMORY_TYPE: u32 = 6;
+const ATTRIB_EXTERNAL_BUFFER: u32 = 7;
+const SURFACE_ATTRIB_SETTABLE: u32 = 2;
+const GENERIC_INTEGER: i32 = 1;
+const GENERIC_POINTER: i32 = 3;
+const MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
+const EXPORT_READ_ONLY: u32 = 1;
+const EXPORT_COMPOSED_LAYERS: u32 = 8;
+const COLOR_STANDARD_BT709: u32 = 2;
+const RANGE_REDUCED: u8 = 1;
+const RANGE_FULL: u8 = 2;
+const FILTER_SCALING_HQ: u32 = 0x0000_0200;
+const BLACK: u32 = 0xff00_0000;
+const MODIFIER_LINEAR: u64 = 0;
+const MODIFIER_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 type Fn1 = unsafe extern "C" fn(Display) -> i32;
 
@@ -43,6 +64,98 @@ type Fn1 = unsafe extern "C" fn(Display) -> i32;
 struct ConfigAttrib {
     kind: i32,
     value: u32,
+}
+
+/// VASurfaceAttrib with its VAGenericValue; the union is carried as 64 bits.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SurfaceAttrib {
+    kind: u32,
+    flags: u32,
+    value_kind: i32,
+    value: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PrimeObject {
+    fd: i32,
+    size: u32,
+    modifier: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PrimeLayer {
+    drm_format: u32,
+    planes: u32,
+    object_index: [u32; 4],
+    offset: [u32; 4],
+    pitch: [u32; 4],
+}
+
+/// VADRMPRIMESurfaceDescriptor, to import a DMA-BUF and to export a surface.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PrimeDescriptor {
+    fourcc: u32,
+    width: u32,
+    height: u32,
+    num_objects: u32,
+    objects: [PrimeObject; 4],
+    num_layers: u32,
+    layers: [PrimeLayer; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Region {
+    x: i16,
+    y: i16,
+    w: u16,
+    h: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ColorProperties {
+    chroma_location: u8,
+    range: u8,
+    primaries: u8,
+    transfer: u8,
+    matrix: u8,
+    reserved: [u8; 3],
+}
+
+/// VAProcPipelineParameterBuffer. Pointers the converter does not use stay null.
+#[repr(C)]
+struct PipelineParam {
+    surface: u32,
+    surface_region: *const Region,
+    surface_color_standard: u32,
+    output_region: *const Region,
+    output_background_color: u32,
+    output_color_standard: u32,
+    pipeline_flags: u32,
+    filter_flags: u32,
+    filters: *mut u32,
+    num_filters: u32,
+    forward_references: *mut u32,
+    num_forward: u32,
+    backward_references: *mut u32,
+    num_backward: u32,
+    rotation_state: u32,
+    blend_state: *const c_void,
+    mirror_state: u32,
+    additional_outputs: *mut u32,
+    num_additional_outputs: u32,
+    input_surface_flag: u32,
+    output_surface_flag: u32,
+    input_color: ColorProperties,
+    output_color: ColorProperties,
+    processing_mode: u32,
+    output_hdr_metadata: *const c_void,
+    reserved: [u32; 16],
 }
 
 #[repr(C)]
@@ -228,6 +341,7 @@ struct Api {
     create_image: unsafe extern "C" fn(Display, *mut ImageFormat, c_int, c_int, *mut Image) -> i32,
     destroy_image: unsafe extern "C" fn(Display, u32) -> i32,
     put_image: unsafe extern "C" fn(Display, u32, u32, c_int, c_int, u32, u32, c_int, c_int, u32, u32) -> i32,
+    export_surface: unsafe extern "C" fn(Display, u32, u32, u32, *mut c_void) -> i32,
 }
 
 /// # Safety
@@ -268,6 +382,7 @@ fn load() -> Result<Api> {
             create_image: sym(&va, "vaCreateImage")?,
             destroy_image: sym(&va, "vaDestroyImage")?,
             put_image: sym(&va, "vaPutImage")?,
+            export_surface: sym(&va, "vaExportSurfaceHandle")?,
             _va: va,
             _drm: drm,
         })
@@ -289,6 +404,9 @@ pub struct VaApi {
     vendor: String,
     config: u32,
     context: u32,
+    /// Created on the first DMA-BUF conversion.
+    vpp_config: u32,
+    vpp_context: u32,
     surfaces: [u32; 2],
     coded: u32,
     w: u32,
@@ -325,6 +443,14 @@ impl VaApi {
     }
 
     fn open(node: File, w: u32, h: u32, fps: u32) -> Result<Self> {
+        let mut this = Self::connect(node)?;
+        (this.w, this.h, this.fps) = (w, h, fps.max(1));
+        this.setup().and_then(|()| this.probe())?;
+        Ok(this)
+    }
+
+    /// The display on a render node, nothing created yet.
+    fn connect(node: File) -> Result<Self> {
         let api = load()?;
         // SAFETY: the descriptor stays open as long as the display, which this struct owns.
         let display = unsafe { (api.get_display_drm)(node.as_raw_fd()) };
@@ -336,24 +462,222 @@ impl VaApi {
             unsafe { (api.terminate)(display) };
             return Err(unsupported("no VA driver for the render node"));
         }
-        let mut this = Self {
+        Ok(Self {
             api,
             display,
             _node: node,
             vendor: String::new(),
             config: INVALID_ID,
             context: INVALID_ID,
+            vpp_config: INVALID_ID,
+            vpp_context: INVALID_ID,
             surfaces: [INVALID_ID; 2],
             coded: INVALID_ID,
-            w,
-            h,
-            fps: fps.max(1),
+            w: 0,
+            h: 0,
+            fps: 1,
             frame: 0,
             idr: 0,
             reference: None,
+        })
+    }
+
+    /// The DRM modifiers a Wayland compositor may allocate screen buffers with, empty when this
+    /// machine cannot convert them on the GPU. Tries each render node like `new`.
+    pub fn dmabuf_modifiers() -> Vec<u64> {
+        for n in 128..136 {
+            let Ok(node) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{n}")) else {
+                continue;
+            };
+            if let Ok(found) = Self::connect(node).and_then(|this| this.native_modifier()) {
+                return found;
+            }
+        }
+        Vec::new()
+    }
+
+    /// Needs video processing; the modifier a driver-made RGB32 surface exports with is the one it
+    /// is sure to import again, linear is the one compositors always have.
+    fn native_modifier(&self) -> Result<Vec<u64>> {
+        let (api, dpy) = (&self.api, self.display);
+        let mut entries = [0i32; 16];
+        let mut count = 0;
+        check(
+            unsafe { (api.query_entrypoints)(dpy, PROFILE_NONE, entries.as_mut_ptr(), &mut count) },
+            "Querying VA entry points",
+        )?;
+        if !entries[..count.clamp(0, 16) as usize].contains(&ENTRYPOINT_VIDEO_PROC) {
+            return Err(unsupported("no video processing"));
+        }
+        let mut surface = INVALID_ID;
+        check(
+            unsafe { (api.create_surfaces)(dpy, RT_FORMAT_RGB32, 64, 64, &mut surface, 1, std::ptr::null_mut(), 0) },
+            "Creating a VA surface",
+        )?;
+        let mut desc = PrimeDescriptor::default();
+        let exported = unsafe {
+            (api.export_surface)(
+                dpy,
+                surface,
+                MEM_TYPE_DRM_PRIME_2,
+                EXPORT_READ_ONLY | EXPORT_COMPOSED_LAYERS,
+                (&raw mut desc).cast(),
+            )
         };
-        this.setup().and_then(|()| this.probe())?;
-        Ok(this)
+        let native = (exported == SUCCESS && desc.num_objects > 0).then(|| desc.objects[0].modifier);
+        for object in desc.objects.iter().take(desc.num_objects.min(4) as usize) {
+            // SAFETY: the export gave this process these descriptors.
+            drop(unsafe { std::os::fd::OwnedFd::from_raw_fd(object.fd) });
+        }
+        unsafe { (api.destroy_surfaces)(dpy, &mut surface, 1) };
+        Ok(modifier_candidates(native))
+    }
+
+    /// Creates the video-processing context on first use, sized like the encoder surfaces.
+    fn vpp(&mut self) -> Result<u32> {
+        if self.vpp_context != INVALID_ID {
+            return Ok(self.vpp_context);
+        }
+        let (api, dpy) = (&self.api, self.display);
+        check(
+            unsafe {
+                (api.create_config)(
+                    dpy,
+                    PROFILE_NONE,
+                    ENTRYPOINT_VIDEO_PROC,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut self.vpp_config,
+                )
+            },
+            "Creating the VA video-processing config",
+        )?;
+        let (cw, ch) = coded_size(self.w, self.h);
+        check(
+            unsafe {
+                (api.create_context)(
+                    dpy,
+                    self.vpp_config,
+                    cw as c_int,
+                    ch as c_int,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut self.vpp_context,
+                )
+            },
+            "Creating the VA video-processing context",
+        )?;
+        Ok(self.vpp_context)
+    }
+
+    /// Imports the DMA-BUF as an RGB surface; the driver duplicates the descriptor.
+    fn import(&self, f: &DmaFrame) -> Result<u32> {
+        let mut desc = PrimeDescriptor { fourcc: f.va_fourcc, width: f.size.0, height: f.size.1, ..Default::default() };
+        desc.num_objects = 1;
+        desc.objects[0] = PrimeObject { fd: f.fd.as_raw_fd(), size: f.bytes, modifier: f.modifier };
+        desc.num_layers = 1;
+        desc.layers[0] = PrimeLayer {
+            drm_format: f.drm_format,
+            planes: 1,
+            offset: [f.offset, 0, 0, 0],
+            pitch: [f.stride, 0, 0, 0],
+            ..Default::default()
+        };
+        let mut attribs = [
+            SurfaceAttrib {
+                kind: ATTRIB_MEMORY_TYPE,
+                flags: SURFACE_ATTRIB_SETTABLE,
+                value_kind: GENERIC_INTEGER,
+                value: u64::from(MEM_TYPE_DRM_PRIME_2),
+            },
+            SurfaceAttrib {
+                kind: ATTRIB_EXTERNAL_BUFFER,
+                flags: SURFACE_ATTRIB_SETTABLE,
+                value_kind: GENERIC_POINTER,
+                value: (&raw mut desc) as usize as u64,
+            },
+        ];
+        let mut id = INVALID_ID;
+        check(
+            unsafe {
+                (self.api.create_surfaces)(
+                    self.display,
+                    RT_FORMAT_RGB32,
+                    f.size.0,
+                    f.size.1,
+                    &mut id,
+                    1,
+                    attribs.as_mut_ptr().cast(),
+                    2,
+                )
+            },
+            "Importing a screen buffer",
+        )?;
+        Ok(id)
+    }
+
+    /// Converts a screen DMA-BUF to NV12 (BT.709, limited range, like the SPS says) on the GPU,
+    /// scaled into the letterboxed output like `Canvas`, into the surface the next frame encodes.
+    /// Returns once the GPU has finished reading the buffer. Nothing changes on a failure.
+    pub(super) fn convert_dmabuf(&mut self, frame: &DmaFrame, hint: FrameHint) -> Result<Converted> {
+        let context = self.vpp()?;
+        let next = self.next_surface(hint);
+        let area = frame.area;
+        let fit = fit_rect((area.w, area.h), (self.w, self.h));
+        let (source, target) = (region(area.x, area.y, area.w, area.h)?, region(fit.0, fit.1, fit.2, fit.3)?);
+        let input = self.import(frame)?;
+        let (api, dpy) = (&self.api, self.display);
+        let done = (|| {
+            // SAFETY: zero is null / none for every field; the regions outlive vaCreateBuffer.
+            let mut param: PipelineParam = unsafe { std::mem::zeroed() };
+            param.surface = input;
+            param.surface_region = &source;
+            param.output_region = &target;
+            param.output_background_color = BLACK;
+            param.output_color_standard = COLOR_STANDARD_BT709;
+            param.filter_flags = FILTER_SCALING_HQ;
+            param.input_color.range = RANGE_FULL;
+            param.output_color.range = RANGE_REDUCED;
+            let mut buffer = INVALID_ID;
+            check(
+                unsafe {
+                    (api.create_buffer)(
+                        dpy,
+                        context,
+                        BUF_PIPELINE,
+                        size_of::<PipelineParam>() as u32,
+                        1,
+                        (&raw mut param).cast(),
+                        &mut buffer,
+                    )
+                },
+                "Creating a VA conversion buffer",
+            )?;
+            let rendered = (|| {
+                check(unsafe { (api.begin_picture)(dpy, context, next.surface) }, "Starting a VA conversion")?;
+                check(
+                    unsafe { (api.render_picture)(dpy, context, &mut buffer, 1) },
+                    "Sending VA conversion parameters",
+                )?;
+                check(unsafe { (api.end_picture)(dpy, context) }, "Converting a screen buffer")?;
+                check(unsafe { (api.sync_surface)(dpy, next.surface) }, "Waiting for the VA conversion")
+            })();
+            let _ = unsafe { (api.destroy_buffer)(dpy, buffer) };
+            rendered
+        })();
+        // shortcut: the buffer is imported again for every picture, no cache per PipeWire buffer;
+        // cache them when a profile shows the import cost.
+        let mut input = input;
+        let _ = unsafe { (api.destroy_surfaces)(dpy, &mut input, 1) };
+        done.map(|()| next)
+    }
+
+    /// The surface the next frame goes into and whether it is an IDR. The two surfaces alternate
+    /// within a GOP; an IDR references nothing, so it may take either.
+    fn next_surface(&self, hint: FrameHint) -> Converted {
+        let key = hint.key || self.reference.is_none();
+        Converted { surface: self.surfaces[(if key { 0 } else { self.frame % 2 }) as usize], key }
     }
 
     fn setup(&mut self) -> Result<()> {
@@ -519,6 +843,42 @@ impl VaApi {
     }
 }
 
+/// A picture converted into an encoder surface, ready for `encode_converted`.
+#[derive(Clone, Copy)]
+pub(super) struct Converted {
+    surface: u32,
+    key: bool,
+}
+
+/// A VA rectangle; a screen larger than 32767 pixels is refused, the CPU path takes it.
+fn region(x: i32, y: i32, w: u32, h: u32) -> Result<Region> {
+    let bad = || unsupported("screen region too large for video processing");
+    Ok(Region {
+        x: i16::try_from(x).map_err(|_| bad())?,
+        y: i16::try_from(y).map_err(|_| bad())?,
+        w: u16::try_from(w).map_err(|_| bad())?,
+        h: u16::try_from(h).map_err(|_| bad())?,
+    })
+}
+
+/// Where a `src` picture lands in an `out` canvas, as x, y, w, h: the same fit as `Canvas` (aspect
+/// kept, even sizes and offsets for the chroma grid), so both paths frame the screen alike.
+fn fit_rect(src: (u32, u32), out: (u32, u32)) -> (i32, i32, u32, u32) {
+    let ((w, h), (ow, oh)) = ((src.0 as u64, src.1 as u64), (out.0 as u64, out.1 as u64));
+    let even = |v: u64| (v + 1) & !1;
+    let (fw, fh) = if w * oh >= h * ow { (ow, even(h * ow / w).min(oh)) } else { (even(w * oh / h).min(ow), oh) };
+    ((((ow - fw) / 2) & !1) as i32, (((oh - fh) / 2) & !1) as i32, fw as u32, fh as u32)
+}
+
+/// The modifiers to offer a compositor: the driver's own, then linear; none is invalid.
+fn modifier_candidates(native: Option<u64>) -> Vec<u64> {
+    let mut found: Vec<u64> = native.into_iter().filter(|&m| m != MODIFIER_INVALID).collect();
+    if !found.contains(&MODIFIER_LINEAR) {
+        found.push(MODIFIER_LINEAR);
+    }
+    found
+}
+
 /// Makes `N` ids with `make(index)`; if one fails, the ids made before it go to `destroy`.
 fn create_all<const N: usize>(
     mut make: impl FnMut(usize) -> Result<u32>,
@@ -659,11 +1019,32 @@ impl Nv12Encoder for VaApi {
         if (frame.w, frame.h) != (self.w, self.h) || frame.data.len() != (self.w * self.h * 3 / 2) as usize {
             return Err(Error::platform("Encoding a picture", "the picture size changed"));
         }
+        let next = self.next_surface(hint);
+        self.upload(next.surface, frame)?;
+        self.encode_converted(next, pts, hint, sink)
+    }
+
+    /// One frame at a time is encoded, so nothing remains to flush; resources go in `Drop`.
+    fn finish(&mut self, _sink: PacketSink) -> Result<()> {
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        if self.vendor.is_empty() { "VA-API H.264".into() } else { format!("VA-API H.264 ({})", self.vendor) }
+    }
+}
+
+impl VaApi {
+    /// Encodes the picture already in `Converted::surface`.
+    pub(super) fn encode_converted(
+        &mut self,
+        next: Converted,
+        pts: i64,
+        hint: FrameHint,
+        sink: PacketSink,
+    ) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
-        let key = hint.key || self.reference.is_none();
-        // The two surfaces alternate within a GOP; an IDR references nothing, so it may take either.
-        let surface = self.surfaces[(if key { 0 } else { self.frame % 2 }) as usize];
-        self.upload(surface, frame)?;
+        let Converted { surface, key } = next;
         let (mut sequence, mut picture, mut slice) = params(Plan {
             w: self.w,
             h: self.h,
@@ -705,15 +1086,6 @@ impl Nv12Encoder for VaApi {
         }
         Ok(())
     }
-
-    /// One frame at a time is encoded, so nothing remains to flush; resources go in `Drop`.
-    fn finish(&mut self, _sink: PacketSink) -> Result<()> {
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        if self.vendor.is_empty() { "VA-API H.264".into() } else { format!("VA-API H.264 ({})", self.vendor) }
-    }
 }
 
 impl Drop for VaApi {
@@ -723,6 +1095,12 @@ impl Drop for VaApi {
         unsafe {
             if self.coded != INVALID_ID {
                 (api.destroy_buffer)(dpy, self.coded);
+            }
+            if self.vpp_context != INVALID_ID {
+                (api.destroy_context)(dpy, self.vpp_context);
+            }
+            if self.vpp_config != INVALID_ID {
+                (api.destroy_config)(dpy, self.vpp_config);
             }
             if self.context != INVALID_ID {
                 (api.destroy_context)(dpy, self.context);
@@ -765,6 +1143,48 @@ mod tests {
         assert_eq!(size_of::<Image>(), 120);
         assert_eq!(size_of::<ImageFormat>(), 48);
         assert_eq!(size_of::<ConfigAttrib>(), 8);
+        // va/va_vpp.h and va/va_drmcommon.h, measured with gcc on VA-API 1.20 headers.
+        assert_eq!(size_of::<SurfaceAttrib>(), 24);
+        assert_eq!(size_of::<PrimeDescriptor>(), 312);
+        assert_eq!(size_of::<Region>(), 8);
+        assert_eq!(size_of::<ColorProperties>(), 8);
+        assert_eq!(size_of::<PipelineParam>(), 224);
+        assert_eq!(std::mem::offset_of!(SurfaceAttrib, value), 16);
+        assert_eq!(std::mem::offset_of!(PrimeDescriptor, objects), 16);
+        assert_eq!(std::mem::offset_of!(PrimeDescriptor, layers), 84);
+        assert_eq!(std::mem::offset_of!(PipelineParam, output_region), 24);
+        assert_eq!(std::mem::offset_of!(PipelineParam, filters), 48);
+        assert_eq!(std::mem::offset_of!(PipelineParam, blend_state), 96);
+        assert_eq!(std::mem::offset_of!(PipelineParam, input_color), 132);
+        assert_eq!(std::mem::offset_of!(PipelineParam, output_hdr_metadata), 152);
+    }
+
+    #[test]
+    fn the_converted_picture_is_fitted_like_the_cpu_canvas() {
+        // Same numbers as Canvas::reset gives for these sources.
+        assert_eq!(fit_rect((1920, 1080), (1280, 720)), (0, 0, 1280, 720));
+        assert_eq!(fit_rect((1920, 1200), (1280, 720)), (64, 0, 1152, 720));
+        assert_eq!(fit_rect((1000, 1000), (1280, 720)), (280, 0, 720, 720));
+        assert_eq!(fit_rect((1280, 1024), (1920, 1080)), (284, 0, 1350, 1080));
+        // A wide source is letterboxed top and bottom, offsets on the chroma grid.
+        assert_eq!(fit_rect((2560, 1080), (1280, 720)), (0, 90, 1280, 540));
+        assert_eq!(fit_rect((640, 360), (640, 360)), (0, 0, 640, 360));
+    }
+
+    #[test]
+    fn offered_modifiers_always_include_linear_and_never_invalid() {
+        assert_eq!(modifier_candidates(None), [MODIFIER_LINEAR]);
+        assert_eq!(modifier_candidates(Some(MODIFIER_LINEAR)), [MODIFIER_LINEAR]);
+        assert_eq!(modifier_candidates(Some(MODIFIER_INVALID)), [MODIFIER_LINEAR]);
+        let tiled = 0x0100_0000_0000_0001;
+        assert_eq!(modifier_candidates(Some(tiled)), [tiled, MODIFIER_LINEAR]);
+    }
+
+    #[test]
+    fn regions_beyond_16_bits_are_refused() {
+        assert_eq!(region(4, 6, 1920, 1080).unwrap(), Region { x: 4, y: 6, w: 1920, h: 1080 });
+        assert!(region(0, 0, 70_000, 10).is_err());
+        assert!(region(-40_000, 0, 10, 10).is_err());
     }
 
     fn plan(w: u32, h: u32, n: u32, key: bool) -> Plan {

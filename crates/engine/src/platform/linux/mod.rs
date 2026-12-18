@@ -3,6 +3,7 @@
 
 mod audio;
 mod camera;
+mod dmabuf;
 mod nvenc;
 mod opus;
 mod portal;
@@ -159,8 +160,10 @@ fn blank_key_frame_is_valid(encoder: &mut impl Nv12Encoder, w: u32, h: u32) -> R
 /// Capture and conversion on the video thread; encoding on the hardware through VA-API, then NVENC,
 /// when one proves itself in its `new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
-    let (capture, size) = if wayland() {
-        let c = portal::Capture::open(request)?;
+    // DMA-BUF only when VA-API can import it; a software request keeps every picture in memory.
+    let modifiers = if request.software { Vec::new() } else { vaapi::VaApi::dmabuf_modifiers() };
+    let (mut capture, size) = if wayland() {
+        let c = portal::Capture::open(request, &modifiers)?;
         let size = c.size();
         (Screen::Portal(c), size)
     } else {
@@ -172,8 +175,17 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     if !request.software {
         let (w, h) = output_size(size, request.quality, request.resolution, false);
         match vaapi::VaApi::new(w, h, request.fps) {
-            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Ok(encoder) => {
+                return Ok(match capture {
+                    Screen::Portal(c) if c.dmabuf() => dmabuf::open(c, encoder, w, h),
+                    capture => Box::new(SoftwarePath::new(capture, encoder, w, h)),
+                });
+            }
             Err(e) => why.push(format!("VA-API: {e}")),
+        }
+        // The other encoders read memory.
+        if let Screen::Portal(c) = &mut capture {
+            c.use_shm();
         }
         match nvenc::Nvenc::new(w, h, request.fps) {
             Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),

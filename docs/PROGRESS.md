@@ -112,6 +112,7 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
   start, camera turned off and on while recording, microphone level equal to a simultaneous ffmpeg capture. Every file decodes
   in ffmpeg without errors (H.264 High 1080p, AAC 48 kHz). Not covered: dragging the camera, players other than ffmpeg,
   missing devices and permissions, other displays.
+- Done (`next-dmabuf`, not merged): zero-copy Wayland capture. PipeWire offers DMA-BUF (with the modifiers VA-API can import) first and shared memory second; each frame is imported as a VA surface, converted BGRx to NV12 by VA-API VPP (BT.709, reduced range) and encoded with no CPU copy; the PipeWire buffer goes back after vaSyncSurface. Overlays, import/VPP failure or no DMA-BUF fall back to the CPU path (`name()` says why). Compile-checked and unit-tested in WSL only (no /dev/dri); never run against a real compositor or GPU.
 
 ## Session 2026-12-18 (v0.1.1)
 - Linux codec flows checked in WSL (Ubuntu 24.04): Cisco OpenH264 download with hash check in about 1 s, offline start
