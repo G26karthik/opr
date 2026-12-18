@@ -89,7 +89,7 @@ fn finalise(f: &mut File) -> Result<bool> {
 }
 
 /// Reads `n` bytes at `pos`; None if they lie beyond the end of the file.
-fn read_at(f: &mut File, pos: u64, n: u64, len: u64) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_at(f: &mut File, pos: u64, n: u64, len: u64) -> io::Result<Option<Vec<u8>>> {
     if pos.checked_add(n).is_none_or(|end| end > len) {
         return Ok(None);
     }
@@ -100,7 +100,7 @@ fn read_at(f: &mut File, pos: u64, n: u64, len: u64) -> io::Result<Option<Vec<u8
 }
 
 /// Type, total size and header size of the box at `pos`, if it is well formed and inside the file.
-fn box_at(f: &mut File, pos: u64, len: u64) -> io::Result<Option<([u8; 4], u64, usize)>> {
+pub(super) fn box_at(f: &mut File, pos: u64, len: u64) -> io::Result<Option<([u8; 4], u64, usize)>> {
     let n = len.saturating_sub(pos).min(16);
     Ok(read_at(f, pos, n, len)?.and_then(|b| parse_header(&b, len - pos)))
 }
@@ -116,16 +116,16 @@ fn parse_header(b: &[u8], remaining: u64) -> Option<([u8; 4], u64, usize)> {
     (size >= hlen as u64 && size <= remaining).then_some((kind, size, hlen))
 }
 
-fn be16(b: &[u8], at: usize) -> Option<u16> {
+pub(super) fn be16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn be32(b: &[u8], at: usize) -> Option<u32> {
+pub(super) fn be32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// The boxes inside `buf`, which holds no more than the body of the parent.
-fn kids(mut buf: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+pub(super) fn kids(mut buf: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     std::iter::from_fn(move || {
         let (kind, size, hlen) = parse_header(buf, buf.len() as u64)?;
         let (this, rest) = buf.split_at(size as usize);
@@ -134,7 +134,7 @@ fn kids(mut buf: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     })
 }
 
-fn child<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+pub(super) fn child<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     kids(buf).find(|k| &k.0 == kind).map(|k| k.1)
 }
 
@@ -157,7 +157,7 @@ fn parse_tracks(moov: &[u8]) -> Option<Vec<Track>> {
                 return None;
             }
             let kind = match entry.get(4..8)? {
-                b"avc1" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)? },
+                b"avc1" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)?, skip: 0 },
                 b"mp4a" | b"Opus" => {
                     let elst = child(child(trak, b"edts")?, b"elst")?;
                     Kind::Audio { priming: be32(elst, 12)? }

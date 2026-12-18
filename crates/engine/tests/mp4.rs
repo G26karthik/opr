@@ -4,7 +4,7 @@
 use opr_engine::{
     Error,
     audio::{Codec, opus_config},
-    mp4::{AudioTrack, Mp4Writer, VideoTrack, recover},
+    mp4::{AudioTrack, Mp4Writer, VideoTrack, recover, trim},
     video::VideoPacket,
 };
 use std::{
@@ -621,4 +621,72 @@ fn recovery_survives_corrupted_files() {
     }
     println!("fuzz: {recovered} recovered, {refused} refused");
     assert!(recovered > 500 && refused > 500);
+}
+
+// ---- trim ------------------------------------------------------------------------------------
+
+fn rescale(v: u64, from: u64, to: u64) -> u64 {
+    ((u128::from(v) * u128::from(to) + u128::from(from) / 2) / u128::from(from)) as u64
+}
+
+#[test]
+fn trim_keeps_the_cut_from_the_key_frame_before_it_and_hides_the_lead_in() {
+    let clip = clip();
+    let src = finished("trim-src.mp4", &clip);
+    let (out, again) = (dir().join("trim-out.mp4"), dir().join("trim-again.mp4"));
+    let _ = (fs::remove_file(&out), fs::remove_file(&again));
+    let n = clip.video.len();
+    let dts = |i: usize| if i == 0 { 0 } else { ticks(pts(i)) };
+    // From 3 ms before frame n/2 to frame n-3.
+    let (t0, t1) = (pts(n / 2) - 3_000_000, pts(n - 3));
+    trim(&src, &out, t0, t1).unwrap();
+
+    let m0 = ticks(t0);
+    let first = (0..n).rev().find(|&i| clip.video[i].1 && dts(i) <= m0).unwrap();
+    let last = n - 3; // frames before the end of the cut
+    let mp4 = parse(&out);
+    let v = &mp4.tracks[0];
+    assert_eq!(v.at.len(), last - first);
+    for (i, &(at, size)) in v.at.iter().enumerate() {
+        assert_eq!(read(&out, at, size), clip.samples[first + i], "frame {}", first + i);
+    }
+    assert_eq!(v.sync.first(), Some(&1));
+    let skip = m0 - dts(first);
+    assert_eq!(v.edit, Some((dts(last) - m0, skip)));
+
+    let a = &mp4.tracks[1];
+    let priming = u64::from(PRIMING);
+    let a0 = priming + rescale(m0, 90_000, 48_000);
+    let from = (a0 - priming) as usize / 1024; // one packet before the one holding the cut
+    let to = (rescale(dts(last), 90_000, 48_000) + priming).div_ceil(1024).min(clip.audio.len() as u64) as usize;
+    assert_eq!(a.edit.unwrap().1, a0 - from as u64 * 1024);
+    assert_eq!(a.at.len(), to - from);
+    for (i, &(at, size)) in a.at.iter().enumerate() {
+        assert_eq!(read(&out, at, size), clip.audio[from + i], "packet {}", from + i);
+    }
+    assert!(!recover(&out).unwrap(), "a cut file reads as finished");
+    if let Some(d) = probe(&out, "v:0", "stream=start_time,duration") {
+        let (start, len) = (d[0][0].parse::<f64>().unwrap(), d[0][1].parse::<f64>().unwrap());
+        assert!(start.abs() < 0.002 && (len - (t1 - t0) as f64 / 1e9).abs() < 0.03, "{d:?}");
+        assert_eq!(decode_errors(&out), "");
+    }
+
+    // Cutting a cut keeps the hidden lead-in.
+    trim(&out, &again, 0, i64::MAX / 2).unwrap();
+    let twice = parse(&again);
+    assert_eq!((twice.tracks[0].at.len(), twice.tracks[0].edit), (v.at.len(), v.edit));
+    assert_eq!(twice.tracks[1].edit, a.edit);
+}
+
+#[test]
+fn trim_refuses_unfinished_files_and_empty_cuts_and_leaves_nothing_behind() {
+    let clip = clip();
+    let (src, broken) = (finished("trim-src2.mp4", &clip), crashed("trim-crashed.mp4", &clip));
+    let out = dir().join("trim-none.mp4");
+    let _ = fs::remove_file(&out);
+    assert!(trim(&broken, &out, 0, 1_000_000_000).is_err());
+    assert!(trim(&src, &out, 500_000_000, 500_000_000).is_err());
+    assert!(trim(&src, &out, duration(&clip) + 1_000_000_000, i64::MAX / 2).is_err());
+    assert!(!out.exists());
+    assert!(trim(&src, &src, 0, 1_000_000_000).is_err(), "never overwrites");
 }

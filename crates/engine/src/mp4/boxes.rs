@@ -15,8 +15,15 @@ const NON_KEY: u32 = 0x0101_0000;
 const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
 pub enum Kind {
-    Video { w: u16, h: u16 },
-    Audio { priming: u32 },
+    /// `skip`: media time at which playback starts, after the key frame a cut starts from.
+    Video {
+        w: u16,
+        h: u16,
+        skip: u32,
+    },
+    Audio {
+        priming: u32,
+    },
 }
 
 /// A track as the init segment describes it. `entry` is the complete sample entry box.
@@ -66,7 +73,7 @@ fn time(o: &mut Vec<u8>, long: bool, v: u64) {
     }
 }
 
-fn rescale(v: u64, from: u32, to: u32) -> u64 {
+pub(super) fn rescale(v: u64, from: u32, to: u32) -> u64 {
     let scaled = (u128::from(v) * u128::from(to) + u128::from(from) / 2) / u128::from(from.max(1));
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
@@ -144,16 +151,18 @@ fn moov(tracks: &[Track], fin: Option<(&[&Samples], u64)>) -> Vec<u8> {
 }
 
 fn trak(o: &mut Vec<u8>, t: &Track, (s, movie_ticks): (&Samples, u64)) {
-    // Video starts at 0 and plays all its samples. Audio skips the encoder delay and ends with the video.
-    let (track_ticks, priming) = match t.kind {
-        Kind::Video { .. } => (rescale(s.ticks, t.scale, MOVIE_SCALE), None),
+    // Video plays from `skip` to its end. Audio skips the encoder delay and ends with the video.
+    let (track_ticks, edit) = match t.kind {
+        Kind::Video { skip, .. } => {
+            (rescale(s.ticks.saturating_sub(u64::from(skip)), t.scale, MOVIE_SCALE), (skip > 0).then_some(skip))
+        }
         Kind::Audio { priming } => {
             let own = rescale(s.ticks.saturating_sub(u64::from(priming)), t.scale, MOVIE_SCALE);
             (own.min(movie_ticks), Some(priming))
         }
     };
     let (video, name, handler) = match t.kind {
-        Kind::Video { w, h } => (Some((w, h)), "Video", b"vide"),
+        Kind::Video { w, h, .. } => (Some((w, h)), "Video", b"vide"),
         Kind::Audio { .. } => (None, "Audio", b"soun"),
     };
     bx(o, b"trak", |o| {
@@ -168,12 +177,12 @@ fn trak(o: &mut Vec<u8>, t: &Track, (s, movie_ticks): (&Samples, u64)) {
             let (w, h) = video.unwrap_or((0, 0));
             put(o, &[u32::from(w) << 16, u32::from(h) << 16]);
         });
-        if let Some(priming) = priming {
+        if let Some(media_time) = edit {
             bx(o, b"edts", |o| {
                 full(o, b"elst", u32::from(long) << 24, |o| {
                     put(o, &[1]);
                     time(o, long, track_ticks);
-                    time(o, long, u64::from(priming));
+                    time(o, long, u64::from(media_time));
                     put(o, &[0x10000]);
                 });
             });
@@ -365,7 +374,8 @@ mod tests {
 
     #[test]
     fn offsets_beyond_4_gib_switch_to_co64() {
-        let track = Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w: 2, h: 2 }, entry: avc1(2, 2, &[]) };
+        let track =
+            Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w: 2, h: 2, skip: 0 }, entry: avc1(2, 2, &[]) };
         let mut s = Samples::default();
         s.push(Sample { size: 5, dur: 1, key: true });
         s.chunks = vec![(40, 1)];

@@ -1,0 +1,274 @@
+//! Cuts a finished recording without encoding again. Video starts at the key frame before the cut and an
+//! edit list hides the frames up to the cut, so the cut is exact to the frame. Audio keeps the packets its
+//! decoder needs before the cut and hides them the same way. The input is checked like `recover` checks
+//! its input: every size and offset is bounded by the file before it is used.
+
+use super::{
+    boxes::{self, FTYP_LEN, Kind, MOVIE_SCALE, Track, rescale},
+    index::{Sample, Samples},
+    recover::{be16, be32, box_at, child, kids, read_at},
+};
+use crate::{Error, Result};
+use std::{
+    fs::{self, File},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    ops::Range,
+    path::Path,
+};
+
+/// The final moov of a ten hour recording at 60 fps is about 0.2 GB.
+const MAX_MOOV: u64 = 1 << 30;
+
+#[derive(Clone, Copy)]
+struct Item {
+    at: u64,
+    size: u32,
+    dts: u64,
+    dur: u32,
+    key: bool,
+}
+
+struct Source {
+    track: Track,
+    /// Media time at which playback starts, from the edit list.
+    start: u64,
+    items: Vec<Item>,
+}
+
+fn unfit(why: &'static str) -> Error {
+    Error::platform("trim", why)
+}
+
+/// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The end moves to the
+/// end of the frame it falls in. Nothing is left at `output` when this fails.
+pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<()> {
+    let mut f = File::open(input)?;
+    let sources = sources(&mut f)?;
+    let (tracks, kept, ticks) = cut(sources, start_ns, end_ns)?;
+    let out = File::create_new(output)?; // never overwrites
+    let done = write(&mut f, out, &tracks, &kept, ticks);
+    if done.is_err() {
+        let _ = fs::remove_file(output);
+    }
+    done
+}
+
+fn sources(f: &mut File) -> Result<Vec<Source>> {
+    let len = f.metadata()?.len();
+    let head = read_at(f, 0, FTYP_LEN + 16, len)?.unwrap_or_default();
+    if !boxes::is_finished(&head) {
+        return Err(unfit("only complete recordings of this application can be cut"));
+    }
+    let damaged = || unfit("the file is damaged");
+    let (_, size, hlen) = box_at(f, FTYP_LEN, len)?.ok_or_else(damaged)?;
+    let data = FTYP_LEN + hlen as u64..FTYP_LEN + size;
+    let moov = match box_at(f, data.end, len)? {
+        Some((kind, size, _)) if &kind == b"moov" && size <= MAX_MOOV => read_at(f, data.end, size, len)?,
+        _ => None,
+    };
+    let sources = moov.and_then(|moov| {
+        let (_, body) = kids(&moov).next()?;
+        kids(body).filter(|k| &k.0 == b"trak").map(|(_, trak)| source(trak, &data)).collect::<Option<Vec<_>>>()
+    });
+    let sources = sources.ok_or_else(damaged)?;
+    let video_first = sources.first().is_some_and(|s| matches!(s.track.kind, Kind::Video { .. }));
+    if !video_first || sources[1..].iter().any(|s| !matches!(s.track.kind, Kind::Audio { .. })) {
+        return Err(damaged());
+    }
+    Ok(sources)
+}
+
+fn be64(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// One track of a final moov whose samples lie in `data`.
+fn source(trak: &[u8], data: &Range<u64>) -> Option<Source> {
+    let long = |b: &[u8]| be32(b, 0).map(|v| v >> 24 == 1);
+    let tkhd = child(trak, b"tkhd")?;
+    let mdia = child(trak, b"mdia")?;
+    let mdhd = child(mdia, b"mdhd")?;
+    let id = be32(tkhd, if long(tkhd)? { 20 } else { 12 })?;
+    let scale = be32(mdhd, if long(mdhd)? { 20 } else { 12 }).filter(|&s| s > 0)?;
+    let start = match child(trak, b"edts") {
+        None => 0,
+        Some(edts) => {
+            let elst = child(edts, b"elst")?;
+            if be32(elst, 4)? != 1 {
+                return None;
+            }
+            if long(elst)? { be64(elst, 16)? } else { u64::from(be32(elst, 12)?) }
+        }
+    };
+    let stbl = child(child(mdia, b"minf")?, b"stbl")?;
+    if child(stbl, b"ctts").is_some() {
+        return None; // shortcut: no reordered frames, which our encoders never produce
+    }
+    let stsd = child(stbl, b"stsd")?;
+    let entry = stsd.get(8..)?;
+    if be32(stsd, 4)? != 1 || be32(entry, 0)? as usize != entry.len() {
+        return None;
+    }
+    let kind = match entry.get(4..8)? {
+        b"avc1" => Kind::Video { w: be16(entry, 32)?, h: be16(entry, 34)?, skip: 0 },
+        b"mp4a" | b"Opus" => Kind::Audio { priming: 0 },
+        _ => return None,
+    };
+
+    let stsz = child(stbl, b"stsz")?;
+    let n = be32(stsz, 8)? as usize;
+    if be32(stsz, 4)? != 0 {
+        return None;
+    }
+    let sizes = stsz.get(12..12usize.checked_add(n.checked_mul(4)?)?)?;
+    let stts = child(stbl, b"stts")?;
+    let mut durs = Vec::with_capacity(n);
+    for i in 0..be32(stts, 4)? as usize {
+        let (count, dur) = (be32(stts, 8 + i * 8)? as usize, be32(stts, 12 + i * 8)?);
+        if count > n - durs.len() {
+            return None;
+        }
+        durs.extend(std::iter::repeat_n(dur, count));
+    }
+    let stsc = child(stbl, b"stsc")?;
+    let runs = (0..be32(stsc, 4)? as usize)
+        .map(|i| Some((be32(stsc, 8 + i * 12)? as usize, be32(stsc, 12 + i * 12)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let (co, wide) = match (child(stbl, b"stco"), child(stbl, b"co64")) {
+        (Some(co), None) => (co, false),
+        (None, Some(co)) => (co, true),
+        _ => return None,
+    };
+    if durs.len() != n || runs.first()?.0 != 1 {
+        return None;
+    }
+    let (mut items, mut run, mut dts) = (Vec::with_capacity(n), 0, 0u64);
+    for c in 1..=be32(co, 4)? as usize {
+        let mut at = if wide { be64(co, c * 8)? } else { u64::from(be32(co, 4 + c * 4)?) };
+        while runs.get(run + 1).is_some_and(|r| r.0 <= c) {
+            run += 1;
+        }
+        for _ in 0..runs[run].1 {
+            let i = items.len();
+            let size = be32(sizes, i * 4)?;
+            let end = at.checked_add(u64::from(size))?;
+            if at < data.start || end > data.end {
+                return None;
+            }
+            items.push(Item { at, size, dts, dur: durs[i], key: true });
+            dts += u64::from(durs[i]);
+            at = end;
+        }
+    }
+    if items.len() != n || n == 0 {
+        return None;
+    }
+    if let Some(stss) = child(stbl, b"stss") {
+        items.iter_mut().for_each(|s| s.key = false);
+        for i in 0..be32(stss, 4)? as usize {
+            items.get_mut((be32(stss, 8 + i * 4)? as usize).checked_sub(1)?)?.key = true;
+        }
+    }
+    (start < dts).then_some(Source { track: Track { id, scale, kind, entry: entry.to_vec() }, start, items })
+}
+
+fn units(ns: i64, scale: u32) -> u64 {
+    ((ns.max(0) as u128 * u128::from(scale) + 500_000_000) / 1_000_000_000) as u64
+}
+
+/// Samples the decoder needs before the first one that is heard: one AAC packet, or 80 ms of Opus (RFC 7845).
+fn preroll(t: &Track) -> u64 {
+    if t.entry.get(4..8) == Some(b"Opus") { u64::from(t.scale) * 80 / 1000 } else { 1024 }
+}
+
+/// The tracks of the cut, their samples, and its duration in movie time.
+fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, Vec<Vec<Item>>, u64)> {
+    let v = &sources[0];
+    let total = v.items.last().map_or(0, |s| s.dts + u64::from(s.dur));
+    let m0 = v.start + units(start_ns, v.track.scale);
+    let m1 = (v.start + units(end_ns, v.track.scale)).min(total);
+    if m0 >= m1 {
+        return Err(unfit("the part to keep is empty"));
+    }
+    let first = v.items.iter().rposition(|s| s.key && s.dts <= m0).ok_or_else(|| unfit("the file is damaged"))?;
+    let end = v.items.partition_point(|s| s.dts < m1);
+    let video_end = v.items[end - 1].dts + u64::from(v.items[end - 1].dur);
+    let skip = u32::try_from(m0 - v.items[first].dts).map_err(|_| unfit("the key frames are too far apart"))?;
+    let (t0, t1) = (m0 - v.start, video_end - v.start);
+    let ticks = rescale(t1 - t0, v.track.scale, MOVIE_SCALE);
+    let vscale = v.track.scale;
+
+    let (mut tracks, mut kept) = (Vec::new(), Vec::new());
+    for (i, s) in sources.into_iter().enumerate() {
+        let mut track = s.track;
+        let items = if let Kind::Video { w, h, .. } = track.kind {
+            track.kind = Kind::Video { w, h, skip };
+            s.items[first..end].to_vec()
+        } else {
+            let a0 = s.start + rescale(t0, vscale, track.scale);
+            let a1 = s.start + rescale(t1, vscale, track.scale);
+            let from = s.items.partition_point(|x| x.dts <= a0.saturating_sub(preroll(&track))).saturating_sub(1);
+            let to = s.items.partition_point(|x| x.dts < a1);
+            // Audio that ended before the cut.
+            if from >= to || s.items[to - 1].dts + u64::from(s.items[to - 1].dur) <= a0 {
+                continue;
+            }
+            let priming = u32::try_from(a0 - s.items[from].dts).map_err(|_| unfit("the file is damaged"))?;
+            track.kind = Kind::Audio { priming };
+            s.items[from..to].to_vec()
+        };
+        debug_assert!(i > 0 || matches!(track.kind, Kind::Video { .. }));
+        tracks.push(track);
+        kept.push(items);
+    }
+    Ok((tracks, kept, ticks))
+}
+
+/// Writes `ftyp | mdat | moov` like a finished recording, with the tracks interleaved in chunks of about a second.
+fn write(f: &mut File, out: File, tracks: &[Track], kept: &[Vec<Item>], ticks: u64) -> Result<()> {
+    let mut chunks = Vec::new();
+    for (t, (track, items)) in tracks.iter().zip(kept).enumerate() {
+        let mut from = 0;
+        for i in 1..=items.len() {
+            if i == items.len() || items[i].dts - items[from].dts >= u64::from(track.scale) {
+                let when = rescale(items[from].dts - items[0].dts, track.scale, MOVIE_SCALE);
+                chunks.push((when, t, from..i));
+                from = i;
+            }
+        }
+    }
+    chunks.sort_by_key(|c| (c.0, c.1));
+
+    let mut o = BufWriter::with_capacity(1 << 20, out);
+    o.write_all(&boxes::header(&[])[..FTYP_LEN as usize])?;
+    o.write_all(&[0; 16])?;
+    let mut pos = FTYP_LEN + 16;
+    let mut lanes: Vec<Samples> = tracks.iter().map(|_| Samples::default()).collect();
+    for (_, t, range) in chunks {
+        let items = &kept[t][range];
+        lanes[t].chunks.push((pos, items.len() as u32));
+        let mut i = 0;
+        while i < items.len() {
+            // Samples that follow each other in the input are copied in one go.
+            let (at, mut n) = (items[i].at, 0u64);
+            while i < items.len() && items[i].at == at + n {
+                n += u64::from(items[i].size);
+                let s = &items[i];
+                lanes[t].push(Sample { size: s.size, dur: s.dur, key: s.key });
+                i += 1;
+            }
+            f.seek(SeekFrom::Start(at))?;
+            if io::copy(&mut (&mut *f).take(n), &mut o)? != n {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            pos += n;
+        }
+    }
+    let samples: Vec<&Samples> = lanes.iter().collect();
+    o.write_all(&boxes::final_moov(tracks, &samples, ticks))?;
+    let mut out = o.into_inner().map_err(io::IntoInnerError::into_error)?;
+    out.seek(SeekFrom::Start(FTYP_LEN))?;
+    out.write_all(&boxes::mdat_header(pos - FTYP_LEN))?;
+    out.sync_all()?;
+    Ok(())
+}

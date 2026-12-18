@@ -21,6 +21,7 @@ mod avc;
 mod boxes;
 mod index;
 mod recover;
+mod trim;
 
 use crate::{Error, Result, audio::Codec, video::VideoPacket};
 use avc::Params;
@@ -33,6 +34,7 @@ use std::{
 };
 
 pub use recover::recover;
+pub use trim::trim;
 
 /// A fragment ends at every key frame, and when it holds this much video or audio.
 const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
@@ -245,7 +247,7 @@ impl Mp4Writer {
         let size = |v: u32| u16::try_from(v).map_err(|_| err("video size too large"));
         let (w, h) = (size(self.video.w)?, size(self.video.h)?);
         let entry = boxes::avc1(w, h, &avc::avcc(&params)?);
-        let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h }, entry }];
+        let mut tracks = vec![Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w, h, skip: 0 }, entry }];
         if let Some(a) = &self.audio {
             let entry = match a.codec {
                 Codec::Aac => boxes::mp4a(a.rate, a.channels, &a.config),
