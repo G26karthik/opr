@@ -38,6 +38,8 @@ pub use trim::trim;
 
 /// A fragment ends at every key frame, and when it holds this much video or audio.
 const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
+/// How often the fragments are forced to the disk.
+const SYNC_TICKS: u64 = 10 * FRAGMENT_TICKS;
 /// Audio that arrives before the first key frame waits in memory, at most this many packets (~21 s).
 const MAX_EARLY_AUDIO: usize = 1024;
 /// The mix, the microphone and the system sound.
@@ -145,6 +147,8 @@ pub struct Mp4Writer {
     seq: u32,
     /// Length of the file up to the last complete fragment.
     end: u64,
+    /// Video ticks on disk at the last sync.
+    synced: u64,
     failed: Option<io::ErrorKind>,
 }
 
@@ -176,6 +180,7 @@ impl Mp4Writer {
             last_pts: i64::MIN,
             seq: 0,
             end: 0,
+            synced: 0,
             failed: None,
         }
     }
@@ -313,6 +318,11 @@ impl Mp4Writer {
         }
         self.seq += 1;
         self.end += u64::from(at);
+        // Bounds what a power cut loses; the system alone may hold written data back for 30 s.
+        if self.lanes[0].index.ticks - self.synced >= SYNC_TICKS {
+            self.synced = self.lanes[0].index.ticks;
+            let _ = self.out.sync(); // best effort: the data is written, and a failing disk fails the next write
+        }
         Ok(())
     }
 
@@ -356,6 +366,7 @@ mod tests {
         data: Rc<RefCell<Vec<u8>>>,
         room: Rc<Cell<usize>>,
         pos: usize,
+        syncs: Rc<Cell<usize>>,
     }
 
     impl Write for Disk {
@@ -392,6 +403,7 @@ mod tests {
         }
 
         fn sync(&mut self) -> io::Result<()> {
+            self.syncs.set(self.syncs.get() + 1);
             Ok(())
         }
     }
@@ -413,7 +425,7 @@ mod tests {
     #[test]
     fn a_full_disk_leaves_a_playable_file_that_finish_completes() {
         let (data, room) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(3000)));
-        let disk = Disk { data: data.clone(), room: room.clone(), pos: 0 };
+        let disk = Disk { data: data.clone(), room: room.clone(), pos: 0, syncs: Rc::default() };
         let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
         let packet = |i: i64| {
             let mut au =
@@ -441,5 +453,18 @@ mod tests {
         // The first stsz belongs to the empty init segment inside the mdat.
         let stsz = bytes.windows(4).rposition(|w| w == b"stsz").unwrap();
         assert_eq!(u32::from_be_bytes(bytes[stsz + 12..stsz + 16].try_into().unwrap()) as usize, committed);
+    }
+    #[test]
+    fn fragments_reach_the_disk_every_few_seconds_while_recording() {
+        let syncs = Rc::new(Cell::new(0));
+        let disk = Disk { data: Rc::default(), room: Rc::new(Cell::new(usize::MAX)), pos: 0, syncs: syncs.clone() };
+        let mut w = Mp4Writer::new(Box::new(disk), VideoTrack { w: 16, h: 16 }, Vec::new());
+        for i in 0..25 * 25 {
+            let mut au = if i % 25 == 0 { vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee] } else { vec![] };
+            au.extend([0, 0, 0, 1, if i % 25 == 0 { 0x65 } else { 0x41 }, 0x55]);
+            w.video(&VideoPacket { pts: i * 40_000_000, key: i % 25 == 0, data: au }).unwrap();
+        }
+        // 25 seconds: a power cut loses at most the last few seconds, not everything since the start.
+        assert!((2..=3).contains(&syncs.get()), "{} syncs", syncs.get());
     }
 }
