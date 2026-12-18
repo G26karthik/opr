@@ -468,3 +468,78 @@ python offline.py table
 ```
 
 `--encoder nvidia` needs a test executable that exports the symbol: `set RUSTFLAGS=-C link-arg=/EXPORT:NvOptimusEnablement,DATA`, `cargo test -p opr-engine --no-run --target x86_64-pc-windows-msvc`, then `set OFFLINE_EXE=...\opr_engine-<hash>.exe`. `--encoder soft` uses the Microsoft encoder. Eight scenes take about 80 s on a hardware encoder. A run is deterministic: Compact and High gave the same sizes and sharpness before and after the change.
+
+## 9. Camera layer: temporal noise reduction, and region QP per backend
+
+### 9.1 Temporal noise reduction of the camera sprite
+
+`crates/engine/src/camera/denoise.rs`, called from `CameraRenderer::render` after the sprite is sampled and before the shape mask. Per byte (B, G, R; alpha stays 255): the new value is blended with the previous filtered sprite, weight of the old value `192/256` where the two differ by 0, falling linearly to 0 at a difference of 16 or more (integer maths, vectorises). A moving edge or face differs by far more than 16, so those pixels are the camera's own picture, not blended: the unit test `a_moving_edge_is_not_smeared` (60-level step moving 4 px per picture) checks the filtered output equals the camera picture exactly. `static_noisy_input_converges_toward_the_clean_picture` checks the error against the clean picture falls below 0.6 of the raw error (3.17 to 1.96 with the first, per-pixel-maximum version, which is why it was replaced).
+
+**Cost** (real laptop CPU, 16 cores, shared with other jobs, median of alternating frames with the filter off and on, 3 runs): +0.21 to +0.27 ms per frame at 640x360, +0.72 to +0.87 ms at 1280x720, +0.13 to +0.15 ms at 576x324 (a 1280x720 camera drawn at size 0.3 on 1080p). The rest of `render` costs about 3 ms at 360p and 12-15 ms at 720p (before this change).
+
+**Quality and bytes** (synthetic content, software OpenH264 through `opr-bench oh264 ... --plan` with every frame pinned to one QP, camera sprite only as the whole video, 30 fps, 2 s (720p: 1 s); PSNR is luma against the noise-free source, measured with ffmpeg `psnr` on the decoded stream; scene: face-like gradient plus Gaussian noise sigma 3 (chroma sigma/2), still or a disc crossing at 4 px/frame; `crates/engine/examples/denoise.rs` makes the clips). Pre-encode luma PSNR, raw to denoised: 360p still 38.55 to 42.14 dB, 360p moving 38.56 to 41.99, bubble still 46.49 to 50.76, bubble moving 46.50 to 49.67 (sigma 3); sigma 2 and 4 in the same direction.
+
+| case | scene | QP | clean B/s | raw B/s | denoised B/s | change | luma PSNR vs clean raw / denoised dB |
+|---|---|---|---|---|---|---|---|
+| 360p | moving | 16 | 18 991 | 1 648 954 | 227 118 | -86 % | 37.0 / 38.2 |
+| 360p | moving | 22 | 11 828 | 491 528 | 34 239 | -93 % | 37.8 / 39.2 |
+| 360p | moving | 26 | 7 296 | 12 097 | 7 780 | -36 % | 40.1 / 39.9 |
+| 360p | moving | 30 | 5 641 | 4 986 | 4 784 | -4 % | 40.4 / 40.3 |
+| 360p | still | 16 | 6 875 | 1 554 223 | 112 742 | -93 % | 37.0 / 38.1 |
+| 360p | still | 22 | 2 912 | 459 219 | 20 001 | -96 % | 37.8 / 39.0 |
+| 360p | still | 26 | 1 358 | 6 042 | 2 876 | -52 % | 40.4 / 40.2 |
+| 360p | still | 30 | 1 243 | 1 364 | 1 287 | -6 % | 41.0 / 40.9 |
+| 720p | moving | 16 | 66 654 | 6 865 630 | 1 657 072 | -76 % | 37.0 / 38.3 |
+| 720p | moving | 22 | 32 592 | 2 245 137 | 219 195 | -90 % | 37.8 / 39.4 |
+| 720p | moving | 26 | 24 252 | 55 650 | 33 642 | -40 % | 40.4 / 40.2 |
+| 720p | moving | 30 | 19 847 | 17 710 | 17 151 | -3 % | 40.7 / 40.6 |
+| 720p | still | 16 | 32 636 | 6 677 854 | 1 242 908 | -81 % | 37.0 / 38.2 |
+| 720p | still | 22 | 8 402 | 2 181 269 | 162 513 | -93 % | 37.8 / 39.4 |
+| 720p | still | 26 | 5 302 | 31 805 | 16 970 | -47 % | 40.5 / 40.4 |
+| 720p | still | 30 | 4 784 | 5 177 | 4 915 | -5 % | 41.0 / 41.0 |
+| bubble 576x324 | moving | 16 | 20 678 | 64 909 | 27 991 | -57 % | 40.0 / 39.9 |
+| bubble 576x324 | moving | 22 | 11 757 | 9 604 | 9 949 | 4 % | 40.1 / 39.9 |
+| bubble 576x324 | moving | 26 | 7 396 | 6 478 | 6 605 | 2 % | 40.1 / 39.9 |
+| bubble 576x324 | moving | 30 | 5 442 | 4 769 | 4 988 | 5 % | 40.5 / 40.2 |
+| bubble 576x324 | still | 16 | 5 733 | 35 265 | 6 861 | -81 % | 40.1 / 40.0 |
+| bubble 576x324 | still | 22 | 2 662 | 1 679 | 1 701 | 1 % | 40.2 / 40.2 |
+| bubble 576x324 | still | 26 | 1 251 | 1 263 | 1 265 | 0 % | 40.3 / 40.3 |
+| bubble 576x324 | still | 30 | 1 135 | 1 155 | 1 152 | -0 % | 40.9 / 40.9 |
+
+Realistic bubble (576x324 sprite), sigma 2 and 4:
+
+| scene | sigma | QP | raw B/s | denoised B/s | change |
+|---|---|---|---|---|---|
+| moving | 2 | 22 | 9 607 | 10 377 | 8 % |
+| moving | 2 | 26 | 6 532 | 6 972 | 7 % |
+| moving | 4 | 22 | 11 073 | 10 212 | -8 % |
+| moving | 4 | 26 | 6 461 | 6 606 | 2 % |
+| still | 2 | 22 | 1 612 | 1 789 | 11 % |
+| still | 2 | 26 | 1 260 | 1 265 | 0 % |
+| still | 4 | 22 | 2 549 | 2 045 | -20 % |
+| still | 4 | 26 | 1 273 | 1 268 | -0 % |
+
+What this shows, and what it does not:
+
+- Where the sprite is near the camera's resolution (360p, 720p) and the noise is sigma 3 or more, the filter cuts the bitrate 36-96 % at QP 16-26 and raises PSNR vs the clean picture by 1.2-1.4 dB at QP 16-22. At QP 30 it saves 3-6 %.
+- At the size the bubble really has (the camera is scaled down by 2-4 times, which already averages the noise), the denoised stream is within about +-8 % of the raw one at QP 22-30, mostly slightly larger and 0.2-0.3 dB lower in PSNR vs clean in the moving scene. The saving appears only at QP 16 (-57 % to -95 %) and at sigma 4, QP 22 (-8 % to -20 %). QP 16 is the "settled" re-encode of a screen at rest; whether a live camera frame ever reaches it was not measured.
+- Because of that the filter is **off by default** (`CameraRenderer::set_denoise(true)` turns it on); the numbers did not show a clear saving at the usual size and QP 26. Nothing in the app calls `set_denoise`; no setting was added.
+- Not measured: a real webcam (its noise is not white Gaussian: it is spatially correlated and varies with brightness), the Media Foundation or a hardware encoder (a rate-controlled encoder at a target bit rate turns bytes into QP, not into fewer bytes), the screen and the camera in one picture, ghosting by eye on a real face (only the moving-edge test and the moving-band PSNR: 360p moving, sigma 2/3/4: 42.67 to 43.84, 39.26 to 40.63, 36.82 to 37.92 dB near the moving disc; bubble: 49.48 to 49.16 and 46.72 to 47.32). A re-render of the same camera frame (a drag of the bubble) advances the filter state once more toward the same noisy frame, so the reduction is a little weaker while dragging.
+
+Rerun: `cargo build --release --example denoise -p opr-engine`, then `denoise <outdir> 60` writes the NV12 clips; encode with `opr-bench oh264 staticdoc W H 30 SECS --ref clip.nv12 --rc off --plan plan.txt --usage camera --out x.h264` (plan.txt: lines `i I|P qp`; `--qp-min/--qp-max` do nothing with `--rc off`, which is why the first run of this experiment gave identical sizes for every QP). The ffmpeg check: `ffmpeg -i x.h264 -f rawvideo -pix_fmt nv12 -s WxH -i clean.nv12 -lavfi "[0:v]format=nv12[a];[1:v]format=nv12[b];[a][b]psnr" -f null -`.
+
+### 9.2 Region QP (ROI) for the camera rectangle, per backend
+
+Question: can the camera's rectangle get its own QP (the layout knows the rectangle each frame: `CameraLayout`, size and position, in output pixels)? The camera could then take a coarser QP (to save the bits sensor noise costs) or a finer one, without changing the screen's QP. Nothing here was run through the engine's encoders; it is from headers and documentation.
+
+| backend | mechanism | needs | camera region own QP? |
+|---|---|---|---|
+| Media Foundation (Windows) | `CODECAPI_AVEncVideoROIEnabled` (VT_UI4, default 0) set through `ICodecAPI`; then `MFSampleExtension_ROIRectangle`, a BLOB holding `ROI_AREA { RECT rect; INT QPDelta }`, on each input sample | Windows 8.1 or later. `QPDelta` is relative to the rest of the frame, positive means lower quality; H.264: -25 to +25; the rectangle need not be macroblock aligned; applies to that input sample only, so it is set on every sample. The attribute is ignored unless the property was accepted. | Yes in principle, one `ROI_AREA` per sample (the docs name one rectangle; whether a BLOB of several is honoured was not found). `docs/research/windows.md` section A: `ICodecAPI::IsSupported(ROIEnabled)` returns yes on the AMD and NVIDIA encoder MFTs, not exercised; the row for the Microsoft software encoder lists only DirtyRectEnabled. Whether the final QP follows the delta in the rate-control modes the engine uses (CQP RC 3, per-frame `AVEncVideoEncodeQP` works there) is untested. |
+| VA-API (Linux) | `VAEncMiscParameterTypeROI` buffer holding `VAEncMiscParameterBufferROI { num_roi; max_delta_qp; min_delta_qp; VAEncROI *roi; roi_value_is_qp_delta }`, each `VAEncROI { VARectangle roi_rectangle; int8_t roi_value }` | Query `VAConfigAttribEncROI` (`num_roi_regions`, `roi_rc_priority_support`, `roi_rc_qp_delta_support`) with `vaGetConfigAttributes`; the buffer applies to the current frame only, so it is sent every frame. In `VA_RC_CQP` `roi_value` is always a delta QP and the delta is always supported; in other rate controls it is a delta QP or a priority, depending on the two support bits. The driver maps the rectangle to macroblocks. | Yes where the driver reports `num_roi_regions > 0`: the camera rectangle as one `VAEncROI` with a delta QP, in CQP, which is what the VA-API path in `linux/vaapi.rs` uses (slice QP is set per slice there). Whether the Intel or Mesa drivers report it was not checked (WSL has no /dev/dri). From /usr/include/va/va.h, libva 1.20.0. |
+| NVENC (Windows MFT or Linux direct) | `NV_ENC_RC_PARAMS::qpMapMode` = `NV_ENC_QP_MAP_DELTA` and `NV_ENC_PIC_PARAMS::qpDeltaMap` (int8 per macroblock for H.264, per CTB HEVC, per SB AV1, raster order) with `qpDeltaMapSize` = macroblocks wide x high; or `NV_ENC_QP_MAP_EMPHASIS` with levels 0-5 (H.264 only; capability `NV_ENC_CAPS_SUPPORT_EMPHASIS_LEVEL_MAP`) | Direct NVENC API (the Linux path, `platform/linux/nvenc.rs`, already declares `qp_map_mode` and `qp_delta_map` in its structures; the Windows path goes through the MFT, and no such map was found in its documentation). The delta is applied on top of the QP rate control chose and overrides it, so it may break the bitrate or VBV limits; emphasis maps are not supported with spatial or temporal AQ. | Yes on the direct API: the map is 0 outside the rectangle and the delta inside, rebuilt per frame (1920x1080 is 8160 macroblocks, 8 KB). Not found on the Windows MFT path. Header read: nv-codec-headers, NVENC API 13.1; whether the engine's 11.1 structures and the drivers in use accept it was not tested. |
+| VideoToolbox (macOS) | none found. The `VTCompressionProperties.h` and `VTCompressionSession.h` of the 11.3 SDK contain no region, ROI, quantisation-map or QP key | - | No, from the 11.3 headers only; newer SDKs and any private or undocumented keys were not checked. Only the whole-frame quality and bit-rate properties exist there. |
+| OpenH264 (software, Linux and the bench) | none: `codec_app_def.h` and `codec_api.h` of openh264 2.7 (the vendored `openh264-sys2` 0.9.10) have no ROI or QP-map field, only frame-wide `iMinQp`/`iMaxQp` and `bEnableAdaptiveQuant` (internal, not steerable) | - | No. Without a ROI interface the camera region cannot get its own QP; the alternative is x264's `AVRegionOfInterest`-style offsets, which would need another encoder, which the project does not ship. |
+
+Reading: a per-region QP for the camera is possible on Media Foundation (where the encoder honours it), on VA-API (driver-dependent) and on the direct NVENC API; not on VideoToolbox (as far as the 11.3 headers show) and not on OpenH264. It would be three backend-specific paths for one rectangle, each needing a hardware test first; the temporal filter above works on every backend and needs none. Unknown for all three: the effect on the screen content next to the camera rectangle (macroblock edges at the boundary), and whether the saving is worth it, since at the usual bubble size the filter itself saved nothing at QP 26.
+
+Sources: Microsoft Learn, "MFSampleExtension_ROIRectangle attribute" and "CODECAPI_AVEncVideoROIEnabled property" (learn.microsoft.com/en-us/windows/win32/medfound/, updated 2021-01-07); `ROI_AREA`, `CODECAPI_AVEncVideoROIEnabled`, `MFSampleExtension_ROIRectangle` in the `windows` crate 0.62.2 `Win32/Media/MediaFoundation/mod.rs`; /usr/include/va/va.h (libva 1.20.0); nvEncodeAPI.h from FFmpeg/nv-codec-headers (API 13.1); VideoToolbox headers of MacOSX11.3.sdk (phracker/MacOSX-SDKs); `codec_app_def.h` and `codec_api.h` in `openh264-sys2` 0.9.10 (openh264 2.7).
