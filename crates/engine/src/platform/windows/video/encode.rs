@@ -2,8 +2,10 @@
 //! composes, or the Microsoft software encoder fed from system memory.
 
 use super::{
+    capture::Screen,
     compose::Target,
     device::{Gpu, fail},
+    thumb::Reader,
 };
 use crate::{
     Error, Result,
@@ -12,7 +14,8 @@ use crate::{
         setting_for,
         windows::{MediaFoundation, pack},
     },
-    video::{FrameHint, PacketSink, VideoCodec, VideoPacket},
+    refs::{Action, Refs},
+    video::{Change, FrameHint, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{
     collections::VecDeque,
@@ -47,6 +50,17 @@ const BT709: u32 = 1;
 /// The pixel rate (1080p60) up to which the encoders were measured to stay real time with the effort below.
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
+/// Long-term reference slots. Two cover the alt-tab case; four gave the same bytes and eight were worse
+/// on AMD (measured, docs/research/compression.md).
+const KEPT: u32 = 2;
+
+/// Long-term reference frames in use: which pictures to keep and which to predict from (see `refs`).
+pub(super) struct Ltr {
+    refs: Refs,
+    pub(super) reader: Reader,
+    /// What the next frame handed to the encoder does.
+    next: Action,
+}
 
 pub(super) struct Encoder {
     mft: IMFTransform,
@@ -71,6 +85,9 @@ pub(super) struct Encoder {
     size: (u32, u32),
     duration: i64,
     pub name: String,
+    /// Set where the hardware H.264 encoder reported long-term references; cleared for good at the first
+    /// call that fails, which leaves the encoder to code every frame as usual.
+    pub(super) ltr: Option<Ltr>,
     _manager: Option<IMFDXGIDeviceManager>,
     _startup: MediaFoundation,
 }
@@ -113,6 +130,21 @@ fn candidates(gpu: Option<&Gpu>, format: VideoCodec) -> Result<Vec<IMFActivate>>
 pub fn has_av1(gpu: &Gpu) -> bool {
     let Ok(_startup) = MediaFoundation::start(MFSTARTUP_FULL) else { return false };
     candidates(Some(gpu), VideoCodec::Av1).is_ok_and(|list| !list.is_empty())
+}
+
+/// Turns on the long-term reference buffer of a hardware H.264 encoder that reports it can mark and use frames.
+fn long_term(codec: &ICodecAPI, gpu: Option<&Gpu>, format: VideoCodec) -> Option<Ltr> {
+    let gpu = gpu.filter(|_| format == VideoCodec::H264)?;
+    // Slots in the low half, trust mode 1 in the high half (what NVIDIA and AMD accept, measured).
+    set(codec, &CODECAPI_AVEncVideoLTRBufferControl, KEPT | (1 << 16)).ok()?;
+    // The wrapper turns S_FALSE ("not supported") into Ok, so the answers are read raw.
+    let yes = |key| unsafe { (Interface::vtable(codec).IsSupported)(Interface::as_raw(codec), key) } == S_OK;
+    if !(yes(&CODECAPI_AVEncVideoMarkLTRFrame) && yes(&CODECAPI_AVEncVideoUseLTRFrame)) {
+        return None;
+    }
+    // shortcut: the AMD rule (a use drops the slots it does not name) is known for this driver only, and
+    // it is assumed for every AMD GPU; upgrade when another driver is measured.
+    Some(Ltr { refs: Refs::new(KEPT as usize, gpu.vendor == 0x1002), reader: Reader::default(), next: Action::None })
 }
 
 fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) -> windows::core::Result<()> {
@@ -199,9 +231,21 @@ impl Encoder {
     /// textures, or without a GPU the software encoder, fed from memory. `cheaper` leaves the software
     /// encoder at the effort it has by default, which takes less time per frame.
     pub fn open(gpu: Option<&Gpu>, format: VideoCodec, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
+        Self::open_with(gpu, format, size, fps, cheaper, &|_| {})
+    }
+
+    /// `open`, where `setup` may set more static properties before the output type is chosen.
+    pub fn open_with(
+        gpu: Option<&Gpu>,
+        format: VideoCodec,
+        size: (u32, u32),
+        fps: u32,
+        cheaper: bool,
+        setup: &dyn Fn(&ICodecAPI),
+    ) -> Result<Self> {
         let mut last = Error::Unsupported(format!("there is no {format:?} encoder"));
         for activate in candidates(gpu, format)? {
-            match Self::configure(gpu, format, &activate, size, fps, cheaper) {
+            match Self::configure(gpu, format, &activate, size, fps, cheaper, setup) {
                 Ok(encoder) => return Ok(encoder),
                 Err(e) => last = e,
             }
@@ -216,6 +260,7 @@ impl Encoder {
         size: (u32, u32),
         fps: u32,
         cheaper: bool,
+        setup: &dyn Fn(&ICodecAPI),
     ) -> Result<Self> {
         let err = fail("Starting the video encoder");
         let startup = MediaFoundation::start(MFSTARTUP_FULL).map_err(&err)?;
@@ -267,6 +312,8 @@ impl Encoder {
         if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET && !cheaper) {
             let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
         }
+        let ltr = long_term(&codec, gpu, format);
+        setup(&codec);
         unsafe {
             mft.SetOutputType(0, &media_type(subtype(format), size, fps, false).map_err(&err)?, 0).map_err(&err)?;
             mft.SetInputType(0, &media_type(MFVideoFormat_NV12, size, fps, true).map_err(&err)?, 0).map_err(&err)?;
@@ -326,9 +373,15 @@ impl Encoder {
             size,
             duration: 10_000_000 / i64::from(fps.max(1)),
             name,
+            ltr,
             _manager: manager,
             _startup: startup,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn codec(&self) -> &ICodecAPI {
+        &self.codec
     }
 
     fn is_hardware(&self) -> bool {
@@ -341,6 +394,14 @@ impl Encoder {
         let slot = self.free.pop().expect("waited for a free slot");
         self.slot = Some(slot);
         Ok(&self.targets[slot])
+    }
+
+    /// Decides what the frame drawn from `screen` does with long-term references. `change` is what the screen
+    /// did since the last frame. Call after drawing and before `submit`.
+    pub fn retain(&mut self, gpu: &Gpu, screen: &Screen, change: Option<Change>, key: bool) {
+        if let Some(Ltr { refs, reader, next }) = &mut self.ltr {
+            *next = refs.step(change, key, &mut || reader.look(gpu, screen).ok());
+        }
     }
 
     /// Encodes what was drawn into the texture from `acquire`.
@@ -384,6 +445,18 @@ impl Encoder {
             set(&self.codec, &CODECAPI_AVEncVideoEncodeQP, u64::from(hint.qp)).map_err(&err)?;
         } else {
             set(&self.codec, &CODECAPI_AVEncCommonQuality, quality_for(hint.qp)).map_err(&err)?;
+        }
+        if let Some(ltr) = &mut self.ltr {
+            let done = match std::mem::replace(&mut ltr.next, Action::None) {
+                Action::None => Ok(()),
+                Action::Mark(k) => set(&self.codec, &CODECAPI_AVEncVideoMarkLTRFrame, k as u32),
+                // The flag in bit 16 has to be 1: the NVIDIA encoder refuses 0.
+                Action::Use(k) => set(&self.codec, &CODECAPI_AVEncVideoUseLTRFrame, (1u32 << k) | (1 << 16)),
+            };
+            if let Err(e) = done {
+                eprintln!("long-term references are off: {e}");
+                self.ltr = None;
+            }
         }
         unsafe {
             sample.SetSampleTime(pts / UNIT).map_err(&err)?;

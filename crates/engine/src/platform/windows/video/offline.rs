@@ -19,10 +19,15 @@ use std::{
     io::Read,
     rc::Rc,
 };
-use windows::Win32::Graphics::{
-    Direct3D11::*,
-    Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
+use windows::Win32::{
+    Graphics::{
+        Direct3D11::*,
+        Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
+    },
+    Media::MediaFoundation::ICodecAPI,
 };
+
+mod ltr;
 
 /// Tells hybrid-graphics drivers that this process wants the fast GPU (exported with /EXPORT).
 #[unsafe(no_mangle)]
@@ -63,6 +68,26 @@ struct Hardware {
     gpu: Gpu,
     pending: Pending,
     fresh: bool,
+    /// The picture before the last one, to measure what changed, and the change not yet encoded.
+    previous: Vec<u8>,
+    change: Option<Change>,
+}
+
+/// Share of the 32x32 tiles that differ between two pictures of `SIZE`.
+fn changed(a: &[u8], b: &[u8]) -> f32 {
+    const TILE: usize = 32;
+    let (w, h) = (SIZE.0 as usize, SIZE.1 as usize);
+    let (mut diff, mut all) = (0, 0);
+    for ty in (0..h).step_by(TILE) {
+        for tx in (0..w).step_by(TILE) {
+            all += 1;
+            let (x1, y1) = ((tx + TILE).min(w), (ty + TILE).min(h));
+            diff += usize::from(
+                (ty..y1).any(|y| a[(y * w + tx) * 4..(y * w + x1) * 4] != b[(y * w + tx) * 4..(y * w + x1) * 4]),
+            );
+        }
+    }
+    diff as f32 / all as f32
 }
 
 impl VideoPath for Hardware {
@@ -70,6 +95,11 @@ impl VideoPath for Hardware {
         let Some(data) = self.pending.borrow_mut().take() else { return Ok(None) };
         unsafe { self.gpu.ctx.UpdateSubresource(&self.screen.tex, 0, None, data.as_ptr().cast(), SIZE.0 * 4, 0) };
         self.fresh = true;
+        let area = if self.previous.is_empty() { 1.0 } else { changed(&self.previous, &data) };
+        self.previous = data;
+        self.change = crate::video::merge(self.change, (area > 0.0).then_some(Change { area }));
+        // shortcut: the scheduler is told the whole picture changed, as before; the measured area only feeds the
+        // long-term references, so existing offline results stay comparable. Upgrade when the scheduler matters here.
         Ok(Some(Change::WHOLE))
     }
 
@@ -77,6 +107,7 @@ impl VideoPath for Hardware {
         let target = self.encoder.acquire(&mut *sink)?;
         self.composer.render(&self.screen, self.fresh, layers, target)?;
         self.fresh = false;
+        self.encoder.retain(&self.gpu, &self.screen, self.change.take(), hint.key);
         self.encoder.submit(pts, hint, sink)
     }
 
@@ -101,9 +132,13 @@ fn adapter(vendor: u32) -> Option<IDXGIAdapter1> {
 }
 
 fn hardware(vendor: u32, pending: Pending, codec: VideoCodec) -> Hardware {
+    hardware_with(vendor, pending, codec, &|_| {})
+}
+
+fn hardware_with(vendor: u32, pending: Pending, codec: VideoCodec, setup: &dyn Fn(&ICodecAPI)) -> Hardware {
     let adapter = adapter(vendor).expect("there is an adapter of this vendor");
     let gpu = Gpu::on(&adapter).unwrap();
-    let mut encoder = Encoder::open(Some(&gpu), codec, SIZE, FPS, false).unwrap();
+    let mut encoder = Encoder::open_with(Some(&gpu), codec, SIZE, FPS, false, setup).unwrap();
     encoder.test().unwrap();
     let composer = Composer::new(&gpu, SIZE).unwrap();
     let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -111,7 +146,7 @@ fn hardware(vendor: u32, pending: Pending, codec: VideoCodec) -> Hardware {
     let mut srv = None;
     unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
     let screen = capture::Screen::whole(tex, srv, SIZE);
-    Hardware { encoder, composer, screen, gpu, pending, fresh: true }
+    Hardware { encoder, composer, screen, gpu, pending, fresh: true, previous: Vec::new(), change: None }
 }
 
 #[test]

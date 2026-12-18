@@ -561,3 +561,31 @@ Not measured: the NVIDIA and Intel MFTs (no such hardware here), other AMD drive
 Reading: a per-region QP for the camera is possible on Media Foundation (where the encoder honours it), on VA-API (driver-dependent) and on the direct NVENC API; not on VideoToolbox (as far as the 11.3 headers show) and not on OpenH264. It would be three backend-specific paths for one rectangle, each needing a hardware test first; the temporal filter above works on every backend and needs none. Unknown for all three: the effect on the screen content next to the camera rectangle (macroblock edges at the boundary), and whether the saving is worth it, since at the usual bubble size the filter itself saved nothing at QP 26.
 
 Sources: Microsoft Learn, "MFSampleExtension_ROIRectangle attribute" and "CODECAPI_AVEncVideoROIEnabled property" (learn.microsoft.com/en-us/windows/win32/medfound/, updated 2021-01-07); `ROI_AREA`, `CODECAPI_AVEncVideoROIEnabled`, `MFSampleExtension_ROIRectangle` in the `windows` crate 0.62.2 `Win32/Media/MediaFoundation/mod.rs`; /usr/include/va/va.h (libva 1.20.0); nvEncodeAPI.h from FFmpeg/nv-codec-headers (API 13.1); VideoToolbox headers of MacOSX11.3.sdk (phracker/MacOSX-SDKs); `codec_app_def.h` and `codec_api.h` in `openh264-sys2` 0.9.10 (openh264 2.7).
+
+## 10. Long-term reference frames on the Windows H.264 MFTs (physical hardware, 2026-12-18)
+
+Question: when the screen returns to a picture seen before (alt-tab back, a slide deck going back), can the encoder predict from a kept reference instead of coding a near-intra frame? Probed with `ltr_probe` and `ltr_end_to_end` in `crates/engine/src/platform/windows/video/offline/ltr.rs` (both `#[ignore]`, need OPR_LTR_DIR; OPR_LTR_GPU=AMD or NVIDIA). Scene: two synthetic text-like 1080p pictures A and B, 30 frames each, A B A B A B, a 64x64 random block changing on every frame, 180 frames; the streams decode in ffmpeg (180/180, no errors) in every run below. Synthetic content: real screens will differ.
+
+Properties (`ICodecAPI`): `CODECAPI_AVEncVideoLTRBufferControl` (static, set before the output type; value = slots | trust << 16, trust 1), `MarkLTRFrame` (the slot for the next frame), `UseLTRFrame` (bitmap | flag << 16; the flag must be 1, NVIDIA returns E_INVALIDARG for 0).
+
+| GPU, encoder | LTR support | Baseline bytes | Same scene, kept picture used on each return |
+|---|---|---|---|
+| AMD Radeon 780M, "AMDh264Encoder" | IsSupported S_OK for all three; the range query gave 4294967295..15 for Mark and 0..65535 for Use | 6 431 091 | 5 411 318 when the returns ask for the slot holding the picture; 4 380 280 when both slots are allowed |
+| NVIDIA RTX 4060 Laptop, "NVIDIA H.264 Encoder MFT" | IsSupported S_OK for all three, no ranges | 6 405 700 | 2 504 463 (-61 %); the four return frames cost 3 124 / 3 141 / 3 127 / 3 131 bytes against 918 027 / 994 695 / 917 835 / 994 756 |
+
+Findings:
+* NVIDIA keeps both slots and uses the one in the bitmap. A mark with no use changes nothing (bytes equal the baseline on both GPUs).
+* AMD: a `UseLTRFrame` drops every long-term frame not in its bitmap (a bitmap naming an empty slot drops all). After using A the slot of B is gone, so the next return to B costs a full frame again (987 102 bytes against the baseline 945 602); marking again after the return changed nothing (5 411 326 bytes). Bitmap of every slot: one picture is found, the other is not. 4 slots behaved like 2; 8 was worse.
+* A key frame forgets the references: forcing one between the marks and the returns gave 7 367 057 bytes on AMD (no saving) and 5 392 589 on NVIDIA (slot 0 lost, slot 1 still used, which was not explained). The engine treats a key frame as clearing every slot; a wrong belief costs bytes, never stream validity.
+* The NVIDIA MFT does not start (0x8000FFFF) in a process that does not export `NvOptimusEnablement` while the AMD GPU drives the display (windows.md section 1). The product does not export it, so on this laptop the product records through the AMD MFT; the NVIDIA numbers come from a test executable linked with `-C link-arg=/EXPORT:NvOptimusEnablement,DATA` (`cargo rustc -p opr-engine --lib --profile test -- ...`).
+
+End to end (`ltr_end_to_end`: real `Scheduler` at Automatic, the product's `Refs` in `crates/engine/src/refs.rs`, thumbnails read from the screen texture, 1 key frame each):
+
+| GPU | Without long-term references | With | Return frames A, B, A, B without, with |
+|---|---|---|---|
+| AMD 780M | 5 699 660 bytes, PSNR 34.33 dB | 4 189 863 bytes (-26 %), PSNR 37.06 dB | [815 630, 788 571, 776 760, 756 997], [2 796, 852 436, 2 761, 852 445] |
+| NVIDIA 4060 | 5 728 230 bytes, PSNR 35.79 dB | 2 513 347 bytes (-56 %), PSNR 38.16 dB | [828 976, 840 362, 758 090, 805 190], [2 834, 6 650, 2 962, 6 665] |
+
+The scheduler picks the quantiser, so the two runs are not at one quality; the run with references is also the higher PSNR one. AMD saves on every second return only (the rule above). Thumbnail cost (64x18 luma, 18 one-row copies into a staging texture and a map): 1.4 ms per look on the AMD device and 2.9 ms on NVIDIA in a debug build, so a look is made only on a big change (more than 1/64 of the picture) and once when a picture has been stable for 5 frames, and at most 4 times in a row during continuous motion.
+
+Not measured: Intel (no hardware here), real screen content, the CPU (software) MFT, more than 2 slots in the product, the effect on a recording of a normal Automatic session on the AMD MFT with video playing.

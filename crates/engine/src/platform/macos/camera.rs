@@ -18,7 +18,17 @@ use objc2_core_video::{
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_foundation::NSString;
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+/// How often the camera's connection is checked, and a lost camera is looked for again.
+const POLL: Duration = Duration::from_millis(500);
 
 /// The devices of one media type, the default first.
 pub(super) fn devices(media: Media) -> Vec<Retained<AVCaptureDevice>> {
@@ -64,9 +74,40 @@ pub fn cameras() -> Result<Vec<Device>> {
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let device = find(Media::Camera, id, "camera")?;
     let latest = Arc::new(Latest::default());
+    let capture = start(device, &latest)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (id, sink, halt) = (id.to_owned(), latest.clone(), stop.clone());
+    let watch =
+        thread::Builder::new().name("opr-camera-watch".into()).spawn(move || watch(capture, &id, &sink, &halt))?;
+    Ok(Arc::new(Webcam { latest, stop, watch: Some(watch) }))
+}
+
+fn start(device: Retained<AVCaptureDevice>, latest: &Arc<Latest>) -> Result<Unchecked<Capture>> {
     let sink = latest.clone();
-    let capture = Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, sample))?;
-    Ok(Arc::new(Webcam { latest, _capture: Unchecked(capture) }))
+    Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, sample)).map(Unchecked)
+}
+
+/// Owns the session: when the camera disconnects the session ends, and the same camera (or, for the
+/// empty id, the default one) is opened again once it is back, checked every `POLL`.
+// shortcut: polls isConnected instead of observing AVCaptureDeviceWasDisconnectedNotification; up to 0.5 s later, no observer to manage.
+// A session interrupted while the device stays connected (another app took it) is not restarted; its pictures stop and go stale.
+fn watch(capture: Unchecked<Capture>, id: &str, latest: &Arc<Latest>, stop: &AtomicBool) {
+    let mut capture = Some(capture);
+    while !stop.load(Relaxed) {
+        thread::sleep(POLL);
+        match &capture {
+            // SAFETY: a plain property read.
+            Some(c) if !unsafe { c.0.device.isConnected() } => {
+                capture = None;
+                latest.clear();
+            }
+            Some(_) => {}
+            None => {
+                let back = find(Media::Camera, id, "camera").ok().filter(|d| unsafe { d.isConnected() });
+                capture = back.and_then(|d| start(d, latest).ok());
+            }
+        }
+    }
 }
 
 /// Runs on the capture queue.
@@ -91,8 +132,19 @@ fn store(latest: &Latest, sample: &CMSampleBuffer) {
 
 struct Webcam {
     latest: Arc<Latest>,
-    /// Stops the session when the camera is dropped.
-    _capture: Unchecked<Capture>,
+    stop: Arc<AtomicBool>,
+    /// Holds the session; ending it stops the session.
+    watch: Option<JoinHandle<()>>,
+}
+
+impl Drop for Webcam {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+        self.latest.clear();
+    }
 }
 
 impl Camera for Webcam {

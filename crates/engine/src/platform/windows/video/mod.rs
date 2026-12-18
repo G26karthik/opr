@@ -10,6 +10,7 @@ mod encode;
 mod offline;
 #[cfg(test)]
 mod tests;
+mod thumb;
 
 use super::init_com;
 use crate::{
@@ -137,6 +138,7 @@ fn open_gpu(
         gpu,
         size,
         fresh: true,
+        change: None,
     })
 }
 
@@ -170,6 +172,8 @@ struct Pipeline {
     size: (u32, u32),
     /// The screen changed since the last frame was drawn.
     fresh: bool,
+    /// What the screen changed since the last frame was encoded, for the long-term references.
+    change: Option<Change>,
     name: String,
 }
 
@@ -181,6 +185,7 @@ impl VideoPath for Pipeline {
     fn update(&mut self) -> Result<Option<Change>> {
         let change = self.capture.update(&self.gpu)?;
         self.fresh |= change.is_some();
+        self.change = crate::video::merge(self.change, change);
         Ok(change)
     }
 
@@ -188,6 +193,7 @@ impl VideoPath for Pipeline {
         let target = self.encoder.acquire(&mut *sink)?;
         self.composer.render(&self.capture.screen, self.fresh, layers, target)?;
         self.fresh = false;
+        self.encoder.retain(&self.gpu, &self.capture.screen, self.change.take(), hint.key);
         self.encoder.submit(pts, hint, sink)
     }
 
