@@ -491,7 +491,9 @@ impl Encoder {
             }
         }
         self.base_qp = self.base_qp.min(hint.qp);
-        if let (true, Some(area)) = (self.roi, camera_area(self.camera, self.size, hint.qp, self.base_qp, self.camera_delta)) {
+        if let (true, Some(area)) =
+            (self.roi, camera_area(self.camera, self.size, hint.qp, self.base_qp, self.camera_delta))
+        {
             // SAFETY: ROI_AREA is plain data.
             let bytes = unsafe { std::slice::from_raw_parts((&raw const area).cast::<u8>(), size_of::<ROI_AREA>()) };
             unsafe { sample.SetBlob(&MFSampleExtension_ROIRectangle, bytes) }.map_err(&err)?;

@@ -10,9 +10,7 @@ use std::{
     io::Read,
     process::{Command, Stdio},
 };
-use windows::Win32::{
-    Media::MediaFoundation::{CODECAPI_AVEncVideoDirtyRectEnabled, CODECAPI_AVEncVideoROIEnabled},
-};
+use windows::Win32::Media::MediaFoundation::{CODECAPI_AVEncVideoDirtyRectEnabled, CODECAPI_AVEncVideoROIEnabled};
 
 const FRAMES: usize = 8;
 const W: usize = 1920;
@@ -132,7 +130,12 @@ fn run(vendor: u32, delta: Option<i32>, qp: u8, dir: &str) -> std::result::Resul
     if n != FRAMES {
         return Err(format!("decoded {n}/{FRAMES}"));
     }
-    Ok(Result_ { bytes: sizes.iter().sum(), inside: inside / n as f64, outside: outside / n as f64, ms: spent.as_secs_f64() * 1000.0 / FRAMES as f64 })
+    Ok(Result_ {
+        bytes: sizes.iter().sum(),
+        inside: inside / n as f64,
+        outside: outside / n as f64,
+        ms: spent.as_secs_f64() * 1000.0 / FRAMES as f64,
+    })
 }
 
 #[test]
@@ -147,16 +150,20 @@ fn roi_probe() {
     {
         let hw = hardware(vendor, Pending::default(), VideoCodec::H264);
         let c = hw.encoder.codec();
-        for (name, key) in [("ROIEnabled", CODECAPI_AVEncVideoROIEnabled), ("DirtyRectEnabled", CODECAPI_AVEncVideoDirtyRectEnabled)] {
-            let s = unsafe { (windows::core::Interface::vtable(c).IsSupported)(windows::core::Interface::as_raw(c), &key) };
+        for (name, key) in
+            [("ROIEnabled", CODECAPI_AVEncVideoROIEnabled), ("DirtyRectEnabled", CODECAPI_AVEncVideoDirtyRectEnabled)]
+        {
+            let s =
+                unsafe { (windows::core::Interface::vtable(c).IsSupported)(windows::core::Interface::as_raw(c), &key) };
             println!("{gpu} ({}): {name} IsSupported {:#x}", hw.encoder.name, s.0);
         }
     }
-    let deltas: Vec<Option<i32>> = std::env::var("OPR_ROI_DELTAS").map_or(
-        vec![None, Some(0), Some(-4), Some(-8), Some(-12), Some(-25), Some(4), Some(8), Some(25)],
-        |v| v.split(',').map(|d| d.parse().ok()).collect(),
-    );
-    let qps: Vec<u8> = std::env::var("OPR_ROI_QPS").map_or(vec![34, 42], |v| v.split(',').filter_map(|q| q.parse().ok()).collect());
+    let deltas: Vec<Option<i32>> = std::env::var("OPR_ROI_DELTAS")
+        .map_or(vec![None, Some(0), Some(-4), Some(-8), Some(-12), Some(-25), Some(4), Some(8), Some(25)], |v| {
+            v.split(',').map(|d| d.parse().ok()).collect()
+        });
+    let qps: Vec<u8> =
+        std::env::var("OPR_ROI_QPS").map_or(vec![34, 42], |v| v.split(',').filter_map(|q| q.parse().ok()).collect());
     for &qp in &qps {
         for &d in &deltas {
             match run(vendor, d, qp, &dir) {
