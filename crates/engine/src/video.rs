@@ -201,6 +201,9 @@ pub trait Nv12Encoder {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
     fn name(&self) -> String;
+    /// What the next `encode` shows beyond the picture: how much of the screen changed since the last
+    /// encoded frame, and the rectangle of the camera if it is on. Encoders that use neither ignore it.
+    fn scene(&mut self, _change: Option<Change>, _camera: Option<Rect>) {}
 }
 
 impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
@@ -212,6 +215,9 @@ impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
     }
     fn name(&self) -> String {
         (**self).name()
+    }
+    fn scene(&mut self, change: Option<Change>, camera: Option<Rect>) {
+        (**self).scene(change, camera)
     }
 }
 
