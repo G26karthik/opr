@@ -15,7 +15,7 @@ mod thumb;
 use super::init_com;
 use crate::{
     Error, Result,
-    frame::{Layer, Rect},
+    frame::{Layer, Nv12, Rect},
     platform::{Source, VideoRequest},
     soft::{SoftwarePath, camera_rect},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
@@ -71,12 +71,79 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     }))
 }
 
-/// An encoder for the camera's own file.
-// shortcut: always the Media Foundation CPU encoder, since the GPU one takes Direct3D textures; move the
-// camera onto the GPU device if its CPU cost shows on slow computers.
+/// An encoder for the camera's own file: the hardware one the screen uses when it works here, else the CPU
+/// one, which then says why in its name.
 pub fn camera_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
     init_com();
-    Ok(Box::new(cpu::SoftMft::open(size, fps)?))
+    choose(|| Ok(Box::new(HardwareMft::open(size, fps)?)), || Ok(Box::new(cpu::SoftMft::open(size, fps)?)))
+}
+
+fn choose(
+    hardware: impl FnOnce() -> Result<Box<dyn Nv12Encoder>>,
+    software: impl FnOnce() -> Result<Box<dyn Nv12Encoder>>,
+) -> Result<Box<dyn Nv12Encoder>> {
+    let why = match hardware() {
+        Ok(encoder) => return Ok(encoder),
+        Err(why) => why,
+    };
+    match software() {
+        Ok(inner) => Ok(Box::new(Because { inner, why: why.to_string() })),
+        Err(e) => Err(Error::platform("Opening the camera encoder", format!("{why}; {e}"))),
+    }
+}
+
+/// An encoder that tells why the hardware one was not used.
+struct Because {
+    inner: Box<dyn Nv12Encoder>,
+    why: String,
+}
+
+impl Nv12Encoder for Because {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.inner.encode(frame, pts, hint, sink)
+    }
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.inner.finish(sink)
+    }
+    fn scene(&mut self, change: Option<Change>, camera: Option<Rect>) {
+        self.inner.scene(change, camera);
+    }
+    fn name(&self) -> String {
+        format!("{} (the hardware encoder failed: {})", self.inner.name(), self.why)
+    }
+}
+
+/// The hardware H.264 encoder of the first display's adapter, fed pictures from memory. It is the screen's
+/// own `Encoder`, which takes Direct3D textures, so each picture is copied into the texture it hands out.
+struct HardwareMft {
+    // The encoder goes first: it must be dropped before the device it was made on.
+    encoder: Encoder,
+    gpu: Gpu,
+}
+
+impl HardwareMft {
+    fn open(size: (u32, u32), fps: u32) -> Result<Self> {
+        let output = device::outputs()?.into_iter().next().ok_or_else(|| Error::Unsupported("no display".into()))?;
+        let gpu = Gpu::on(&output.adapter)?;
+        let mut encoder = Encoder::open(Some(&gpu), VideoCodec::H264, size, fps, false)?;
+        encoder.test()?;
+        Ok(Self { encoder, gpu })
+    }
+}
+
+impl Nv12Encoder for HardwareMft {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        let texture = self.encoder.acquire(&mut *sink)?.tex.clone();
+        // The rows of both planes follow one another at the width, which is the pitch.
+        unsafe { self.gpu.ctx.UpdateSubresource(&texture, 0, None, frame.data.as_ptr().cast(), frame.w, 0) };
+        self.encoder.submit(pts, hint, sink)
+    }
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.encoder.finish(sink)
+    }
+    fn name(&self) -> String {
+        format!("{}, {}", self.gpu.name, self.encoder.name)
+    }
 }
 
 /// Whether the adapter of the first display has a hardware AV1 encoder. Asked once: it takes a Direct3D

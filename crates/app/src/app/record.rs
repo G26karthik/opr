@@ -445,7 +445,9 @@ impl App {
         self.show_time(status.duration);
         self.toolbar.set_paused(status.paused);
         if !status.backend.is_empty() {
-            self.state().set_encoder(status.backend.into());
+            let camera = Some(status.camera_backend).filter(|c| !c.is_empty());
+            let text = camera.map_or(status.backend.clone(), |c| format!("{}; camera file: {c}", status.backend));
+            self.state().set_encoder(text.into());
         }
         self.toolbar.set_level(meter::smooth(self.toolbar.get_level(), status.level));
         let dismissed = self.recording.borrow().dismissed.clone();
