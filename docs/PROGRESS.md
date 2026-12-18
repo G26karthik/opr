@@ -184,6 +184,22 @@ Simulated or read from the code (not physical):
 - The offline harness's `--encoder nvidia` fails with 0x8000FFFF unless the test exe exports `NvOptimusEnablement`
   (docs/research/windows.md section 1); expected, not a product bug.
 
+## Session 2026-12-18 (next engine, branch `next-engine`, not released)
+Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tags are unchanged.
+- VA-API (Intel/AMD): the picture parameter set keeps one QP and each slice carries the frame's QP as `slice_qp_delta`, so per-frame
+  quality reaches the file. Checked in WSL before WSL broke; not on a real Intel GPU.
+- Automatic quality on a hardware encoder records at the screen's own size (up to 4096 on the long side) instead of 1440 lines.
+- Scheduler: screen and camera changes are kept apart, so a moving camera no longer makes the screen look busy.
+- Instant trim (`mp4::trim`): cuts without re-encoding from the key frame before the start, hides the lead-in with an edit list,
+  keeps audio priming; a "Cut" button on the result screen saves "<name> (cut).mp4" next to the recording. Layout not checked by eye.
+- Optional separate tracks: Settings switch "Separate tracks for microphone and system audio" (off). The mixed track stays first and
+  enabled; microphone and system audio follow as disabled alternates. Real WGC recording: 3 AAC streams, all decode. AAC CPU
+  1.0 / 2.2 / 3.3 % of one core for 1 / 2 / 3 tracks. Linux (Opus) with 3 tracks not run.
+- Capture-time timestamps (branch `next-ts`): measured worse frame spacing (std dev 0.96 ms before, 8-11 ms after) and more
+  frames; not merged, under investigation with an A/V-sync measurement.
+- The C: drive filled up during the work; only this project's stale build folders were deleted. WSL Ubuntu no longer starts
+  (E_FAIL); Linux checks run on GitHub CI until it is restarted.
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
 2. v0.1.2 (replaces the unpublished v0.1.1 draft, which stays as it is): tag, draft release, artifact checks, then the owner's
