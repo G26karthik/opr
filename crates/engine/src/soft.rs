@@ -288,6 +288,29 @@ pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
     layers.iter().map(|l| Rect { x: l.x, y: l.y, w: l.image.w, h: l.image.h }).reduce(|a, b| Rect::bounds(&[a, b]))
 }
 
+/// The even-aligned part of a `w`x`h` picture that blending `layer` reads and writes. Blending into a copy of
+/// just this part (`blend_part`) and writing it back gives the same pixels as blending into the whole picture,
+/// so a GPU path can blend a layer without copying the whole frame through memory.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
+    let img = &layer.image;
+    let clip = |at: i32, len: u32, max: u32| (at as i64).max(0)..(at as i64 + len as i64).min(max as i64);
+    let (vx, vy) = (clip(layer.x, img.w, w), clip(layer.y, img.h, h));
+    if vx.is_empty() || vy.is_empty() || img.data.len() < img.w as usize * img.h as usize * 4 {
+        return None;
+    }
+    // One chroma block more on the left, so `blend` treats the part's left edge like the inside of the picture.
+    let x = ((vx.start & !1) - 2).max(0);
+    let (y, right) = (vy.start & !1, ((vx.end + 2) & !1).min(w as i64));
+    Some(Rect { x: x as i32, y: y as i32, w: (right - x) as u32, h: (((vy.end + 1) & !1) - y) as u32 })
+}
+
+/// Blends `layer` into `part`, a copy of the picture's `patch` at `at`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn blend_part(part: &mut Nv12, at: Rect, layer: &Layer) {
+    blend::blend(part, &Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y });
+}
+
 impl<C: CpuCapture, E: Nv12Encoder> SoftwarePath<C, E> {
     pub fn new(capture: C, encoder: E, w: u32, h: u32) -> Self {
         Self { capture, encoder, canvas: Canvas::new(w, h), change: None, why: String::new(), scale: 1.0, blank: true }
@@ -483,6 +506,43 @@ mod tests {
         assert_eq!(camera_rect(&[]), None);
         assert_eq!(camera_rect(&[at(10, -3)]), Some(Rect { x: 10, y: -3, w: 4, h: 2 }));
         assert_eq!(camera_rect(&[at(10, 5), at(0, 0)]), Some(Rect { x: 0, y: 0, w: 14, h: 7 }));
+    }
+
+    #[test]
+    fn blending_into_a_patch_matches_the_whole_picture() {
+        let (w, h) = (40usize, 24usize);
+        let mut rng = Rng(7);
+        for _ in 0..500 {
+            let (iw, ih) = (1 + rng.next(13), 1 + rng.next(13));
+            let data = (0..iw * ih)
+                .flat_map(|_| {
+                    let a = rng.next(256);
+                    [rng.next(a + 1), rng.next(a + 1), rng.next(a + 1), a].map(|v| v as u8)
+                })
+                .collect();
+            let (x, y) = (rng.next(w + 16) as i32 - 8, rng.next(h + 16) as i32 - 8);
+            let layer = Layer { image: Arc::new(Image { w: iw as u32, h: ih as u32, data }), x, y };
+            let mut frame = Nv12 { w: w as u32, h: h as u32, data: rng.bytes(w * h * 3 / 2) };
+            let mut whole = Nv12 { w: w as u32, h: h as u32, data: frame.data.clone() };
+            blend::blend(&mut whole, &layer);
+            if let Some(at) = patch(&layer, w as u32, h as u32) {
+                let (px, py, pw, ph) = (at.x as usize, at.y as usize, at.w as usize, at.h as usize);
+                // Luma rows, then chroma rows: (offset in the picture, offset in the part).
+                let rows = (0..ph)
+                    .map(|r| ((py + r) * w + px, r * pw))
+                    .chain((0..ph / 2).map(|r| (w * h + (py / 2 + r) * w + px, pw * ph + r * pw)))
+                    .collect::<Vec<_>>();
+                let mut part = Nv12::new(at.w, at.h);
+                for &(f, p) in &rows {
+                    part.data[p..p + pw].copy_from_slice(&frame.data[f..f + pw]);
+                }
+                blend_part(&mut part, at, &layer);
+                for &(f, p) in &rows {
+                    frame.data[f..f + pw].copy_from_slice(&part.data[p..p + pw]);
+                }
+            }
+            assert!(frame.data == whole.data, "layer {iw}x{ih} at {x},{y}");
+        }
     }
 
     #[test]

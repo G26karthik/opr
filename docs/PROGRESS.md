@@ -288,6 +288,12 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
 - Dependencies: Dependabot PR #2 ported (resvg 0.51, windows 0.101, zune-jpeg 0.5, sha2 0.11, libloading 0.9, dirs 7) with the API fixes.
 - Seen once: the two Windows microphone tests failed with a 6.0 ms gap between blocks (bound 5 ms) while four builds ran at once;
   they pass alone. Not yet known whether a loaded machine drops samples or only stamps late.
+- Wayland DMA-BUF with overlays: the recording stays on the GPU. Each layer's part of the converted surface is read with
+  vaGetImage, blended in memory with the same code as the CPU path and written back with vaPutImage; any VA error still moves
+  the recording to the memory path with the reason. Before, any overlay moved it to the memory path for good. Test
+  `blending_into_a_patch_matches_the_whole_picture` (500 random layers, edges included; fails without the left margin).
+  Not run on a VA-API device: WSL and the CI runners have none.
+
 ## Next
 1. Owner decisions: code signing (Windows) and an Apple developer certificate.
 2. dev: finish the corrective work below (regressions first, then the native pipelines); no merge to main until the regressions are fixed and measured. Run PipeWire damage and the camera file on real hardware.

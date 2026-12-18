@@ -9,7 +9,8 @@
 use super::portal::DmaFrame;
 use crate::{
     Error, Result,
-    frame::{Nv12, Rect},
+    frame::{Layer, Nv12, Rect},
+    soft,
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use std::{
@@ -386,6 +387,7 @@ struct Api {
     create_image: unsafe extern "C" fn(Display, *mut ImageFormat, c_int, c_int, *mut Image) -> i32,
     destroy_image: unsafe extern "C" fn(Display, u32) -> i32,
     put_image: unsafe extern "C" fn(Display, u32, u32, c_int, c_int, u32, u32, c_int, c_int, u32, u32) -> i32,
+    get_image: unsafe extern "C" fn(Display, u32, c_int, c_int, u32, u32, u32) -> i32,
     export_surface: unsafe extern "C" fn(Display, u32, u32, u32, *mut c_void) -> i32,
 }
 
@@ -427,6 +429,7 @@ fn load() -> Result<Api> {
             create_image: sym(&va, "vaCreateImage")?,
             destroy_image: sym(&va, "vaDestroyImage")?,
             put_image: sym(&va, "vaPutImage")?,
+            get_image: sym(&va, "vaGetImage")?,
             export_surface: sym(&va, "vaExportSurfaceHandle")?,
             _va: va,
             _drm: drm,
@@ -837,6 +840,71 @@ impl VaApi {
             "Creating a VA buffer",
         )?;
         Ok(id)
+    }
+
+    /// Blends `layers` into a picture `convert_dmabuf` wrote. Only the part each layer covers goes through memory.
+    pub(super) fn blend(&self, picture: Converted, layers: &[Layer]) -> Result<()> {
+        for layer in layers {
+            if let Some(at) = soft::patch(layer, self.w, self.h) {
+                self.blend_part(picture.surface, at, layer)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn blend_part(&self, surface: u32, at: Rect, layer: &Layer) -> Result<()> {
+        let (api, dpy) = (&self.api, self.display);
+        let (w, h) = (at.w as usize, at.h as usize);
+        let mut format = ImageFormat { fourcc: FOURCC_NV12, ..ImageFormat::default() };
+        // SAFETY: `image` is fully written by vaCreateImage; its layout is size-tested.
+        let mut image: Image = unsafe { std::mem::zeroed() };
+        check(
+            unsafe { (api.create_image)(dpy, &mut format, at.w as c_int, at.h as c_int, &mut image) },
+            "Creating a VA image",
+        )?;
+        let done = (|| {
+            check(
+                unsafe { (api.get_image)(dpy, surface, at.x, at.y, at.w, at.h, image.image_id) },
+                "Reading the picture under an overlay",
+            )?;
+            let mut ptr: *mut c_void = std::ptr::null_mut();
+            check(unsafe { (api.map_buffer)(dpy, image.buf, &mut ptr) }, "Mapping a VA image")?;
+            let blended = (|| {
+                // SAFETY: the mapped image holds data_size bytes until it is unmapped below.
+                let mem = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+                let mut part = Nv12::new(at.w, at.h);
+                // (plane, rows, start in `part`)
+                let planes = [(0, h, 0), (1, h / 2, w * h)];
+                for (plane, rows, _) in planes {
+                    let (offset, pitch) = (image.offsets[plane] as usize, image.pitches[plane] as usize);
+                    if pitch < w || offset + pitch * rows > mem.len() {
+                        return Err(Error::platform("Blending an overlay", "VA image plane too small"));
+                    }
+                }
+                let rows = || {
+                    planes.into_iter().flat_map(|(plane, rows, start)| {
+                        let (offset, pitch) = (image.offsets[plane] as usize, image.pitches[plane] as usize);
+                        (0..rows).map(move |r| (offset + r * pitch, start + r * w))
+                    })
+                };
+                for (m, p) in rows() {
+                    part.data[p..p + w].copy_from_slice(&mem[m..m + w]);
+                }
+                soft::blend_part(&mut part, at, layer);
+                for (m, p) in rows() {
+                    mem[m..m + w].copy_from_slice(&part.data[p..p + w]);
+                }
+                Ok(())
+            })();
+            check(unsafe { (api.unmap_buffer)(dpy, image.buf) }, "Unmapping a VA image")?;
+            blended?;
+            check(
+                unsafe { (api.put_image)(dpy, surface, image.image_id, 0, 0, at.w, at.h, at.x, at.y, at.w, at.h) },
+                "Writing an overlay into the picture",
+            )
+        })();
+        check(unsafe { (api.destroy_image)(dpy, image.image_id) }, "Destroying a VA image")?;
+        done
     }
 
     fn upload(&self, surface: u32, frame: &Nv12) -> Result<()> {
