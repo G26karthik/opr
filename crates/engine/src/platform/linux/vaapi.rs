@@ -33,8 +33,7 @@ const BUF_CODED: u32 = 21;
 const BUF_SEQUENCE: u32 = 22;
 const BUF_PICTURE: u32 = 23;
 const BUF_SLICE: u32 = 24;
-const BUF_MISC: u32 = 27;
-const MISC_RATE_CONTROL: u32 = 1;
+const INIT_QP: u8 = 26;
 const PIC_SHORT_TERM_REF: u32 = 0x0000_0008;
 
 type Fn1 = unsafe extern "C" fn(Display) -> i32;
@@ -632,7 +631,8 @@ fn params(p: Plan) -> (SequenceParam, PictureParam, SliceParam) {
         picture.current = current;
         picture.coded_buf = p.coded;
         picture.frame_num = (n % 16) as u16;
-        picture.pic_init_qp = p.qp;
+        // Constant PPS; per-frame quality goes in the slice header (FFmpeg does the same).
+        picture.pic_init_qp = INIT_QP;
         // IDR (bit 0), reference (bits 1-2), CABAC (bit 3), 8x8 transform (bit 8),
         // deblocking control present (bit 9).
         picture.pic_fields = (key as u32) | (1 << 1) | (1 << 3) | (1 << 8) | (1 << 9);
@@ -640,7 +640,7 @@ fn params(p: Plan) -> (SequenceParam, PictureParam, SliceParam) {
         slice.slice_type = if key { 2 } else { 0 };
         slice.idr_pic_id = p.idr_id;
         slice.poc_lsb = ((n % 8) * 2) as u16;
-        slice.slice_qp_delta = 0;
+        slice.slice_qp_delta = (p.qp as i32 - INIT_QP as i32) as i8;
         (sequence, picture, slice)
     };
     // Zeroed picture ids would name a real surface: mark every unused slot invalid.
@@ -676,18 +676,17 @@ impl Nv12Encoder for VaApi {
             reference: self.reference,
             coded: self.coded,
         });
-        // Constant QP, stated again per frame so no driver-side rate control can drift.
-        let mut rc = [MISC_RATE_CONTROL, 0, 100, 0, hint.qp as u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        // CQP takes the QP from the slice header alone; like FFmpeg, send no rate-control buffer,
+        // whose changing initial QP could make a driver reset and emit new headers.
         let mut buffers = self.buffers([
             (BUF_SEQUENCE, (&raw mut sequence).cast(), size_of::<SequenceParam>() as u32),
             (BUF_PICTURE, (&raw mut picture).cast(), size_of::<PictureParam>() as u32),
             (BUF_SLICE, (&raw mut slice).cast(), size_of::<SliceParam>() as u32),
-            (BUF_MISC, rc.as_mut_ptr().cast(), size_of_val(&rc) as u32),
         ])?;
         let rendered = (|| {
             check(unsafe { (api.begin_picture)(dpy, self.context, surface) }, "Starting a VA picture")?;
             check(
-                unsafe { (api.render_picture)(dpy, self.context, buffers.as_mut_ptr(), 4) },
+                unsafe { (api.render_picture)(dpy, self.context, buffers.as_mut_ptr(), 3) },
                 "Sending VA parameters",
             )?;
             check(unsafe { (api.end_picture)(dpy, self.context) }, "Encoding a VA picture")?;
@@ -793,6 +792,19 @@ mod tests {
         let (_, pic, slice) = params(plan(640, 360, 17, false));
         assert_eq!((pic.frame_num, pic.current.frame_idx, pic.references[0].frame_idx), (1, 1, 0));
         assert_eq!(slice.poc_lsb, 2);
+    }
+
+    #[test]
+    fn quality_changes_only_the_slice_not_the_picture_parameters() {
+        // The PPS must not change between frames: a new pic_init_qp on a key frame starts a new
+        // file part, and on a P frame the driver may code it against the old PPS.
+        let mut inits = Vec::new();
+        for (qp, key) in [(16, true), (26, false), (40, false), (51, true)] {
+            let (_, pic, slice) = params(Plan { qp, ..plan(640, 360, 1, key) });
+            inits.push(pic.pic_init_qp);
+            assert_eq!(pic.pic_init_qp as i32 + slice.slice_qp_delta as i32, qp as i32);
+        }
+        assert!(inits.iter().all(|&i| i == inits[0]));
     }
 
     #[test]
