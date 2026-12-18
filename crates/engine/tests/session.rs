@@ -480,11 +480,15 @@ fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
     let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
     let config = Config { camera: Some(camera.clone()), camera_file: true, ..config(&path, Box::new(video)) };
     let recorder = Recorder::start(config).unwrap();
-    sleep(Duration::from_millis(600));
+    let camera_file = path.with_extension("camera.mp4");
+    let encodes = platform::camera_encoder((16, 16), 30).is_ok();
+    sleep(Duration::from_millis(300));
+    if encodes {
+        wait_for(|| camera_file.exists());
+    }
     assert_eq!(layers.load(Relaxed), 0, "the camera is not drawn into the screen recording");
     recorder.stop().unwrap();
-    let camera_file = path.with_extension("camera.mp4");
-    if platform::camera_encoder((16, 16), 30).is_ok() {
+    if encodes {
         assert!(camera_file.exists(), "no camera file");
         if let Some(video) = probe(&camera_file, "v") {
             assert!(video.0 > 0.0, "{video:?}");
