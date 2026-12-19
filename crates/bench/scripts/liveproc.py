@@ -69,14 +69,32 @@ def process_table():
     return table
 
 
+def created(pid):
+    """Creation time of a process in FILETIME ticks, or None when it cannot be opened."""
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED, False, pid)
+    if not h:
+        return None
+    try:
+        t = [wt.FILETIME() for _ in range(4)]
+        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime if k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]) else None
+    finally:
+        k32.CloseHandle(h)
+
+
 def tree(root):
     """The process and all its descendants."""
     table = process_table()
     pids, grew = {root}, True
+    born = {}
+    def child(pid, parent):  # Windows reuses ids: an orphan whose dead parent's id went to the root is not its child
+        for p in (pid, parent):
+            if p not in born:
+                born[p] = created(p)
+        return born[pid] is not None and born[parent] is not None and born[pid] >= born[parent]
     while grew:
         grew = False
         for pid, parent in table.items():
-            if parent in pids and pid not in pids:
+            if parent in pids and pid not in pids and child(pid, parent):
                 pids.add(pid)
                 grew = True
     return pids & set(table) | {root}
