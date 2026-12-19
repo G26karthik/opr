@@ -1,10 +1,10 @@
-//! Long-term references on the hardware H.264 encoders (physical hardware only; both tests are ignored).
+//! Long-term references on the hardware encoders (physical hardware only; both tests are ignored).
 //!
 //! `ltr_probe` asks the encoder directly: two 1080p pictures alternate in segments of 30 frames with a small
 //! change on every frame, at a fixed quantiser, the kept picture is marked once and asked for on every return.
 //! `ltr_end_to_end` runs the same scene through the real `Scheduler`, `Refs` and encoder with and without
 //! long-term references. OPR_LTR_DIR is the directory for the streams; ffmpeg decodes them and the luma is
-//! compared with the pictures that went in. OPR_LTR_GPU limits the run to AMD or NVIDIA (NVIDIA needs a test
+//! compared with the pictures that went in. OPR_LTR_CODEC=av1 runs `ltr_end_to_end` with AV1. OPR_LTR_GPU limits the run to AMD or NVIDIA (NVIDIA needs a test
 //! executable that exports NvOptimusEnablement, see docs/research/compression.md).
 
 use super::*;
@@ -131,11 +131,20 @@ struct Report {
 }
 
 /// Writes the stream, decodes it with ffmpeg and compares the luma of every frame with what went in.
-fn decode(name: &str, stream: &[u8], sizes: Vec<usize>, keys: usize) -> std::result::Result<Report, String> {
+fn decode(
+    name: &str,
+    codec: VideoCodec,
+    stream: &[u8],
+    sizes: Vec<usize>,
+    keys: usize,
+) -> std::result::Result<Report, String> {
     std::fs::write(name, stream).map_err(|e| e.to_string())?;
     let log = format!("{name}.log");
+    let format = if codec == VideoCodec::Av1 { "obu" } else { "h264" };
+    // The crop drops the rows the AMD AV1 encoder adds below 1080 lines.
+    let crop = format!("crop={W}:{H}:0:0");
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-f", "h264", "-i", name, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+        .args(["-v", "error", "-f", format, "-i", name, "-vf", &crop, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
         .stdout(Stdio::piped())
         .stderr(File::create(&log).map_err(|e| e.to_string())?)
         .spawn()
@@ -231,13 +240,13 @@ fn run(vendor: u32, v: &Variant, dir: &str) -> std::result::Result<Report, Strin
     }
     hw.finish(&mut sink).map_err(|e| e.to_string())?;
     drop(sink);
-    decode(&format!("{dir}/{vendor:x}_{}.h264", v.name.replace(' ', "_")), &stream, sizes, keys)
+    decode(&format!("{dir}/{vendor:x}_{}.h264", v.name.replace(' ', "_")), VideoCodec::H264, &stream, sizes, keys)
 }
 
 /// The same scene through the real scheduler and the product's own reference logic.
-fn end_to_end(vendor: u32, long_term: bool, dir: &str) -> std::result::Result<Report, String> {
+fn end_to_end(vendor: u32, codec: VideoCodec, long_term: bool, dir: &str) -> std::result::Result<Report, String> {
     let pending = Pending::default();
-    let mut hw = hardware(vendor, pending.clone(), VideoCodec::H264);
+    let mut hw = hardware(vendor, pending.clone(), codec);
     if !long_term {
         hw.encoder.ltr = None;
     } else if hw.encoder.ltr.is_none() {
@@ -278,8 +287,9 @@ fn end_to_end(vendor: u32, long_term: bool, dir: &str) -> std::result::Result<Re
     } else if long_term {
         println!("    long-term references were switched off by an encoder error");
     }
-    let name = format!("{dir}/{vendor:x}_e2e_{}.h264", if long_term { "ltr" } else { "plain" });
-    decode(&name, &stream, sizes, keys)
+    let kind = if long_term { "ltr" } else { "plain" };
+    let name = format!("{dir}/{vendor:x}_e2e_{kind}.{}", if codec == VideoCodec::Av1 { "obu" } else { "h264" });
+    decode(&name, codec, &stream, sizes, keys)
 }
 
 fn gpus() -> Vec<(&'static str, u32)> {
@@ -324,9 +334,11 @@ fn ltr_probe() {
 fn ltr_end_to_end() {
     init_com();
     let dir = std::env::var("OPR_LTR_DIR").expect("OPR_LTR_DIR is not set");
+    let codec =
+        if std::env::var("OPR_LTR_CODEC").is_ok_and(|c| c == "av1") { VideoCodec::Av1 } else { VideoCodec::H264 };
     for (gpu, vendor) in gpus() {
         for long_term in [false, true] {
-            match end_to_end(vendor, long_term, &dir) {
+            match end_to_end(vendor, codec, long_term, &dir) {
                 Err(e) => println!("{gpu} long-term {long_term}: {e}"),
                 Ok(r) => {
                     print(&format!("{gpu} {}", if long_term { "with long-term references" } else { "without" }), &r);

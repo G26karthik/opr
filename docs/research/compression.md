@@ -645,6 +645,32 @@ The delta does what it says (the quantiser follows inside the rectangle only, 40
 
 Not measured: native Linux NVENC (a desktop with the Linux driver), other GPUs and driver versions, HEVC or AV1, the VA-API region (no /dev/dri in WSL: its structures are pinned by a unit test against the C layout, the driver's response is untested), real screen and camera content, the effect on the scheduler's bit-rate decisions. Base QP is learned (the lowest QP the encoder has been given), so a recording that starts at a raised QP gives the camera nothing until the scheduler first reaches its base.
 
+### 10.2 AV1, and asking for the slots after the self-test (Windows, AMD 780M, 2026-12-20)
+
+Physical hardware, AMD Radeon 780M (its hardware AV1 and H.264 MFTs, driver 32.0.22042.8003), debug build, synthetic scenes. AV1 had been left out of long-term references by an H.264-only check since they were added, never measured.
+
+AV1, `ltr_end_to_end` with `OPR_LTR_CODEC=av1` (the scene of section 10, real `Scheduler` at Automatic, ffmpeg `-f obu`, cropped to 1080 rows because this encoder codes 1082):
+
+| run | bytes | return frames A, B, A, B | decoded | PSNR mean |
+|---|---|---|---|---|
+| without | 1 632 432 | 124 246, 257 924, 124 225, 257 990 | 180/180, no errors | 52.60 dB |
+| with | 1 411 565 (-13.5 %) | 2 556, 268 029, 2 594, 268 034 | 180/180, no errors | 52.62 dB |
+
+The AMD rule of section 10 holds for AV1 too (a use drops the other slot, so every second return is full). Long-term references are now on for AV1 on AMD only; NVIDIA and Intel AV1 through Media Foundation are not measured, so they stay off there.
+
+Memory and the late request (scratch probe, 6 frames at 1080p: a busy picture marked, 3 flat, the busy picture again with a use; one adapter per process; private bytes after the run, 3 runs):
+
+| run | private MB | the returning frame |
+|---|---|---|
+| H.264 without | 83-85 | 40 502 bytes |
+| H.264, slots asked before the output type (the product) | 94-96 | 93 bytes |
+| H.264, slots asked after the self-test | 88-92 | 93 bytes |
+| AV1 without | 84-86 | 35 949 bytes |
+| AV1, slots before the output type | 96 | 127 bytes |
+| AV1, slots after the self-test | crash (0xC0000005 in the driver during the next encode) | - |
+
+Not used: asking after the self-test saved about 4 MB with H.264 on this driver, but Media Foundation documents the buffer control as set before the output type, and the same request crashes the process with AV1 on the same driver. A crash loses the recording; 4 MB does not justify that. Try again only with a driver vendor that documents it.
+
 ## 11. Quantiser and bytes at 2160p against 1080p (physical hardware, synthetic scenes, 2026-12-19)
 
 Question: does Automatic spend too many bytes at native 4K or high DPI (base QP 24 at every size, cap linear in pixels)? Method: the offline MFT test (`OPR_OFFLINE_SIZE`, `crates/bench/scripts/offline.py`) with the real scheduler, Automatic, 30 fps, 8 s clips; scenes scale with `sc(h) = h/1080`, so a 2160 render is a high-DPI screen. AMD Radeon 780M and NVIDIA RTX 4060 Laptop (test exe exporting `NvOptimusEnablement`). kbit/s, edge-SSIM of the decoded stream, one run per cell:

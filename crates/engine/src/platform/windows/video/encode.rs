@@ -86,7 +86,7 @@ pub(super) struct Encoder {
     size: (u32, u32),
     duration: i64,
     pub name: String,
-    /// Set where the hardware H.264 encoder reported long-term references; cleared for good at the first
+    /// Set where the hardware encoder reported long-term references; cleared for good at the first
     /// call that fails, which leaves the encoder to code every frame as usual.
     pub(super) ltr: Option<Ltr>,
     /// The encoder was told to take a region of interest per sample (hardware H.264 on NVIDIA only: the AMD
@@ -149,9 +149,10 @@ pub fn has_av1(gpu: &Gpu) -> bool {
     candidates(Some(gpu), VideoCodec::Av1).is_ok_and(|list| !list.is_empty())
 }
 
-/// Turns on the long-term reference buffer of a hardware H.264 encoder that reports it can mark and use frames.
+/// Turns on the long-term reference buffer of a hardware encoder that reports it can mark and use frames.
 fn long_term(codec: &ICodecAPI, gpu: Option<&Gpu>, format: VideoCodec) -> Option<Ltr> {
-    let gpu = gpu.filter(|_| format == VideoCodec::H264)?;
+    // AV1 only where measured (AMD 780M: every frame decodes, 13 % smaller); other AV1 encoders are untested.
+    let gpu = gpu.filter(|g| format == VideoCodec::H264 || g.vendor == 0x1002)?;
     // Slots in the low half, trust mode 1 in the high half (what NVIDIA and AMD accept, measured).
     set(codec, &CODECAPI_AVEncVideoLTRBufferControl, KEPT | (1 << 16)).ok()?;
     // The wrapper turns S_FALSE ("not supported") into Ok, so the answers are read raw.

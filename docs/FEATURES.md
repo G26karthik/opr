@@ -23,7 +23,7 @@ The check column says how far a development feature was checked. Details and num
 | Camera noise reduction | In development, code only, not in Settings | Synthetic clips |
 | Change information from capture (still screens cost less), file synced to disk every 10 s | In development | Windows laptop, tests; Wayland and macOS not run on real hardware |
 | Capture without a copy: Windows capture surface, Wayland DMA-BUF into VA-API, macOS NV12 surfaces | In development | Windows laptop; Linux and macOS compile-checked and unit-tested only |
-| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC) | In development | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
+| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC); long-term references on AMD hardware AV1 (Windows) | In development | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
 | Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | In development | Windows laptop, synthetic scenes |
 | Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | In development | Unit tests; not run on a Wayland desktop |
 | Redesigned window (the screenshots in the README) | In development | Windows 11 |
