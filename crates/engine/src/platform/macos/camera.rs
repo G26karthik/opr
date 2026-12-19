@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame, Latest},
+    video::{Camera, CameraFrame, Latest, free_frame},
 };
 use objc2::rc::Retained;
 use objc2_av_foundation::AVCaptureDevice;
@@ -20,7 +20,7 @@ use objc2_core_video::{
 use objc2_foundation::NSString;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
@@ -83,8 +83,9 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
 }
 
 fn start(device: Retained<AVCaptureDevice>, latest: &Arc<Latest>) -> Result<Unchecked<Capture>> {
-    let sink = latest.clone();
-    Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, sample)).map(Unchecked)
+    // The capture queue is serial, so the lock is never contended; it only makes the callback `Sync`.
+    let (sink, pool) = (latest.clone(), Mutex::new(Vec::new()));
+    Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, &pool, sample)).map(Unchecked)
 }
 
 /// Owns the session: when the camera disconnects the session ends, and the same camera (or, for the
@@ -111,7 +112,7 @@ fn watch(capture: Unchecked<Capture>, id: &str, latest: &Arc<Latest>, stop: &Ato
 }
 
 /// Runs on the capture queue.
-fn store(latest: &Latest, sample: &CMSampleBuffer) {
+fn store(latest: &Latest, pool: &Mutex<Vec<Arc<CameraFrame>>>, sample: &CMSampleBuffer) {
     // SAFETY: the pixel buffer belongs to the sample and stays valid for this call; its memory
     // is read only between the lock and the unlock.
     let frame = unsafe {
@@ -122,12 +123,20 @@ fn store(latest: &Latest, sample: &CMSampleBuffer) {
         let (w, h, stride) =
             (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image), CVPixelBufferGetBytesPerRow(&image));
         let base = CVPixelBufferGetBaseAddress(&image);
-        let data = (!base.is_null()).then(|| std::slice::from_raw_parts(base.cast::<u8>(), stride * h).to_vec());
+        let frame = (!base.is_null()).then(|| {
+            let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
+            let slot = free_frame(&mut pool, PixelFormat::Bgra, w as u32, h as u32, stride);
+            let picture = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+            picture.data.clear();
+            picture.data.extend_from_slice(std::slice::from_raw_parts(base.cast::<u8>(), stride * h));
+            slot.clone()
+        });
         CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
-        let Some(data) = data else { return };
-        CameraFrame { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride, data }
+        frame
     };
-    latest.publish(Arc::new(frame));
+    if let Some(frame) = frame {
+        latest.publish(frame);
+    }
 }
 
 struct Webcam {
