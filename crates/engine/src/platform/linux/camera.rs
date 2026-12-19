@@ -182,13 +182,15 @@ fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Resu
         Err(e) => return drop(ready.send(Err(e))),
     };
     let _ = ready.send(Ok(()));
+    let mut pool = Vec::new();
     while !stop.load(Relaxed) {
         let lost = match stream.next() {
             Ok((data, meta)) => {
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
-                if let Some(frame) = picture(kind, data, format.width, format.height, format.stride as usize) {
-                    latest.publish(Arc::new(frame));
+                if let Some(frame) = picture(&mut pool, kind, data, format.width, format.height, format.stride as usize)
+                {
+                    latest.publish(frame);
                 }
                 false
             }
@@ -231,20 +233,52 @@ fn open(path: &str) -> Result<(Stream<'static>, Kind, v4l::Format)> {
     Ok((stream, kind, format))
 }
 
-fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<CameraFrame> {
-    match kind {
-        Kind::Yuyv => Some(CameraFrame { format: PixelFormat::Yuy2, w, h, stride, data: data.to_vec() }),
-        Kind::Nv12 => Some(CameraFrame { format: PixelFormat::Nv12, w, h, stride, data: data.to_vec() }),
+/// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
+/// frames, so the pool stays at a handful and a steady stream allocates nothing.
+fn free_frame(
+    pool: &mut Vec<Arc<CameraFrame>>,
+    format: PixelFormat,
+    w: u32,
+    h: u32,
+    stride: usize,
+) -> &mut Arc<CameraFrame> {
+    pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
+    let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
+        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
+        pool.len() - 1
+    });
+    &mut pool[i]
+}
+
+/// The picture in `data` as a frame from `pool`; `None` for a corrupt one.
+fn picture(
+    pool: &mut Vec<Arc<CameraFrame>>,
+    kind: Kind,
+    data: &[u8],
+    w: u32,
+    h: u32,
+    stride: usize,
+) -> Option<Arc<CameraFrame>> {
+    let format = match kind {
+        Kind::Yuyv => PixelFormat::Yuy2,
+        Kind::Nv12 => PixelFormat::Nv12,
         Kind::Mjpeg => {
             let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
             let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
             decoder.decode_headers().ok()?;
             let (w, h) = decoder.dimensions()?;
-            let mut bgra = vec![0; decoder.output_buffer_size()?];
-            decoder.decode_into(&mut bgra).ok()?;
-            Some(CameraFrame { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride: w * 4, data: bgra })
+            let slot = free_frame(pool, PixelFormat::Bgra, w as u32, h as u32, w * 4);
+            let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+            frame.data.resize(decoder.output_buffer_size()?, 0);
+            decoder.decode_into(&mut frame.data).ok()?;
+            return Some(slot.clone());
         }
-    }
+    };
+    let slot = free_frame(pool, format, w, h, stride);
+    let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+    frame.data.clear();
+    frame.data.extend_from_slice(data);
+    Some(slot.clone())
 }
 
 #[cfg(test)]
@@ -319,10 +353,34 @@ mod tests {
             .output()
             .unwrap()
             .stdout;
-        let frame = picture(Kind::Mjpeg, &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
+        let mut pool = Vec::new();
+        let frame = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
         assert_eq!((frame.format, frame.w, frame.h, frame.stride), (PixelFormat::Bgra, 64, 48, 256));
         let pixel = &frame.data[(24 * 64 + 32) * 4..][..4];
         assert!(pixel[0].abs_diff(0xe0) < 8 && pixel[1].abs_diff(0x60) < 8 && pixel[2].abs_diff(0x20) < 8, "{pixel:?}");
-        assert!(picture(Kind::Mjpeg, b"not a jpeg", 0, 0, 0).is_none());
+        assert!(picture(&mut pool, Kind::Mjpeg, b"not a jpeg", 0, 0, 0).is_none());
+        // A second picture lands in the frame the first one left behind.
+        let first = frame.data.as_ptr();
+        drop(frame);
+        let again = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).unwrap();
+        assert_eq!((again.data.as_ptr(), pool.len()), (first, 1));
+    }
+
+    #[test]
+    fn raw_pictures_reuse_frames_that_nobody_holds() {
+        let mut pool = Vec::new();
+        let (a, b) = ([1u8; 8], [2u8; 8]);
+        let first = picture(&mut pool, Kind::Yuyv, &a, 2, 2, 4).unwrap();
+        let kept = first.data.as_ptr();
+        // A frame a reader still holds is not overwritten.
+        let second = picture(&mut pool, Kind::Yuyv, &b, 2, 2, 4).unwrap();
+        assert_eq!((first.data.as_slice(), second.data.as_slice(), pool.len()), (&a[..], &b[..], 2));
+        drop((first, second));
+        let third = picture(&mut pool, Kind::Yuyv, &b[..6], 2, 2, 4).unwrap();
+        assert_eq!((third.data.as_slice(), pool.len()), (&b[..6], 2));
+        assert_eq!(third.data.as_ptr(), kept);
+        // A new shape starts a new pool.
+        picture(&mut pool, Kind::Nv12, &a, 4, 1, 4).unwrap();
+        assert_eq!(pool.len(), 1);
     }
 }

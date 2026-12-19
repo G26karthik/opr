@@ -16,7 +16,8 @@ use x11rb::{
     protocol::{
         Event,
         xproto::{
-            AtomEnum, ChangeGCAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux, PropMode, Rectangle, WindowClass,
+            AtomEnum, ChangeGCAux, ChangeWindowAttributesAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux,
+            PropMode, Rectangle, WindowClass,
         },
     },
     wrapper::ConnectionExt as _,
@@ -115,6 +116,16 @@ impl Client {
             sleep(Duration::from_millis(10));
         }
         panic!("no answer to the paste request");
+    }
+
+    /// Gives `window` the glyph `glyph` of the standard cursor font, in white on black.
+    fn cursor(&self, window: u32, glyph: u16) {
+        let font = self.conn.generate_id().unwrap();
+        self.conn.open_font(font, b"cursor").unwrap();
+        let cursor = self.conn.generate_id().unwrap();
+        self.conn.create_glyph_cursor(cursor, font, font, glyph, glyph + 1, !0, !0, !0, 0, 0, 0).unwrap();
+        self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().cursor(cursor)).unwrap();
+        self.conn.sync().unwrap();
     }
 
     pub fn pointer(&self, x: i16, y: i16) {
@@ -279,6 +290,21 @@ fn the_cursor_is_drawn_moved_and_removed() {
     x.pointer(5, 5);
     let without = frame(&mut capture).unwrap().unwrap();
     assert!(plain(&without), "the cursor left no trace");
+    x.destroy(win);
+}
+
+#[test]
+fn a_new_cursor_shape_is_drawn_without_the_pointer_moving() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR shape", rect(300, 300, 100, 100), BLUE);
+    x.cursor(win, 30);
+    x.pointer(350, 350);
+    let mut capture = open(Source::Region(primary().id, rect(300, 300, 100, 100)), true);
+    let cross = frame(&mut capture).unwrap().unwrap();
+
+    x.cursor(win, 150);
+    let watch = frame(&mut capture).unwrap().expect("the new shape is a new picture");
+    assert_ne!(cross.bgra, watch.bgra);
     x.destroy(win);
 }
 
