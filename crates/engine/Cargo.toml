@@ -15,7 +15,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 # Camera frame PNGs, decoded with explicit size limits.
 png = "0.18"
 # SVG camera shapes and the tiny-skia rasteriser behind them. No text, fonts or raster images.
-resvg = { version = "0.51", default-features = false }
+resvg = { version = "0.49", default-features = false }
 # SIMD (AVX2, SSE, NEON) BGRA to NV12 conversion; plain loops took 8 ms for 1080p, this 1.4 ms.
 yuv = "0.8"
 serde = { version = "1", features = ["derive"] }
