@@ -233,6 +233,7 @@ impl Canvas {
         // Only what the last frame's layers and the new screen content touched needs restoring.
         let w = self.clean.w as usize;
         let luma = w * self.clean.h as usize;
+        let h = self.clean.h;
         for a in self.stale.drain(..) {
             for y in a.y.clone() {
                 let at = y * w;
@@ -246,7 +247,8 @@ impl Canvas {
             }
         }
         for layer in layers {
-            if let Some(a) = blend::blend(&mut self.comp, layer) {
+            let (y, uv) = self.comp.planes_mut();
+            if let Some(a) = blend::blend((y, w), (uv, w), (w as u32, h), layer) {
                 self.mark(a);
             }
         }
@@ -277,7 +279,7 @@ pub(crate) fn camera_rect(layers: &[Layer]) -> Option<Rect> {
 /// The even-aligned part of a `w`x`h` picture that blending `layer` reads and writes. Blending into a copy of
 /// just this part (`blend_part`) and writing it back gives the same pixels as blending into the whole picture,
 /// so a GPU path can blend a layer without copying the whole frame through memory.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
     let img = &layer.image;
     let clip = |at: i32, len: u32, max: u32| (at as i64).max(0)..(at as i64 + len as i64).min(max as i64);
@@ -292,34 +294,23 @@ pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
 }
 
 /// Blends `layer` into `part`, a copy of the picture's `patch` at `at`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn blend_part(part: &mut Nv12, at: Rect, layer: &Layer) {
-    blend::blend(part, &Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y });
+    let (w, h) = (part.w, part.h);
+    let (y, uv) = part.planes_mut();
+    blend::blend(
+        (y, w as usize),
+        (uv, w as usize),
+        (w, h),
+        &Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y },
+    );
 }
 
-/// Blends `layers` into an NV12 picture held as two planes with their row strides, moving only each layer's `patch`.
+/// Blends `layers` into an NV12 picture held as two planes with their row strides, in place.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn blend_planes(luma: (&mut [u8], usize), chroma: (&mut [u8], usize), w: u32, h: u32, layers: &[Layer]) {
     for layer in layers {
-        let Some(at) = patch(layer, w, h) else { continue };
-        let (x, y, pw) = (at.x as usize, at.y as usize, at.w as usize);
-        let mut part = Nv12::new(at.w, at.h);
-        for into_part in [true, false] {
-            if !into_part {
-                blend_part(&mut part, at, layer);
-            }
-            let (part_y, part_uv) = part.data.split_at_mut(pw * at.h as usize);
-            swap_rows(part_y, (&mut *luma.0, luma.1), (x, y), pw, into_part);
-            swap_rows(part_uv, (&mut *chroma.0, chroma.1), (x, y / 2), pw, into_part);
-        }
-    }
-}
-
-/// Copies rows of `pw` bytes between `part` and a plane (rows of `stride` bytes, the part's corner at `x`, `y`).
-fn swap_rows(part: &mut [u8], (plane, stride): (&mut [u8], usize), (x, y): (usize, usize), pw: usize, into_part: bool) {
-    for (r, row) in part.chunks_exact_mut(pw).enumerate() {
-        let picture = &mut plane[(y + r) * stride + x..][..pw];
-        if into_part { row.copy_from_slice(picture) } else { picture.copy_from_slice(row) }
+        blend::blend((&mut *luma.0, luma.1), (&mut *chroma.0, chroma.1), (w, h), layer);
     }
 }
 
@@ -523,7 +514,8 @@ mod tests {
             let layer = Layer { image: Arc::new(Image { w: iw as u32, h: ih as u32, data }), x, y };
             let mut frame = Nv12 { w: w as u32, h: h as u32, data: rng.bytes(w * h * 3 / 2) };
             let mut whole = Nv12 { w: w as u32, h: h as u32, data: frame.data.clone() };
-            blend::blend(&mut whole, &layer);
+            let (wy, wuv) = whole.planes_mut();
+            blend::blend((wy, w), (wuv, w), (w as u32, h as u32), &layer);
             // The picture as two planes with padded rows, the padding marked so writes outside the picture show.
             let stride = w + 6;
             let padded = |plane: &[u8], rows: usize| -> Vec<u8> {
