@@ -872,28 +872,17 @@ impl VaApi {
             let blended = (|| {
                 // SAFETY: the mapped image holds data_size bytes until it is unmapped below.
                 let mem = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
-                let mut part = Nv12::new(at.w, at.h);
-                // (plane, rows, start in `part`)
-                let planes = [(0, h, 0), (1, h / 2, w * h)];
-                for (plane, rows, _) in planes {
-                    let (offset, pitch) = (image.offsets[plane] as usize, image.pitches[plane] as usize);
-                    if pitch < w || offset + pitch * rows > mem.len() {
-                        return Err(Error::platform("Blending an overlay", "VA image plane too small"));
-                    }
+                // The layer is blended in the mapped image itself: luma first, then chroma, each in its own pitch.
+                let ((offset, pitch), (c_offset, c_pitch)) = (
+                    (image.offsets[0] as usize, image.pitches[0] as usize),
+                    (image.offsets[1] as usize, image.pitches[1] as usize),
+                );
+                if pitch < w || c_pitch < w || offset + pitch * h > c_offset || c_offset + c_pitch * (h / 2) > mem.len()
+                {
+                    return Err(Error::platform("Blending an overlay", "VA image plane too small"));
                 }
-                let rows = || {
-                    planes.into_iter().flat_map(|(plane, rows, start)| {
-                        let (offset, pitch) = (image.offsets[plane] as usize, image.pitches[plane] as usize);
-                        (0..rows).map(move |r| (offset + r * pitch, start + r * w))
-                    })
-                };
-                for (m, p) in rows() {
-                    part.data[p..p + w].copy_from_slice(&mem[m..m + w]);
-                }
-                soft::blend_part(&mut part, at, layer);
-                for (m, p) in rows() {
-                    mem[m..m + w].copy_from_slice(&part.data[p..p + w]);
-                }
+                let (head, chroma) = mem.split_at_mut(c_offset);
+                soft::blend_part((&mut head[offset..], pitch), (chroma, c_pitch), at, layer);
                 Ok(())
             })();
             check(unsafe { (api.unmap_buffer)(dpy, image.buf) }, "Unmapping a VA image")?;

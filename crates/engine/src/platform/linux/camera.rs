@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame, Latest},
+    video::{Camera, CameraFrame, Latest, free_frame},
 };
 use std::{
     cmp::Reverse,
@@ -231,23 +231,6 @@ fn open(path: &str) -> Result<(Stream<'static>, Kind, v4l::Format)> {
     let mut stream = Stream::with_buffers(&dev, Type::VideoCapture, 4).map_err(io_error)?;
     stream.set_timeout(POLL);
     Ok((stream, kind, format))
-}
-
-/// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
-/// frames, so the pool stays at a handful and a steady stream allocates nothing.
-fn free_frame(
-    pool: &mut Vec<Arc<CameraFrame>>,
-    format: PixelFormat,
-    w: u32,
-    h: u32,
-    stride: usize,
-) -> &mut Arc<CameraFrame> {
-    pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
-    let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
-        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
-        pool.len() - 1
-    });
-    &mut pool[i]
 }
 
 /// The picture in `data` as a frame from `pool`; `None` for a corrupt one.

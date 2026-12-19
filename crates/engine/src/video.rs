@@ -179,6 +179,24 @@ impl CameraFrame {
     }
 }
 
+/// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
+/// frames, so the pool stays at a handful and a steady stream allocates nothing.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn free_frame(
+    pool: &mut Vec<Arc<CameraFrame>>,
+    format: PixelFormat,
+    w: u32,
+    h: u32,
+    stride: usize,
+) -> &mut Arc<CameraFrame> {
+    pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
+    let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
+        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
+        pool.len() - 1
+    });
+    &mut pool[i]
+}
+
 /// The newest picture of a webcam, shared by its capture thread and every reader.
 #[derive(Default)]
 pub struct Latest(Mutex<Slot>);
@@ -271,6 +289,20 @@ mod tests {
         assert_eq!(latest.get().map(|l| l.0), Some(2));
         latest.lock().frame.as_mut().unwrap().1 -= Latest::STALE;
         assert!(latest.get().is_none());
+    }
+
+    #[test]
+    fn a_frame_nobody_holds_is_reused_and_a_new_shape_starts_over() {
+        let mut pool = Vec::new();
+        let first = free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8).clone();
+        let kept = Arc::as_ptr(&first);
+        // A frame a reader still holds is not handed out again.
+        let second = Arc::as_ptr(free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8));
+        assert_eq!((second != kept, pool.len()), (true, 2));
+        drop(first);
+        assert_eq!(Arc::as_ptr(free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8)), kept);
+        free_frame(&mut pool, PixelFormat::Bgra, 4, 2, 16);
+        assert_eq!(pool.len(), 1);
     }
 
     #[test]

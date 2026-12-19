@@ -1,17 +1,19 @@
 //! Alpha blending of premultiplied BGRA sprites into NV12.
 
 use super::Area;
-use crate::{
-    color::weigh,
-    frame::{Layer, Nv12},
-};
+use crate::{color::weigh, frame::Layer};
 
-/// Blends `layer` into `dst` and returns the even-aligned area it touched, if any is visible. Chroma
+/// Blends `layer` into the planes of a `dw` x `dh` picture (rows `stride` bytes apart) and returns the even-aligned area it touched, if any is visible. Chroma
 /// samples read the column left of their block (see `color::bgra_to_nv12`), so the area reaches one
 /// block past a sprite that ends on an odd column.
-pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
+pub fn blend(
+    (dy, ystride): (&mut [u8], usize),
+    (duv, uvstride): (&mut [u8], usize),
+    (dw, dh): (u32, u32),
+    layer: &Layer,
+) -> Option<Area> {
     let img = &layer.image;
-    let (dw, dh) = (dst.w as i64, dst.h as i64);
+    let (dw, dh) = (dw as i64, dh as i64);
     if img.data.len() < img.w as usize * img.h as usize * 4 {
         return None;
     }
@@ -24,9 +26,6 @@ pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
     let even = |r: &std::ops::Range<i64>| (r.start & !1) as usize..((r.end + 1) & !1) as usize;
     let area = Area { x: (vx.start & !1) as usize..(((vx.end + 2) & !1).min(dw)) as usize, y: even(&vy) };
     let n = area.x.len();
-    let stride = dst.w as usize;
-    let luma = stride * dst.h as usize;
-    let (dy, duv) = dst.data.split_at_mut(luma);
     // Rows of n + 1 pixels: the first is the column left of the area, which only chroma reads.
     let mut rows = vec![0u8; 2 * (n + 1) * 4];
     let (r0, r1) = rows.split_at_mut((n + 1) * 4);
@@ -44,9 +43,9 @@ pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
                 row.copy_within(4..8, 0);
             }
         }
-        luma_row(&mut dy[top * stride + area.x.start..][..n], &r0[4..]);
-        luma_row(&mut dy[(top + 1) * stride + area.x.start..][..n], &r1[4..]);
-        chroma_row(&mut duv[top / 2 * stride + area.x.start..][..n], r0, r1);
+        luma_row(&mut dy[top * ystride + area.x.start..][..n], &r0[4..]);
+        luma_row(&mut dy[(top + 1) * ystride + area.x.start..][..n], &r1[4..]);
+        chroma_row(&mut duv[top / 2 * uvstride + area.x.start..][..n], r0, r1);
     }
     Some(area)
 }
