@@ -11,7 +11,9 @@ use crate::{
     frame::{FrameView, Image, PixelFormat, Rect},
     platform::{
         Display, Source, VideoRequest, Window, locate,
-        macos_logic::{capture_size, from_appkit, pixels, queue_depth, region_points, surface_capture},
+        macos_logic::{
+            add_damage, capture_size, damage_rect, from_appkit, pixels, queue_depth, region_points, surface_capture,
+        },
     },
     pointer::{LEFT, RIGHT},
     soft::SoftwarePath,
@@ -19,10 +21,10 @@ use crate::{
 };
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::NSEvent;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB,
-    kCGDisplayStreamYCbCrMatrix_ITU_R_709_2,
+    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGMainDisplayID,
+    CGRectMakeWithDictionaryRepresentation, kCGColorSpaceSRGB, kCGDisplayStreamYCbCrMatrix_ITU_R_709_2,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -32,8 +34,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStreamConfiguration, SCStreamFrameInfoStatus,
-    SCStreamOutputType, SCWindow,
+    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContent, SCStreamConfiguration, SCStreamFrameInfoDirtyRects,
+    SCStreamFrameInfoStatus, SCStreamOutputType, SCWindow,
 };
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -278,12 +280,32 @@ struct Slot {
     size: (u32, u32),
     stride: usize,
     fresh: bool,
+    /// What changed in the frames that arrived since the last read; `whole` (or no rectangles) means everything.
+    dirty: Vec<Rect>,
+    whole: bool,
+}
+
+impl Slot {
+    /// Notes the changed rectangles of a frame that was just stored.
+    fn note(&mut self, new: &[Rect]) {
+        add_damage(&mut self.dirty, &mut self.whole, new);
+    }
+
+    /// Moves what changed since the last read into `out` (empty: all of it) and starts over.
+    fn take_damage(&mut self, out: &mut Vec<Rect>) {
+        out.clear();
+        if !std::mem::take(&mut self.whole) {
+            std::mem::swap(&mut self.dirty, out);
+        }
+    }
 }
 
 pub struct SckCapture {
     slot: Arc<Mutex<Slot>>,
     /// The consumer's buffer, swapped with the slot's so that neither side allocates per frame.
     spare: Vec<u8>,
+    /// The changed rectangles of the picture last read, swapped with the slot's like `spare`.
+    dirty: Vec<Rect>,
     stream: Stream,
 }
 
@@ -321,7 +343,7 @@ impl SckCapture {
             || Error::SourceClosed,
             move |sample, _| store(&sink, sample, surface.then_some(size)),
         )?;
-        Ok(Self { slot, spare: Vec::new(), stream })
+        Ok(Self { slot, spare: Vec::new(), dirty: Vec::new(), stream })
     }
 
     /// Opens an NV12 stream and waits for its first picture, which proves that the format and size were honoured.
@@ -350,7 +372,16 @@ impl SckCapture {
             return Err(e);
         }
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(slot.surface.take().filter(|_| std::mem::take(&mut slot.fresh)))
+        let picture = slot.surface.take().filter(|_| std::mem::take(&mut slot.fresh));
+        if picture.is_some() {
+            slot.take_damage(&mut self.dirty);
+        }
+        Ok(picture)
+    }
+
+    /// What the picture last returned by `surface` changed; empty means all of it.
+    pub(super) fn dirty(&self) -> &[Rect] {
+        &self.dirty
     }
 }
 
@@ -366,11 +397,10 @@ impl CpuCapture for SckCapture {
             }
             slot.fresh = false;
             std::mem::swap(&mut slot.pixels, &mut self.spare);
+            slot.take_damage(&mut self.dirty);
             (slot.size, slot.stride)
         };
-        // ScreenCaptureKit lists the changed rectangles, but in which unit on a Retina or scaled screen, and whether
-        // the pointer counts, is not documented and has not been measured; a wrong guess leaves old parts in the picture.
-        let (data, dirty) = (&self.spare[..], &[][..]);
+        let (data, dirty) = (&self.spare[..], &self.dirty[..]);
         lend(FrameView { format: PixelFormat::Bgra, w: size.0, h: size.1, stride, data, dirty });
         Ok(true)
     }
@@ -397,8 +427,10 @@ fn store(slot: &Mutex<Slot>, sample: &CMSampleBuffer, surface: Option<(u32, u32)
             if CVPixelBufferGetPixelFormatType(&image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 && size == want
             {
+                let damage = dirty_rects(sample, size);
                 let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 (slot.surface, slot.fresh) = (Some(Unchecked(image)), true);
+                slot.note(&damage);
             }
         }
         return;
@@ -418,10 +450,12 @@ fn store(slot: &Mutex<Slot>, sample: &CMSampleBuffer, surface: Option<(u32, u32)
         if !base.is_null() {
             let size = (size.0 as u32, size.1 as u32);
             let pixels = std::slice::from_raw_parts(base.cast::<u8>(), stride * size.1 as usize);
+            let damage = dirty_rects(sample, size);
             let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
             slot.pixels.clear();
             slot.pixels.extend_from_slice(pixels);
             (slot.size, slot.stride, slot.fresh) = (size, stride, true);
+            slot.note(&damage);
         }
         CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
     }
@@ -434,6 +468,27 @@ fn frame_info(sample: &CMSampleBuffer) -> Option<objc2_core_foundation::CFRetain
         let attachments = sample.sample_attachments_array(false)?;
         attachments.cast_unchecked::<CFDictionary>().get(0)
     }
+}
+
+/// The rectangles ScreenCaptureKit lists as changed since the previous frame, cut to the picture of `size`. Empty
+/// when the frame lists none or one that cannot be read, which counts as all of it. The attachment exists since
+/// macOS 12.3 and its unit and origin have not been measured on a Mac (see `damage_rect`).
+fn dirty_rects(sample: &CMSampleBuffer, size: (u32, u32)) -> Vec<Rect> {
+    let Some(info) = frame_info(sample) else { return Vec::new() };
+    // SAFETY: the dirty rectangles are stored as a CFArray under this key; its items are checked below.
+    let list =
+        unsafe { info.value(SCStreamFrameInfoDirtyRects as *const _ as *const _).cast::<CFArray<CFType>>().as_ref() };
+    let mut rects = Vec::new();
+    for item in list.into_iter().flat_map(|l| (0..l.len()).map(move |i| l.get(i))) {
+        let mut r = CGRect::ZERO;
+        let dict = item.as_deref().and_then(|v| v.downcast_ref::<CFDictionary>());
+        // SAFETY: `r` is a valid pointer for the call.
+        if !dict.is_some_and(|d| unsafe { CGRectMakeWithDictionaryRepresentation(Some(d), &mut r) }) {
+            return Vec::new();
+        }
+        rects.extend(damage_rect((r.origin.x, r.origin.y, r.size.width, r.size.height), size));
+    }
+    rects
 }
 
 fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {

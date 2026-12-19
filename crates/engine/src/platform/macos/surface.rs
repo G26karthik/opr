@@ -1,7 +1,7 @@
 //! The zero-copy video path: ScreenCaptureKit's NV12 picture goes to VideoToolbox as it is. Pictures with layers
 //! (pointer highlight, camera, annotations) are copied once into an encoder buffer and only the parts the layers cover
-//! are blended; the conversion from BGRA, the costly pass of the CPU path, is gone in both cases. Dirty rectangles stay unused as in the BGRA
-//! capture (see `SckCapture::latest`), so every new picture counts as whole.
+//! are blended; the conversion from BGRA, the costly pass of the CPU path, is gone in both cases. The change of a new picture
+//! comes from the dirty rectangles ScreenCaptureKit lists for it, and is whole where it lists none.
 
 use super::{
     Unchecked,
@@ -47,7 +47,7 @@ impl VideoPath for SurfacePath {
     fn update(&mut self) -> Result<Option<Change>> {
         Ok(self.capture.surface()?.map(|picture| {
             self.picture = picture;
-            Change::WHOLE
+            Change::of(self.size.0, self.size.1, self.capture.dirty())
         }))
     }
 
