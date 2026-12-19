@@ -327,10 +327,10 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
 | Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | 28,496 (same count as the baedac2 column) |
 | File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
-| CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | - |
-| Peak memory while recording (replay on / off) | - | replay cap 128 MiB | replay index, no cap: 30 MiB at 8 MB/s for a full 30 s (was 145 MiB holding 16 s; synthetic, debug) |
-| Dropped / duplicated frames (bench live) | BENCHMARKS.md | - | - |
-| Start and finish latency | - | - | - |
+| CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | 1080p30, 6 scenes, under other load: hardware 2.5-6.4 % (v0.1.2 2.4-5.5), software 5-152 % (v0.1.2 8-136 %); BENCHMARKS.md |
+| Peak memory while recording (replay on / off) | hardware 116-118 MB, software 163-166 MB (replay off, live bench) | replay cap 128 MiB | replay index, no cap: 30 MiB at 8 MB/s for a full 30 s (was 145 MiB holding 16 s; synthetic, debug); replay off: hardware 142 MB at 5e8af37 (21 MB long-term references), software 163-166 MB |
+| Dropped / duplicated frames (bench live) | BENCHMARKS.md; session example 0 missing in 6 scenes | - | session example 0 missing in 6 scenes, hardware and software |
+| Start and finish latency | start 0.17 s hardware, 0.14-0.37 s software; finish 0.02-0.05 s | - | start 0.17 s hardware, 0.11-0.17 s software; finish 0.02-0.05 s |
 
 ## Conventions
 - Build outside OneDrive with `CARGO_TARGET_DIR`.
@@ -355,3 +355,6 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - Compositor checks: randomized oracle tests for soft-compositor dirty rects with moving overlays, BGRA->NV12 (BT.709) and YUY2->NV12 (601->709) against the plain formulas, at odd widths and extreme input. No bug found; mutation checks fail them.
 - Audit fixes merged: camera picture buffers alternate (no per-frame allocation, Windows); Linux camera frame pool and reused MJPEG output; X11 damage list reused and the cursor image fetched only on an XFixes cursor-change event; resvg/usvg deduplicated to 0.49 (shared with Slint, -88 Cargo.lock lines; image hrefs still refused, test covers text/href/entities); bench crate clippy-clean. Dropped: X11 row-by-row read into the frame (slower in WSL: 1.03 ms vs 0.19 ms at 400x300), `preadv` (25-40 % faster only on large partial areas, not worth the batching code).
 - Full Windows suite at the merge of the above: 278 passed, 6 ignored.
+- Benchmark campaign, dev (8ec6c7f) against v0.1.2, same laptop, synthetic scenes; numbers in BENCHMARKS.md ("The development version against v0.1.2"). Live 1080p30: same bit rate and sharpness, 0 missing pictures in both; hardware memory +30 MB. Offline: equal except AMD flash-and-beep +28 % (type-0 chroma siting, `20939f8`, only colour differs) and typing +8 % (long-term references). 4K offline measured for dev only.
+- Memory: long-term references about 21 MB; target textures created with initial data about 5 MB, now filled from one seed texture by a copy (`5e8af37`, 147 -> 142 MB). The remaining few MB from `f2a7005` are not explained yet.
+- Bench: `liveproc.py` ignored stale parent ids after process-id reuse (`a55e535`); one run had counted an unrelated process.

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 13 December 2026 on one Windows laptop. They say nothing about other graphics cards, macOS or
+Measured on 13 December 2026 on one Windows laptop (the commit under Method; the development version is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
 Linux. All 158 runs are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
 
@@ -94,6 +94,57 @@ larger and applies only when the processor cannot keep up. A real old computer w
 - Starting takes 0.1 s longer than in OBS.
 - The software path loses pictures under fast motion (43 of 446) and uses more than one whole thread there.
 - ffmpeg catches more of the pictures than OPR does.
+
+## The development version against v0.1.2
+
+Measured on 19 December 2026 on the same laptop. The development branch `dev` (commit `8ec6c7f`, not released) against
+the v0.1.2 release, both as the engine's `session` example without the toolbar, so the missing pictures are not comparable
+with the tables above. Synthetic scenes from `opr-bench play`, recorded from the real display (physical capture), three
+runs of 15 seconds at 1920x1080 and 30 frames per second each. A heavy program of another project ran at the same time,
+so processor numbers are higher than on an idle computer and compare only with each other. One run (software, fast motion,
+`dev`) is left out: the process tree of the measurement caught an unrelated process through a reused process id
+(fixed in `liveproc.py`, `a55e535`).
+
+Recording the display. Bit rate in kbit/s, processor in % of one thread, median of three runs, `dev` / v0.1.2:
+
+| Scene | Hardware kbit/s | Hardware processor | Software kbit/s | Software processor |
+|---|---|---|---|---|
+| Still document | 47 / 47 | 2.9 / 2.5 | 49 / 50 | 5.3 / 8.1 |
+| Typing code | 59 / 59 | 2.7 / 3.0 | 65 / 65 | 15.6 / 15.2 |
+| Slides | 258 / 258 | 2.5 / 2.4 | 278 / 278 | 14.2 / 11.1 |
+| Scrolling a page | 1467 / 1469 | 3.4 / 3.4 | 458 / 522 | 24.2 / 24.6 |
+| Desktop work | 158 / 157 | 4.9 / 3.6 | 184 / 185 | 38.5 / 44.6 |
+| Fast motion | 2165 / 2181 | 6.4 / 5.5 | 2709 / 2727 | 151.7 / 136.4 |
+
+- Sharpness of edges is the same to four decimals in every scene. No picture was missing in any run of either version.
+- Memory (peak, private): hardware 145 to 148 MB against 116 to 118 MB; software 163 to 166 MB in both. Of the 30 MB,
+  about 21 MB are the long-term references (measured with them switched off) and about 5 MB were textures created with
+  initial data; `5e8af37` fills them by a copy from one texture and brings `dev` to 142 MB (desktop, 10 s, three runs,
+  v0.1.2 116 MB). The rest is not explained yet.
+- Start, command to first picture: hardware 0.17 s in both (desktop work); software 0.14 s against 0.37 s, but the
+  three v0.1.2 runs ranged from 0.14 to 0.37 s, so this is not a proven gain. Finishing the file: 0.02 to 0.05 s in both.
+
+The encoder alone, on the same pictures (offline, `cargo test offline`, synthetic; "camera" is a moving camera picture
+drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev` / v0.1.2, sharpness equal unless noted:
+
+| Scene | AMD hardware | Software |
+|---|---|---|
+| Still document | 25.9 / 25.9 | 28.9 / 28.9 |
+| Typing code | 42.6 / 39.5 | 45.4 / 45.5 |
+| Slides | 187.0 / 187.3 | 204.1 / 204.1 |
+| Scrolling a page | 1437 / 1440 | 514 / 515 |
+| Desktop work | 160.9 / 163.3 | 191.4 / 191.5 |
+| Fast motion | 2114 / 2133 | 2665 / 2687 |
+| Camera over the screen | 2609 / 2609 | 2791 / 2791 |
+| Flash and beep | 41.0 / 32.0 | 85.6 / 82.2 |
+
+- Flash and beep +28 % on AMD: `dev` places the colour samples where H.264 expects them by default (`20939f8`, a
+  correctness fix). The decoded brightness is identical; only colour differs. Unchanged with long-term references off.
+- Typing code +8 % on AMD at equal sharpness: the cost of long-term references (39.4 with them off). They are kept because
+  they cut switching between two slides by 26 % (AMD) and 56 % (NVIDIA), see [compression.md](research/compression.md) section 10.
+- At 3840x2160 (`dev` only; v0.1.2 cannot encode this size offline), AMD / software: still document 54 / 60, desktop work
+  347 / 440, fast motion 7854 / 10101, camera over the screen 10215 / 10637 kbit/s. Encoder time per picture 4.7 to
+  17.0 ms (AMD) and 15.4 to 19.6 ms (software, under the other program's load); at 1080p 2.3 to 6.8 and 4.9 to 7.4 ms.
 
 ## Not measured
 
