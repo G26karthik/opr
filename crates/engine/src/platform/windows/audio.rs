@@ -169,14 +169,17 @@ impl AudioInput for Capture {
 /// Host time of the first sample of a packet, from the `flags` and QueryPerformanceCounter `position`
 /// (100 ns units) that the device reports with it. The position is the engine's wake-up time, which
 /// jitters under load although the samples are contiguous, so it only steers the placement
-/// ([`block_start`]); the device flags lost samples, and then the position is the truth again.
+/// ([`block_start`]); the device flags lost samples, and then the position is the truth again. Loopback
+/// sends nothing while nothing plays and need not flag it, so a position `LATE` past the expected one is
+/// a gap too: jitter is a few milliseconds either way.
 fn packet_start(next: &mut Option<i64>, flags: u32, position: u64, now: i64, frames: usize) -> i64 {
-    if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
-        *next = None;
-    }
+    const LATE: i64 = SECOND / 50;
     let usable = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && position != 0;
     let measured =
         if usable { position as i64 * 100 } else { next.unwrap_or(now - frames as i64 * SECOND / RATE as i64) };
+    if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 || next.is_some_and(|e| measured - e > LATE) {
+        *next = None;
+    }
     block_start(next, measured, frames)
 }
 
@@ -292,9 +295,19 @@ mod tests {
         assert_eq!(packet_start(&mut next, error, 7, 0, 480), 110_000_000);
         // Lost samples: the device's stamp is the truth again, however far it is off.
         assert_eq!(packet_start(&mut next, discontinuity, 2_000_000, 0, 480), 200_000_000);
-        // A stamp 30 ms late without a flag is only followed slowly.
-        let start = packet_start(&mut next, 0, 2_000_000 + 300_000 + 100_000, 0, 480);
-        assert!(start > 210_000_000 && start < 211_500_000, "{start}");
+        // A stamp 15 ms late without a flag is engine jitter and only followed slowly.
+        let start = packet_start(&mut next, 0, 2_000_000 + 100_000 + 150_000, 0, 480);
+        assert!(start > 210_000_000 && start < 211_000_000, "{start}");
+    }
+
+    /// Loopback delivers no packets while nothing plays, and the device need not flag that, so a
+    /// stamp well past where the previous packet ended is a real gap: the sound after it keeps its time.
+    #[test]
+    fn a_stamp_well_after_the_previous_packet_starts_a_new_run() {
+        let mut next = None;
+        packet_start(&mut next, 0, 2_000_000, 0, 480);
+        assert_eq!(packet_start(&mut next, 0, 2_000_000 + 100_000 + 2_000_000, 0, 480), 410_000_000);
+        assert_eq!(packet_start(&mut next, 0, 4_100_000 + 100_000, 0, 480), 420_000_000);
     }
 
     #[test]
