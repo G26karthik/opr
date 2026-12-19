@@ -293,17 +293,11 @@ pub(crate) fn patch(layer: &Layer, w: u32, h: u32) -> Option<Rect> {
     Some(Rect { x: x as i32, y: y as i32, w: (right - x) as u32, h: (((vy.end + 1) & !1) - y) as u32 })
 }
 
-/// Blends `layer` into `part`, a copy of the picture's `patch` at `at`.
+/// Blends `layer` into the planes of `part`, the picture's `patch` at `at`, in place.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn blend_part(part: &mut Nv12, at: Rect, layer: &Layer) {
-    let (w, h) = (part.w, part.h);
-    let (y, uv) = part.planes_mut();
-    blend::blend(
-        (y, w as usize),
-        (uv, w as usize),
-        (w, h),
-        &Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y },
-    );
+pub(crate) fn blend_part(luma: (&mut [u8], usize), chroma: (&mut [u8], usize), at: Rect, layer: &Layer) {
+    let layer = Layer { image: layer.image.clone(), x: layer.x - at.x, y: layer.y - at.y };
+    blend::blend(luma, chroma, (at.w, at.h), &layer);
 }
 
 /// Blends `layers` into an NV12 picture held as two planes with their row strides, in place.
@@ -498,20 +492,57 @@ mod tests {
         assert_eq!(camera_rect(&[at(10, 5), at(0, 0)]), Some(Rect { x: 0, y: 0, w: 14, h: 7 }));
     }
 
+    /// A premultiplied noise sprite of up to 13 x 13 pixels, at a position partly outside a `w` x `h` picture.
+    fn noise_layer(rng: &mut Rng, w: usize, h: usize) -> Layer {
+        let (iw, ih) = (1 + rng.next(13), 1 + rng.next(13));
+        let data = (0..iw * ih)
+            .flat_map(|_| {
+                let a = rng.next(256);
+                [rng.next(a + 1), rng.next(a + 1), rng.next(a + 1), a].map(|v| v as u8)
+            })
+            .collect();
+        let (x, y) = (rng.next(w + 16) as i32 - 8, rng.next(h + 16) as i32 - 8);
+        Layer { image: Arc::new(Image { w: iw as u32, h: ih as u32, data }), x, y }
+    }
+
+    /// The path of the VA-API blend: the layer's `patch` is a picture of its own in padded planes (a VA image has
+    /// pitches), blended in place and written back; the result must equal blending the whole picture.
+    #[test]
+    fn blending_a_patch_in_place_matches_the_whole_picture() {
+        let (w, h) = (40usize, 24usize);
+        let mut rng = Rng(11);
+        for _ in 0..500 {
+            let layer = noise_layer(&mut rng, w, h);
+            let mut frame = Nv12 { w: w as u32, h: h as u32, data: rng.bytes(w * h * 3 / 2) };
+            let mut whole = Nv12 { w: w as u32, h: h as u32, data: frame.data.clone() };
+            let (wy, wuv) = whole.planes_mut();
+            blend::blend((wy, w), (wuv, w), (w as u32, h as u32), &layer);
+            let Some(at) = patch(&layer, w as u32, h as u32) else { continue };
+            let (x, y, pw, ph) = (at.x as usize, at.y as usize, at.w as usize, at.h as usize);
+            let stride = pw + 6;
+            let (luma, chroma) = frame.data.split_at_mut(w * h);
+            let cut = |plane: &[u8], y: usize, rows: usize| -> Vec<u8> {
+                (0..rows).flat_map(|r| plane[(y + r) * w + x..][..pw].iter().copied().chain([0xEE; 6])).collect()
+            };
+            let (mut part_y, mut part_uv) = (cut(luma, y, ph), cut(chroma, y / 2, ph / 2));
+            blend_part((&mut part_y, stride), (&mut part_uv, stride), at, &layer);
+            for (plane, part, y) in [(luma, &part_y, y), (chroma, &part_uv, y / 2)] {
+                for (r, row) in part.chunks_exact(stride).enumerate() {
+                    assert_eq!(row[pw..], [0xEE; 6], "padding written");
+                    plane[(y + r) * w + x..][..pw].copy_from_slice(&row[..pw]);
+                }
+            }
+            assert!(frame.data == whole.data, "layer at {},{}", layer.x, layer.y);
+        }
+    }
+
     #[test]
     fn blending_into_padded_planes_matches_the_whole_picture() {
         let (w, h) = (40usize, 24usize);
         let mut rng = Rng(7);
         for _ in 0..500 {
-            let (iw, ih) = (1 + rng.next(13), 1 + rng.next(13));
-            let data = (0..iw * ih)
-                .flat_map(|_| {
-                    let a = rng.next(256);
-                    [rng.next(a + 1), rng.next(a + 1), rng.next(a + 1), a].map(|v| v as u8)
-                })
-                .collect();
-            let (x, y) = (rng.next(w + 16) as i32 - 8, rng.next(h + 16) as i32 - 8);
-            let layer = Layer { image: Arc::new(Image { w: iw as u32, h: ih as u32, data }), x, y };
+            let layer = noise_layer(&mut rng, w, h);
+            let (iw, ih, x, y) = (layer.image.w, layer.image.h, layer.x, layer.y);
             let mut frame = Nv12 { w: w as u32, h: h as u32, data: rng.bytes(w * h * 3 / 2) };
             let mut whole = Nv12 { w: w as u32, h: h as u32, data: frame.data.clone() };
             let (wy, wuv) = whole.planes_mut();
