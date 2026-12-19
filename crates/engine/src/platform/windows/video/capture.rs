@@ -400,18 +400,25 @@ impl Capture {
     }
 }
 
+/// Helper threads that are still closing a capture; the tests check that none pile up.
+pub(super) static HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Capture {
     fn drop(&mut self) {
         if let Some(frame) = self.held.take() {
             let _ = frame.Close();
         }
         // StopCapture once never answered (ALPC wait inside Close); a bounded wait keeps the recording
-        // thread free. shortcut: a hung Close leaves its helper thread and the session behind until exit.
+        // thread free. The pool closes first (as OBS does; it is in-process) so that a hung session.Close
+        // no longer keeps the pool's GPU buffers. shortcut: a hung Close still leaves its helper thread,
+        // the session (so the border) and the item behind until exit; upgrade if one is ever seen.
         let (session, pool) = (self.session.clone(), self.pool.clone());
         let (done, closed) = std::sync::mpsc::channel();
+        HELPERS.fetch_add(1, Relaxed);
         std::thread::spawn(move || {
-            let _ = session.Close();
             let _ = pool.Close();
+            let _ = session.Close();
+            HELPERS.fetch_sub(1, Relaxed);
             let _ = done.send(());
         });
         let _ = closed.recv_timeout(std::time::Duration::from_secs(2));

@@ -445,6 +445,26 @@ fn the_capture_of_a_closed_window_is_let_go_in_time() {
     }
 }
 
+/// Every dropped capture's helper thread ends: repeated recordings do not pile helpers up.
+#[test]
+fn dropped_captures_leave_no_helper_threads_behind() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(_desktop) = desktop() else { return };
+    let before = capture::HELPERS.load(Relaxed);
+    let window = TestWindow::open();
+    for _ in 0..8 {
+        let mut path = open_video(&request(Source::Window(window.id()), false)).unwrap();
+        thread::sleep(TICK);
+        let _ = path.update();
+    }
+    // Other tests drop captures too, so only a count that stays above the start fails.
+    let start = Instant::now();
+    while capture::HELPERS.load(Relaxed) > before {
+        assert!(start.elapsed() < Duration::from_secs(5), "a capture's close helper is still running");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn region_is_cut_to_the_display() {
     let rect = |x, y, w, h| Rect { x, y, w, h };
