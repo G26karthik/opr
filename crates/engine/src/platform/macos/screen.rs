@@ -397,10 +397,12 @@ impl CpuCapture for SckCapture {
             }
             slot.fresh = false;
             std::mem::swap(&mut slot.pixels, &mut self.spare);
-            slot.take_damage(&mut self.dirty);
             (slot.size, slot.stride)
         };
-        let (data, dirty) = (&self.spare[..], &self.dirty[..]);
+        // shortcut: the listed rectangles only size the change on the NV12 surface path. Converting only them here
+        // would leave old parts in the picture if their unit on a Retina or scaled screen is not pixels; use them once
+        // measured on a Mac.
+        let (data, dirty) = (&self.spare[..], &[][..]);
         lend(FrameView { format: PixelFormat::Bgra, w: size.0, h: size.1, stride, data, dirty });
         Ok(true)
     }
