@@ -51,8 +51,8 @@ pub fn pixels(points: (f64, f64), scale: f64) -> (u32, u32) {
 /// Most changed rectangles kept between two reads; more count as the whole picture, as on Windows.
 const MAX_DAMAGE: usize = 64;
 
-/// A rectangle (x, y, w, h) that ScreenCaptureKit lists as changed, rounded outwards and cut to the picture. The
-/// header documents these as pixels. `None` when nothing of it lies inside, or it is not a number.
+/// A rectangle (x, y, w, h) that ScreenCaptureKit lists as changed, rounded outwards and cut to the picture. Treated
+/// as pixels, which has not been measured on a Mac. `None` when nothing of it lies inside, or it is not a number.
 pub fn damage_rect((x, y, w, h): (f64, f64, f64, f64), size: (u32, u32)) -> Option<Rect> {
     let edge = |p: f64, max: u32| p.clamp(0.0, max as f64);
     let (x0, x1) = (edge(x, size.0).floor(), edge(x + w, size.0).ceil());

@@ -1,7 +1,8 @@
 //! The zero-copy video path: ScreenCaptureKit's NV12 picture goes to VideoToolbox as it is. Pictures with layers
 //! (pointer highlight, camera, annotations) are copied once into an encoder buffer and only the parts the layers cover
 //! are blended; the conversion from BGRA, the costly pass of the CPU path, is gone in both cases. The change of a new picture
-//! comes from the dirty rectangles ScreenCaptureKit lists for it, and is whole where it lists none.
+//! comes from the dirty rectangles ScreenCaptureKit lists for it, and is whole where it lists none; it sizes only the
+//! change, so a wrong unit costs quality, not stale pixels.
 
 use super::{
     Unchecked,
