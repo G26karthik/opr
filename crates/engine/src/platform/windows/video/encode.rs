@@ -367,9 +367,12 @@ impl Encoder {
         let mut samples = Vec::new();
         if let Some(gpu) = gpu {
             // The pictures of `test`, which compares the sizes of two quantisers on them.
-            let busy = busy(size);
+            // Copied from one texture that is then dropped: each texture created with initial data kept
+            // about 1.2 MB of driver memory at 1080p (measured, 5 MB in all).
+            let seed = Target::new(gpu, size, Some(&busy(size).data))?;
             for _ in 0..SLOTS {
-                let target = Target::new(gpu, size, Some(&busy.data))?;
+                let target = Target::new(gpu, size, None)?;
+                unsafe { gpu.ctx.CopyResource(&target.tex, &seed.tex) };
                 let buffer =
                     unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false) }.map_err(&err)?;
                 unsafe { buffer.SetCurrentLength(size.0 * size.1 * 3 / 2) }.map_err(&err)?;
