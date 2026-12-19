@@ -4,7 +4,7 @@
 use super::now;
 use crate::{
     Error, Result,
-    audio::{AudioInput, CHANNELS, RATE},
+    audio::{AudioInput, CHANNELS, RATE, block_start},
     platform::Device,
     timeline::SECOND,
 };
@@ -25,9 +25,6 @@ use std::{
 const BLOCK: u32 = RATE / 100;
 /// How often a capture of the default device checks that it is still the default.
 const CHECK: Duration = Duration::from_secs(1);
-/// Blocks that arrive late are still contiguous samples, so only an offset this large, as after a
-/// stall of the whole system, starts a new run.
-const GAP: i64 = SECOND / 2;
 const MONITOR: &str = ".monitor";
 
 fn host() -> Result<cpal::Host> {
@@ -181,19 +178,6 @@ fn stream(pick: &Pick, host: &cpal::Host, queue: &Arc<Mutex<Queue>>) -> Result<(
     Ok((stream, followed))
 }
 
-/// The start of a block of `frames`, given the host time `measured` for it. Blocks are placed
-/// back to back and the placement follows the measurements slowly: callbacks jitter by milliseconds,
-/// which the mixer would otherwise stretch into audible wobble, while a drifting device clock moves
-/// the measurements steadily and so still pulls the placement along.
-fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 {
-    let start = match *next {
-        Some(expected) if (measured - expected).abs() < GAP => expected + (measured - expected) / 32,
-        _ => measured,
-    };
-    *next = Some(start + frames as i64 * SECOND / i64::from(RATE));
-    start
-}
-
 fn fail(queue: &Mutex<Queue>, e: Error) {
     queue.lock().unwrap_or_else(PoisonError::into_inner).failure.get_or_insert(e);
 }
@@ -324,27 +308,5 @@ mod tests {
         assert!(matches!(kind(cpal::ErrorKind::DeviceNotAvailable, "microphone"), Error::DeviceLost("microphone")));
         assert!(matches!(kind(cpal::ErrorKind::PermissionDenied, "audio device"), Error::Platform { .. }));
         assert!(matches!(kind(cpal::ErrorKind::HostUnavailable, "audio device"), Error::Unsupported(_)));
-    }
-
-    #[test]
-    fn jittery_callbacks_become_even_blocks_that_follow_a_drifting_clock() {
-        let (mut next, frames) = (None, 480);
-        let (mut max_step_error, mut last) = (0_i64, None::<i64>);
-        // The device clock runs 300 ppm fast and callbacks jitter by up to 4 ms.
-        for k in 0..6000_i64 {
-            let jitter = (k * 7919 % 9 - 4) * 1_000_000;
-            let measured = (k as f64 * 10_000_000.0 / 1.0003) as i64 + jitter;
-            let start = block_start(&mut next, measured, frames);
-            if let Some(previous) = last {
-                max_step_error = max_step_error.max((start - previous - 10_000_000_i64).abs());
-            }
-            last = Some(start);
-        }
-        // Without the filter consecutive blocks would be up to 8 ms off their 10 ms spacing.
-        assert!(max_step_error < 300_000, "{max_step_error} ns");
-        // After 60 s the placement has followed the clock to within the jitter.
-        let end = last.unwrap();
-        let ideal = (5999.0 * 10_000_000.0 / 1.0003) as i64;
-        assert!((end - ideal).abs() < 5_000_000, "{} ns", end - ideal);
     }
 }
