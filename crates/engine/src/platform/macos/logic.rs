@@ -48,6 +48,30 @@ pub fn pixels(points: (f64, f64), scale: f64) -> (u32, u32) {
     (px(points.0), px(points.1))
 }
 
+/// Most changed rectangles kept between two reads; more count as the whole picture, as on Windows.
+const MAX_DAMAGE: usize = 64;
+
+/// A rectangle (x, y, w, h) that ScreenCaptureKit lists as changed, rounded outwards and cut to the picture. The
+/// header documents these as pixels. `None` when nothing of it lies inside, or it is not a number.
+pub fn damage_rect((x, y, w, h): (f64, f64, f64, f64), size: (u32, u32)) -> Option<Rect> {
+    let edge = |p: f64, max: u32| p.clamp(0.0, max as f64);
+    let (x0, x1) = (edge(x, size.0).floor(), edge(x + w, size.0).ceil());
+    let (y0, y1) = (edge(y, size.1).floor(), edge(y + h, size.1).ceil());
+    (x1 > x0 && y1 > y0).then_some(Rect { x: x0 as i32, y: y0 as i32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+}
+
+/// Adds one frame's changed rectangles to those that built up since the last read, so that frames which
+/// ScreenCaptureKit coalesced lose none. No rectangles (a frame that lists none, or none that is readable) or more
+/// than `MAX_DAMAGE` in all make the whole picture count as changed; empty `rects` then means all of it.
+pub fn add_damage(rects: &mut Vec<Rect>, whole: &mut bool, new: &[Rect]) {
+    *whole |= new.is_empty() || rects.len() + new.len() > MAX_DAMAGE;
+    if *whole {
+        rects.clear();
+    } else {
+        rects.extend_from_slice(new);
+    }
+}
+
 /// What the floating camera bubble needs to place itself: the scale of the display that holds the middle of the
 /// recorded area, and the height of the main display in points (AppKit counts up from its bottom edge).
 // shortcut: displays of different scales share one pixel space in which their rectangles can overlap; the first
@@ -176,6 +200,34 @@ mod tests {
         assert_eq!(region_points(rect(200, 100, 1000, 600), 2.0), (100.0, 50.0, 500.0, 300.0));
         assert_eq!(pixels((800.5, 600.0), 2.0), (1601, 1200));
         assert_eq!(pixels((0.0, 1.0), 1.0), (2, 2));
+    }
+
+    #[test]
+    fn damage_is_rounded_outwards_and_cut_to_the_picture() {
+        assert_eq!(damage_rect((10.4, 20.5, 5.0, 2.0), (100, 50)), Some(rect(10, 20, 6, 3)));
+        assert_eq!(damage_rect((-5.0, -5.0, 10.0, 10.0), (100, 50)), Some(rect(0, 0, 5, 5)));
+        assert_eq!(damage_rect((90.0, 40.0, 50.0, 50.0), (100, 50)), Some(rect(90, 40, 10, 10)));
+        assert_eq!(damage_rect((100.0, 0.0, 5.0, 5.0), (100, 50)), None, "outside");
+        assert_eq!(damage_rect((1.0, 1.0, 0.0, 4.0), (100, 50)), None, "empty");
+        assert_eq!(damage_rect((f64::NAN, 0.0, 5.0, 5.0), (100, 50)), None);
+    }
+
+    #[test]
+    fn damage_adds_up_between_reads_and_gives_way_to_the_whole_picture() {
+        let (mut rects, mut whole) = (vec![], false);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        add_damage(&mut rects, &mut whole, &[rect(5, 5, 1, 1), rect(7, 7, 1, 1)]);
+        assert_eq!((rects.len(), whole), (3, false));
+        // A frame without rectangles: all of it, and later frames do not narrow that again.
+        add_damage(&mut rects, &mut whole, &[]);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        assert_eq!((rects.len(), whole), (0, true));
+        // The limit: 64 are kept, one more is all of it.
+        let (mut rects, mut whole) = (vec![], false);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1); 64]);
+        assert_eq!((rects.len(), whole), (64, false));
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        assert_eq!((rects.len(), whole), (0, true));
     }
 
     #[test]
