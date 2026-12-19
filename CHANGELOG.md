@@ -12,10 +12,14 @@ Not yet released; details and measurements are in docs/PROGRESS.md.
 - Optional separate camera file at the camera's own size, camera noise reduction (off by default),
   click zoom that follows the pointer, and an optional pointer log.
 - Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
-  optional microphone echo reduction; long-term references and camera region quality on hardware H.264.
+  optional microphone echo reduction; long-term references and camera region quality on hardware H.264,
+  and long-term references on AMD hardware AV1; stopping a window capture no longer waits forever on close.
 - Linux: Wayland DMA-BUF capture straight into VA-API; NVENC long-term references; refuses NVIDIA
   drivers older than NVENC API 11.1 instead of failing later; opt-in global shortcuts through the portal.
-- macOS: NV12 capture surfaces go to VideoToolbox without a copy.
+- macOS: NV12 capture surfaces go to VideoToolbox without a copy; overlays are blended into one pooled copy;
+  ScreenCaptureKit's dirty rectangles size the change on that path (not yet measured on a Mac).
+- Linux: overlays stay on the Wayland DMA-BUF GPU path.
+- AV1 records screens up to 8192 pixels wide; H.264 stays at 4096.
 - Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the
   size the picture is viewed at.
 
