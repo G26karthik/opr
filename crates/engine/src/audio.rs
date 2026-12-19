@@ -1,6 +1,6 @@
 //! Audio contracts and the mixer. Everything is 48 kHz interleaved stereo f32.
 
-use crate::{Result, platform::Quality};
+use crate::{Result, platform::Quality, timeline::SECOND};
 use std::collections::VecDeque;
 
 pub const RATE: u32 = 48_000;
@@ -284,6 +284,25 @@ fn resample(block: &[f32], frames: usize) -> Vec<f32> {
     out
 }
 
+/// Blocks that arrive late are still contiguous samples, so only an offset this large, as after a
+/// stall of the whole system, starts a new run.
+const GAP: i64 = SECOND / 2;
+
+/// The start of a block of `frames`, given the host time `measured` for it. Blocks are placed
+/// back to back and the placement follows the measurements slowly (1/32 of the offset per block):
+/// the stamps of a capture API jitter by milliseconds under load, which the mixer would otherwise
+/// stretch into audible wobble, while a drifting device clock moves the measurements steadily and
+/// so still pulls the placement along. `next` is where the previous block ended; `None` or an
+/// offset of `GAP` takes the measurement as it is.
+pub fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 {
+    let start = match *next {
+        Some(expected) if (measured - expected).abs() < GAP => expected + (measured - expected) / 32,
+        _ => measured,
+    };
+    *next = Some(start + frames as i64 * SECOND / i64::from(RATE));
+    start
+}
+
 /// Identity up to `KNEE`; above it the magnitude approaches 1.0 with a matching slope.
 fn limit(x: f32) -> f32 {
     let m = x.abs();
@@ -298,6 +317,28 @@ fn limit(x: f32) -> f32 {
 pub mod tests {
     use super::*;
     use std::{f64::consts::TAU, io::Write, process::Command};
+
+    #[test]
+    fn jittery_callbacks_become_even_blocks_that_follow_a_drifting_clock() {
+        let (mut next, frames) = (None, 480);
+        let (mut max_step_error, mut last) = (0_i64, None::<i64>);
+        // The device clock runs 300 ppm fast and callbacks jitter by up to 4 ms.
+        for k in 0..6000_i64 {
+            let jitter = (k * 7919 % 9 - 4) * 1_000_000;
+            let measured = (k as f64 * 10_000_000.0 / 1.0003) as i64 + jitter;
+            let start = block_start(&mut next, measured, frames);
+            if let Some(previous) = last {
+                max_step_error = max_step_error.max((start - previous - 10_000_000_i64).abs());
+            }
+            last = Some(start);
+        }
+        // Without the filter consecutive blocks would be up to 8 ms off their 10 ms spacing.
+        assert!(max_step_error < 300_000, "{max_step_error} ns");
+        // After 60 s the placement has followed the clock to within the jitter.
+        let end = last.unwrap();
+        let ideal = (5999.0 * 10_000_000.0 / 1.0003) as i64;
+        assert!((end - ideal).abs() < 5_000_000, "{} ns", end - ideal);
+    }
 
     #[test]
     fn explicit_bitrates_snap_to_what_every_encoder_takes_and_quality_is_the_default() {

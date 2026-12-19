@@ -3,7 +3,7 @@
 use super::{init_com, now};
 use crate::{
     Error, Result,
-    audio::{AudioInput, CHANNELS, RATE},
+    audio::{AudioInput, CHANNELS, RATE, block_start},
     platform::Device,
     timeline::SECOND,
 };
@@ -63,8 +63,8 @@ struct Capture {
     /// The default endpoint this capture was opened on, if it has to follow the default.
     follows: Option<String>,
     next_check: i64,
-    /// Host time just after the previous block, the stand-in for an unusable timestamp.
-    end: i64,
+    /// Where the next packet is expected to start, in host time.
+    next: Option<i64>,
     block: Vec<f32>,
 }
 
@@ -117,7 +117,7 @@ impl Capture {
             point_echo_reference_at_default_output(&client, &enumerator);
         }
         unsafe { client.Start() }.map_err(fail)?;
-        Ok(Self { enumerator, client, reader, flow, what, follows, next_check: 0, end: 0, block: Vec::new() })
+        Ok(Self { enumerator, client, reader, flow, what, follows, next_check: 0, next: None, block: Vec::new() })
     }
 
     /// Plugging in headphones changes the default endpoint without invalidating the old one,
@@ -160,17 +160,24 @@ impl AudioInput for Capture {
             }
             unsafe { self.reader.ReleaseBuffer(frames) }.map_err(fail)?;
 
-            let length = frames as i64 * SECOND / RATE as i64;
-            // The position is in 100 ns units of the QueryPerformanceCounter clock.
-            let start = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 || qpc == 0 {
-                if self.end > 0 { self.end } else { now() - length }
-            } else {
-                qpc as i64 * 100
-            };
-            self.end = start + length;
+            let start = packet_start(&mut self.next, flags, qpc, now(), frames as usize);
             lend(start, &self.block);
         }
     }
+}
+
+/// Host time of the first sample of a packet, from the `flags` and QueryPerformanceCounter `position`
+/// (100 ns units) that the device reports with it. The position is the engine's wake-up time, which
+/// jitters under load although the samples are contiguous, so it only steers the placement
+/// ([`block_start`]); the device flags lost samples, and then the position is the truth again.
+fn packet_start(next: &mut Option<i64>, flags: u32, position: u64, now: i64, frames: usize) -> i64 {
+    if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+        *next = None;
+    }
+    let usable = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && position != 0;
+    let measured =
+        if usable { position as i64 * 100 } else { next.unwrap_or(now - frames as i64 * SECOND / RATE as i64) };
+    block_start(next, measured, frames)
 }
 
 impl Drop for Capture {
@@ -256,6 +263,38 @@ mod tests {
         assert!(matches!(code(E_ACCESSDENIED), Error::PermissionDenied("microphone")));
         assert!(matches!(code(AUDCLNT_E_DEVICE_INVALIDATED), Error::DeviceLost("microphone")));
         assert!(matches!(to_error(E_ACCESSDENIED.into(), "audio device", "x"), Error::Platform { .. }));
+    }
+
+    /// Under load the engine's stamps swing by several milliseconds (measured: up to 7 ms with 480-frame
+    /// packets) while the samples stay contiguous, so the placement moves by at most 1/32 of a stamp swing.
+    #[test]
+    fn packet_stamps_stay_contiguous_while_the_engine_jitters() {
+        let (mut next, mut last, mut worst) = (None, None::<i64>, 0_i64);
+        for k in 0..3000_i64 {
+            let jitter = (k * 7919 % 15 - 7) * 1_000_000; // +-7 ms
+            let position = (k * 10_000_000 + 50_000_000_000 + jitter) as u64 / 100;
+            let start = packet_start(&mut next, 0, position, 0, 480);
+            if let Some(previous) = last {
+                worst = worst.max((start - previous - 10_000_000).abs());
+            }
+            last = Some(start);
+        }
+        assert!(worst <= 14_000_000 / 32, "consecutive packets are {worst} ns off their 10 ms spacing");
+    }
+
+    #[test]
+    fn a_flagged_glitch_or_a_missing_stamp_is_handled_as_before() {
+        let mut next = None;
+        let discontinuity = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32;
+        let error = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32;
+        assert_eq!(packet_start(&mut next, discontinuity, 1_000_000, 0, 480), 100_000_000);
+        // An unusable stamp continues where the previous packet ended.
+        assert_eq!(packet_start(&mut next, error, 7, 0, 480), 110_000_000);
+        // Lost samples: the device's stamp is the truth again, however far it is off.
+        assert_eq!(packet_start(&mut next, discontinuity, 2_000_000, 0, 480), 200_000_000);
+        // A stamp 30 ms late without a flag is only followed slowly.
+        let start = packet_start(&mut next, 0, 2_000_000 + 300_000 + 100_000, 0, 480);
+        assert!(start > 210_000_000 && start < 211_500_000, "{start}");
     }
 
     #[test]
