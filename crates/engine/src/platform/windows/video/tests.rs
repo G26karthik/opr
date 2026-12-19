@@ -457,11 +457,12 @@ fn dropped_captures_leave_no_helper_threads_behind() {
         thread::sleep(TICK);
         let _ = path.update();
     }
+    // Other tests drop captures too, so only a count that stays above the start fails.
     let start = Instant::now();
-    while capture::HELPERS.load(Relaxed) > before && start.elapsed() < Duration::from_secs(5) {
+    while capture::HELPERS.load(Relaxed) > before {
+        assert!(start.elapsed() < Duration::from_secs(5), "a capture's close helper is still running");
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(capture::HELPERS.load(Relaxed), before, "a capture's close helper is still running");
 }
 
 #[test]
