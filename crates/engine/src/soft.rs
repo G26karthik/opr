@@ -555,6 +555,68 @@ mod tests {
         }
     }
 
+    /// Frames where only random rectangles change while a camera bubble and a cursor move about: the canvas
+    /// that was updated incrementally must equal a fresh canvas given the same frame, byte for byte. No tolerance:
+    /// partial updates are exact by design (see `convert`), so any difference is a stale or missed pixel. Both sides share `blend`, so the size of a blended area is
+    /// not checked here; `sprites_get_type_0_chroma_too` does that.
+    #[test]
+    fn random_dirty_rects_and_moving_overlays_compose_like_a_fresh_canvas() {
+        let (ow, oh) = (96usize, 64usize);
+        // Unscaled, shrunk, grown, letterboxed, pillarboxed and odd-sized sources.
+        let sizes = [(96, 64), (200, 130), (51, 33), (96, 30), (40, 64), (97, 63)];
+        for seed in 1..=8u64 {
+            let mut rng = Rng(seed * 0x9E37_79B9 + 1);
+            let (mut w, mut h) = sizes[rng.next(sizes.len())];
+            let mut screen = rng.bytes(w * h * 4);
+            let mut canvas = Canvas::new(ow as u32, oh as u32);
+            let (mut bubble, mut cursor) = (sprite(&mut rng), sprite(&mut rng));
+            for step in 0..40 {
+                // A new size is a new picture; the same size would need a whole-frame report.
+                let size = sizes[rng.next(sizes.len())];
+                if rng.next(20) == 0 && size != (w, h) {
+                    (w, h) = size;
+                    screen = rng.bytes(w * h * 4);
+                }
+                let mut dirty = Vec::new();
+                for _ in 0..rng.next(4) {
+                    let r = Rect {
+                        x: rng.next(w) as i32 - 3,
+                        y: rng.next(h) as i32 - 3,
+                        w: 1 + rng.next(w / 2 + 1) as u32,
+                        h: 1 + rng.next(h / 2 + 1) as u32,
+                    };
+                    for y in r.y.max(0)..(r.y + r.h as i32).min(h as i32) {
+                        for x in r.x.max(0)..(r.x + r.w as i32).min(w as i32) {
+                            screen[(y as usize * w + x as usize) * 4..][..4].copy_from_slice(&rng.bytes(4));
+                        }
+                    }
+                    dirty.push(r);
+                }
+                // Each overlay stays, drifts or jumps (also partly or wholly off the picture); the cursor
+                // sometimes changes its image and either may be absent.
+                for layer in [&mut bubble, &mut cursor] {
+                    match rng.next(4) {
+                        0 => {}
+                        1 => (layer.x, layer.y) = (layer.x + rng.next(7) as i32 - 3, layer.y + rng.next(7) as i32 - 3),
+                        _ => (layer.x, layer.y) = (rng.next(ow + 40) as i32 - 30, rng.next(oh + 40) as i32 - 30),
+                    }
+                }
+                if rng.next(10) == 0 {
+                    let (x, y) = (cursor.x, cursor.y);
+                    cursor = Layer { x, y, ..sprite(&mut rng) };
+                }
+                let layers: Vec<Layer> = [&bubble, &cursor].into_iter().filter(|_| rng.next(8) != 0).cloned().collect();
+                let got = picture(&mut canvas, w, h, &screen, &dirty, &layers);
+                let want = picture(&mut Canvas::new(ow as u32, oh as u32), w, h, &screen, &[], &layers);
+                let at = got.iter().zip(&want).position(|(a, b)| a != b);
+                assert!(
+                    at.is_none(),
+                    "seed {seed} step {step} source {w}x{h} dirty {dirty:?} first difference at byte {at:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn sprites_get_type_0_chroma_too() {
         // A one pixel wide red sprite on black, as in color.rs: weights 1, 2, 1 over columns 2k-1, 2k, 2k+1.

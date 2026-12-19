@@ -571,4 +571,106 @@ mod tests {
             }
         }
     }
+
+    /// Every row kernel (portable, SSE2, AVX2 here; NEON on aarch64) against the BT.709 definition in f64,
+    /// for even widths that are and are not whole SIMD groups (2..=70, and 1366 and 1922 with a ragged tail), rows
+    /// longer than a band, padded strides, and inputs of 0 and 255. Luma comes from the `yuv` crate, whose
+    /// fixed-point approximation can be 1.12 steps off the exact value (tolerance 1.25); chroma has 16-bit weights and one rounding,
+    /// so it stays within half a step plus the weight error. Measured worst: luma 1.12, chroma 0.50. The kernels also match each other bit for bit
+    /// (`chroma_row_matches_the_portable_row`), so a difference here is a wrong formula, not a lane bug.
+    #[test]
+    fn nv12_rows_match_the_bt709_formula_for_any_width_and_extreme_input() {
+        type Row = fn(&[u8], &[u8], usize, &mut [u8], &mut [u32]);
+        let mut kernels: Vec<(&str, Row)> = vec![("portable", chroma_swar)];
+        #[cfg(target_arch = "x86_64")]
+        {
+            kernels.push(("sse2", |a, b, f, o, s| x86::chroma(a, b, f, o, s, false)));
+            if is_x86_feature_detected!("avx2") {
+                kernels.push(("avx2", |a, b, f, o, s| x86::chroma(a, b, f, o, s, true)));
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        kernels.push(("neon", |a, b, f, o, s| arm::chroma(a, b, f, o, s)));
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 24) as u8
+        };
+        let (kr, kb) = (BT709.kr, BT709.kb);
+        for w in (2..=70).step_by(2).chain([1366, 1922]) {
+            for h in if w > 70 { vec![34] } else { vec![2, 4, 34] } {
+                for left in [false, true] {
+                    for fill in 0..4 {
+                        let first = 4 * usize::from(left);
+                        let stride = first + w * 4 + 2 * usize::from(next() % 4);
+                        let src: Vec<u8> = (0..stride * h)
+                            .map(|_| match fill {
+                                0 => next(),
+                                1 => [0, 255][usize::from(next() & 1)],
+                                2 => 0,
+                                _ => 255,
+                            })
+                            .collect();
+                        // Channels of the pixel at `col` of source row `row`; column -1 is the real left neighbour or, at the picture's edge, column 0.
+                        let px = |row: usize, col: isize| {
+                            let col = (col.max(if left { -1 } else { 0 }) + isize::from(left)) as usize;
+                            let p = &src[row * stride + col * 4..];
+                            [f64::from(p[2]), f64::from(p[1]), f64::from(p[0])]
+                        };
+                        let luma = |[r, g, b]: [f64; 3]| kr * r + (1.0 - kr - kb) * g + kb * b;
+                        let (mut y, mut uv) = (vec![0; w * h], vec![0; w * h / 2]);
+                        bgra_to_nv12(&src, stride, (w, h), Planes { y: &mut y, uv: &mut uv, stride: w }, left);
+                        let mut planes = vec![("dispatched", y.clone(), uv.clone())];
+                        for &(name, kernel) in &kernels {
+                            let mut kuv = vec![0; w * h / 2];
+                            let mut sums = vec![0u32; 2 * (w + 2)];
+                            for (r, out) in kuv.chunks_mut(w).enumerate() {
+                                kernel(&src[2 * r * stride..], &src[(2 * r + 1) * stride..], first, out, &mut sums);
+                            }
+                            planes.push((name, y.clone(), kuv));
+                        }
+                        for (name, y, uv) in planes {
+                            for row in 0..h {
+                                for col in 0..w {
+                                    let l = luma(px(row, col as isize));
+                                    let want = 16.0 + 219.0 / 255.0 * l;
+                                    let err = (f64::from(y[row * w + col]) - want).abs();
+                                    assert!(
+                                        err <= 1.25,
+                                        "{name} w {w} h {h} left {left} fill {fill}: luma ({col},{row}) {} vs {want}",
+                                        y[row * w + col]
+                                    );
+                                }
+                            }
+                            for r in 0..h / 2 {
+                                for k in 0..w / 2 {
+                                    let mut avg = [0.0; 3];
+                                    for (dc, wt) in [(-1, 1.0), (0, 2.0), (1, 1.0)] {
+                                        for row in [2 * r, 2 * r + 1] {
+                                            let p = px(row, 2 * k as isize + dc);
+                                            (0..3).for_each(|c| avg[c] += wt * p[c] / 8.0);
+                                        }
+                                    }
+                                    let l = luma(avg);
+                                    let want = [
+                                        128.0 + 224.0 / 255.0 * (avg[2] - l) / (2.0 * (1.0 - kb)),
+                                        128.0 + 224.0 / 255.0 * (avg[0] - l) / (2.0 * (1.0 - kr)),
+                                    ];
+                                    for (i, want) in want.into_iter().enumerate() {
+                                        let got = f64::from(uv[r * w + 2 * k + i]);
+                                        assert!(
+                                            (got - want).abs() <= 0.52,
+                                            "{name} w {w} h {h} left {left} fill {fill}: chroma ({k},{r}) plane {i} {got} vs {want}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -572,6 +572,86 @@ mod tests {
         assert!(near(y, &[63]) && near(uv, &[102, 240]), "{:?} {:?}", &y[..2], &uv[..2]);
     }
 
+    /// The conversion against BT.601-to-BT.709 written out in f64 (decode to RGB, re-encode), for widths that are
+    /// not SIMD multiples, odd heights (the last chroma row pairs with itself) and bytes of 0 and 255. The result is
+    /// clamped to 0..=255 at the end only. Tolerance 0.51: one rounding to an integer (0.5) plus the 16-bit weights (measured worst 0.5009).
+    #[test]
+    fn yuy2_matches_the_bt601_to_bt709_formula_for_any_size_and_extreme_input() {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 24) as u8
+        };
+        // (Y, Cb, Cr) of BT.601 limited range as BT.709 limited range, without rounding.
+        let to709 = |y: f64, cb: f64, cr: f64| {
+            let (y, pb, pr) = ((y - 16.0) * 255.0 / 219.0, (cb - 128.0) * 255.0 / 224.0, (cr - 128.0) * 255.0 / 224.0);
+            let (r, b) = (y + 2.0 * (1.0 - 0.299) * pr, y + 2.0 * (1.0 - 0.114) * pb);
+            let g = (y - 0.299 * r - 0.114 * b) / 0.587;
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            [
+                16.0 + 219.0 / 255.0 * y,
+                128.0 + 224.0 / 255.0 * (b - y) / (2.0 * (1.0 - 0.0722)),
+                128.0 + 224.0 / 255.0 * (r - y) / (2.0 * (1.0 - 0.2126)),
+            ]
+        };
+        for w in [2usize, 4, 6, 18, 34, 66, 130] {
+            for h in [1usize, 2, 3, 5, 6, 7] {
+                for fill in 0..4 {
+                    let stride = w * 2 + 2 * usize::from(next() % 3);
+                    let data: Vec<u8> = (0..stride * h)
+                        .map(|_| match fill {
+                            0 => next(),
+                            1 => [0, 255][usize::from(next() & 1)],
+                            2 => 0,
+                            _ => 255,
+                        })
+                        .collect();
+                    let view = FrameView {
+                        format: PixelFormat::Yuy2,
+                        w: w as u32,
+                        h: h as u32,
+                        stride,
+                        data: &data,
+                        dirty: &[],
+                    };
+                    let mut out = Vec::new();
+                    yuy2_to_nv12(&view, &mut out);
+                    assert_eq!(out.len(), w * (h + h.div_ceil(2)));
+                    let at = |r: usize, i: usize| f64::from(data[r * stride + i]);
+                    for r in 0..h {
+                        for x in 0..w {
+                            let (cb, cr) = (at(r, x / 2 * 4 + 1), at(r, x / 2 * 4 + 3));
+                            let want = to709(at(r, 2 * x), cb, cr)[0].clamp(0.0, 255.0);
+                            let err = (f64::from(out[r * w + x]) - want).abs();
+                            assert!(
+                                err <= 0.51,
+                                "w {w} h {h} fill {fill}: luma ({x},{r}) {} vs {want}",
+                                out[r * w + x]
+                            );
+                        }
+                    }
+                    for r in 0..h.div_ceil(2) {
+                        let below = (2 * r + 1).min(h - 1);
+                        for k in 0..w / 2 {
+                            let avg = |i: usize| (at(2 * r, k * 4 + i) + at(below, k * 4 + i)) / 2.0;
+                            let want = to709(16.0, avg(1), avg(3));
+                            for i in 0..2 {
+                                let got = f64::from(out[w * h + r * w + 2 * k + i]);
+                                let want = want[1 + i].clamp(0.0, 255.0);
+                                assert!(
+                                    (got - want).abs() <= 0.51,
+                                    "w {w} h {h} fill {fill}: chroma ({k},{r}) plane {i} {got} vs {want}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn mirror_flips_and_pan_moves_the_visible_part() {
         // Left half red, right half blue.
