@@ -113,6 +113,8 @@ pub struct CameraRenderer {
     over: Vec<u8>,
     /// Reused once the layer handed out last has been dropped.
     sprite: Arc<Image>,
+    /// The picture before last: the compositor holds the last one until it uploads the next.
+    spare: Arc<Image>,
     scratch: Scratch,
     /// Temporal noise reduction of the camera picture; see [`denoise`].
     denoise: bool,
@@ -149,6 +151,7 @@ impl CameraRenderer {
             clip: Vec::new(),
             over: Vec::new(),
             sprite: Arc::new(Image { w: 0, h: 0, data: Vec::new() }),
+            spare: Arc::new(Image { w: 0, h: 0, data: Vec::new() }),
             scratch: Scratch::default(),
             denoise: false,
         }
@@ -226,6 +229,9 @@ impl CameraRenderer {
         let x = (inside(l.center.0 * ow, w as f32, ow) - w as f32 / 2.0).round() as i32;
         let y = (inside(l.center.1 * oh, h as f32, oh) - h as f32 / 2.0).round() as i32;
 
+        if Arc::get_mut(&mut self.sprite).is_none() {
+            std::mem::swap(&mut self.sprite, &mut self.spare);
+        }
         if Arc::get_mut(&mut self.sprite).is_none_or(|i| (i.w as usize, i.h as usize) != (w, h)) {
             self.sprite = Arc::new(Image { w: w as u32, h: h as u32, data: vec![0; w * h * 4] });
         }
@@ -491,6 +497,22 @@ mod tests {
             assert!(pixel(&layer, 90, 90).iter().all(|&v| v >= 254), "{:?} {:?}", camera.format, pixel(&layer, 90, 90));
             assert_eq!(pixel(&layer, 0, 0), [0; 4]);
         }
+    }
+
+    #[test]
+    fn a_picture_the_compositor_still_holds_is_not_drawn_into_and_the_other_buffer_is_reused() {
+        let data = [255; 64 * 48 * 4];
+        let camera = view(PixelFormat::Bgra, (64, 48), &data);
+        let mut r = renderer(&base());
+        let held = r.render(&camera).unwrap();
+        let first = Arc::as_ptr(&held.image);
+        let next = r.render(&camera).unwrap();
+        assert!(!Arc::ptr_eq(&held.image, &next.image), "a held picture was drawn into");
+        drop(held);
+        // Takes the freed block, so a buffer allocated now cannot land on the old address by chance.
+        let _squat = vec![1u8; 180 * 180 * 4];
+        let third = r.render(&camera).unwrap();
+        assert_eq!(Arc::as_ptr(&third.image), first, "a new buffer was allocated");
     }
 
     #[test]
