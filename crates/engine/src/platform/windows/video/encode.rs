@@ -52,6 +52,7 @@ const BT709: u32 = 1;
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
 const NVIDIA: u32 = 0x10DE;
+const AMD: u32 = 0x1002;
 /// The quantiser change over the camera: -6 gave the camera +5.6 dB at +37 % bytes on NVIDIA (noise sprite, compression.md 9.2).
 const CAMERA_DELTA: i32 = -6;
 
@@ -321,7 +322,11 @@ impl Encoder {
             set(&codec, &CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32).is_ok();
         // Best effort: the encoders differ in which of these they know, and all default to something usable.
         let _ = set(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0u32);
-        let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
+        // Not on AMD: there it caps 720p at about 35 frames a second (each frame waits for the one before)
+        // and leaves the bytes unchanged (docs/research/windows.md).
+        if gpu.is_none_or(|g| g.vendor != AMD) {
+            let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
+        }
         if format == VideoCodec::H264 {
             let _ = set(&codec, &CODECAPI_AVEncH264CABACEnable, true);
         }
