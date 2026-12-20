@@ -397,12 +397,10 @@ impl CpuCapture for SckCapture {
             }
             slot.fresh = false;
             std::mem::swap(&mut slot.pixels, &mut self.spare);
+            slot.take_damage(&mut self.dirty);
             (slot.size, slot.stride)
         };
-        // shortcut: the listed rectangles only size the change on the NV12 surface path. Converting only them here
-        // would leave old parts in the picture if their unit on a Retina or scaled screen is not pixels; use them once
-        // measured on a Mac.
-        let (data, dirty) = (&self.spare[..], &[][..]);
+        let (data, dirty) = (&self.spare[..], &self.dirty[..]);
         lend(FrameView { format: PixelFormat::Bgra, w: size.0, h: size.1, stride, data, dirty });
         Ok(true)
     }
@@ -473,8 +471,9 @@ fn frame_info(sample: &CMSampleBuffer) -> Option<objc2_core_foundation::CFRetain
 }
 
 /// The rectangles ScreenCaptureKit lists as changed since the previous frame, cut to the picture of `size`. Empty
-/// when the frame lists none or one that cannot be read, which counts as all of it. The attachment exists since
-/// macOS 12.3 and its unit and origin have not been measured on a Mac (see `damage_rect`).
+/// when the frame lists none or one that cannot be read, which counts as all of it. Measured on a hosted Mac (scale 1,
+/// `listed_rect_units`): they are in the delivered picture's pixels, follow its scaling, start at the region's corner
+/// and are cut to it; the first frame lists one empty rectangle.
 fn dirty_rects(sample: &CMSampleBuffer, size: (u32, u32)) -> Vec<Rect> {
     let listed = listed_rects(sample).unwrap_or_default();
     listed.iter().filter_map(|r| damage_rect((r.origin.x, r.origin.y, r.size.width, r.size.height), size)).collect()

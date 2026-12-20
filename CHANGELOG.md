@@ -17,7 +17,8 @@ Not yet released; details and measurements are in docs/PROGRESS.md.
 - Linux: Wayland DMA-BUF capture straight into VA-API; NVENC long-term references; refuses NVIDIA
   drivers older than NVENC API 11.1 instead of failing later; opt-in global shortcuts through the portal.
 - macOS: NV12 capture surfaces go to VideoToolbox without a copy; overlays are blended into one pooled copy;
-  ScreenCaptureKit's dirty rectangles size the change on that path (not yet measured on a Mac).
+  ScreenCaptureKit's dirty rectangles size the change and, on the BGRA path, limit conversion to the changed
+  parts (unit and origin measured on a hosted Mac at scale 1).
 - Linux: overlays stay on the Wayland DMA-BUF GPU path.
 - AV1 records screens up to 8192 pixels wide; H.264 stays at 4096.
 - Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the

@@ -61,7 +61,7 @@ configuration flags. A scratch probe (`CheckFeatureSupport`, not part of OPR) fo
 | Windows | WGC `DirtyRegionMode::ReportOnly` (whole picture still rendered), up to 64 rectangles merged across skipped frames, cut to the crop | the copy into OPR's own texture when the pool surface cannot be sampled (changed boxes only, a full recopy every `REFRESH`); the change area |
 | Linux X11 | XDamage | CPU conversion of dirty rectangles only; change area |
 | Linux Wayland | PipeWire `SPA_META_VideoDamage` (16 rectangles), periodic full copy | copy and conversion; change area |
-| macOS | `SCStreamFrameInfoDirtyRects`, read as pixels (unit not measured on a Mac) | change area on the NV12 surface path only; the BGRA path converts the whole picture until the unit is measured |
+| macOS | `SCStreamFrameInfoDirtyRects`: measured on a hosted Mac (scale 1) to be in the delivered picture's pixels, scaled with it and relative to a region; a Retina display is not measured | change area on the NV12 surface path; CPU conversion of changed rectangles only on the BGRA path, full conversion every 5 s |
 
 The change area feeds the scheduler ([schedule.rs](../../crates/engine/src/schedule.rs): a small change can take a
 finer quantiser) and the long-term references (above). The windows.md measurement still holds for a dirty-region GPU
