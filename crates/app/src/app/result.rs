@@ -120,20 +120,23 @@ impl App {
         self.toast("Cutting…", false);
         thread::spawn(move || {
             let cut = mp4::trim(&src, &out, t0, t1);
-            if cut.is_ok() && files::pointer_log(&src).exists() {
+            // The pointer log follows the start the video really has.
+            if let (Ok((from, to)), true) = (&cut, files::pointer_log(&src).exists()) {
                 let log = opr_engine::pointer::trim(
                     &files::pointer_log(&src),
                     &files::pointer_log(&out),
-                    t0 / 1_000_000,
-                    t1 / 1_000_000,
+                    from / 1_000_000,
+                    to / 1_000_000,
                 );
                 drop(log); // the cut video stands without its log
             }
             on_ui(move |app| match cut {
-                Ok(()) => {
-                    let duration = length
-                        .map(|d| Duration::from_nanos(u64::try_from(t1.min(d.as_nanos() as i64) - t0).unwrap_or(0)));
-                    app.show_result(Done { files: vec![out], duration, notice: None, recovered: false });
+                Ok((from, to)) => {
+                    let duration = length.map(|_| Duration::from_nanos(u64::try_from(to - from).unwrap_or(0)));
+                    let notice = (clock(from) != clock(t0)).then(|| {
+                        format!("The cut starts at {}, the first clean point after {}.", clock(from), clock(t0))
+                    });
+                    app.show_result(Done { files: vec![out], duration, notice, recovered: false });
                 }
                 Err(e) => app.toast(&e.to_string(), true),
             });
@@ -176,6 +179,16 @@ impl App {
                 }
             });
         });
+    }
+}
+
+/// Nanoseconds as "1:30" or "1:01:30", to the nearest second.
+fn clock(ns: i64) -> String {
+    let s = (ns.max(0) + 500_000_000) / 1_000_000_000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
     }
 }
 

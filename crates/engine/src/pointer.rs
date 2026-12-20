@@ -135,7 +135,7 @@ impl Pointer {
 /// and the pointer position in force at `from_ms` come first. A button held at the cut shows as down at its next change.
 pub fn trim(src: &Path, dst: &Path, from_ms: i64, to_ms: i64) -> io::Result<()> {
     let text = std::fs::read_to_string(src)?;
-    let mut out = BufWriter::new(File::create(dst)?);
+    let mut out = BufWriter::new(File::create_new(dst)?); // never overwrites
     writeln!(out, "t_ms,event,x,y")?;
     // The size and the pointer position in force at the cut come first.
     let (mut size, mut at, mut head) = (None, None, true);

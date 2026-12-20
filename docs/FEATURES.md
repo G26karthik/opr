@@ -14,7 +14,7 @@ The check column says how far a development feature was checked. Details and num
 | Linux AppImages (VA-API, NVENC, OpenH264) | Released in 0.1.2 (first Linux release) | Virtual machines only |
 | "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
 | Instant replay of the last 30 seconds (Settings, off; not on Wayland) | In development | One Windows recording; shortcut and switch not driven end to end |
-| Cut: trim a recording without re-encoding (button on the result screen) | In development | Unit and file tests; layout not checked by eye |
+| Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time and the result screen shows the actual start | In development | Unit and file tests; layout not checked by eye |
 | Separate tracks for microphone and system sound (off) | In development | Windows; Linux (Opus) not run |
 | Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | In development | Fake camera in tests; no real camera |
 | Click zoom and pointer log (off; zoom on Windows only) | In development | Tests and a Windows run; zoom not checked by eye in a live recording |

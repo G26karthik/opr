@@ -773,53 +773,124 @@ fn rescale(v: u64, from: u64, to: u64) -> u64 {
     ((u128::from(v) * u128::from(to) + u128::from(from) / 2) / u128::from(from)) as u64
 }
 
-#[test]
-fn trim_keeps_the_cut_from_the_key_frame_before_it_and_hides_the_lead_in() {
-    let clip = clip();
-    let src = finished("trim-src.mp4", &clip);
-    let (out, again) = (dir().join("trim-out.mp4"), dir().join("trim-again.mp4"));
-    let _ = (fs::remove_file(&out), fs::remove_file(&again));
-    let n = clip.video.len();
-    let dts = |i: usize| if i == 0 { 0 } else { ticks(pts(i)) };
-    // From 3 ms before frame n/2 to frame n-3.
-    let (t0, t1) = (pts(n / 2) - 3_000_000, pts(n - 3));
-    trim(&src, &out, t0, t1).unwrap();
+fn dts(i: usize) -> u64 {
+    if i == 0 { 0 } else { ticks(pts(i)) }
+}
 
-    let m0 = ticks(t0);
-    let first = (0..n).rev().find(|&i| clip.video[i].1 && dts(i) <= m0).unwrap();
-    let last = n - 3; // frames before the end of the cut
+/// Like `finished`, with the audio three times as a recording with a microphone and system sound has it
+/// (the second and third a little shorter).
+fn finished3(name: &str, clip: &Clip) -> PathBuf {
+    let path = dir().join(name);
+    let _ = fs::remove_file(&path);
+    let track =
+        || AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
+    let video = VideoTrack { w: 96, h: 64, codec: Default::default() };
+    let mut w = Mp4Writer::create(&path, video, vec![track(), track(), track()]).unwrap();
+    let (n, mut next) = (clip.audio.len(), 0);
+    let lens = [n, n - 10, n - 20];
+    for (i, (data, key)) in clip.video.iter().enumerate() {
+        while next < n && (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i) {
+            (0..3).filter(|&k| next < lens[k]).for_each(|k| w.audio(k, &clip.audio[next]).unwrap());
+            next += 1;
+        }
+        w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+    }
+    (0..3).for_each(|k| clip.audio[next.min(lens[k])..lens[k]].iter().for_each(|p| w.audio(k, p).unwrap()));
+    w.finish(duration(clip)).unwrap();
+    path
+}
+
+/// What a cut must satisfy from its sample tables alone, whatever its edit lists say: the video starts on a
+/// key frame at or after `start_ns`, no audio packet of any track starts before it, and the audio starts
+/// with the video (less than one packet late). Returns the index of the first video frame.
+fn assert_clean_cut(out: &Path, clip: &Clip, start_ns: i64, audio_tracks: usize) -> usize {
+    let m = parse(out);
+    assert_eq!(m.tracks.len(), 1 + audio_tracks);
+    let v = &m.tracks[0];
+    let first = (0..clip.video.len()).find(|&i| read(out, v.at[0].0, v.at[0].1) == clip.samples[i]).unwrap();
+    assert!(clip.video[first].1 && v.sync.first() == Some(&1), "the cut starts on a key frame");
+    assert!(dts(first) >= ticks(start_ns), "the video starts at frame {first}, before the cut");
+    for (i, &(at, size)) in v.at.iter().enumerate() {
+        assert_eq!(read(out, at, size), clip.samples[first + i], "frame {}", first + i);
+    }
+    let priming = u64::from(PRIMING);
+    let wanted = priming + rescale(ticks(start_ns), 90_000, 48_000);
+    let video_start = priming + rescale(dts(first), 90_000, 48_000);
+    for (k, a) in m.tracks[1..].iter().enumerate() {
+        let j0 = (0..clip.audio.len()).find(|&j| read(out, a.at[0].0, a.at[0].1) == clip.audio[j]).unwrap();
+        for (i, &(at, size)) in a.at.iter().enumerate() {
+            assert_eq!(read(out, at, size), clip.audio[j0 + i], "track {k} packet {}", j0 + i);
+        }
+        assert!(j0 as u64 * 1024 >= wanted, "track {k}: packet {j0} starts before the cut");
+        let skip = a.edit.unwrap().1;
+        let heard = j0 as u64 * 1024 + skip;
+        assert!(skip < 2 * priming, "track {k}: {skip} samples of lead-in");
+        assert!(
+            heard >= video_start && heard - video_start < 1024,
+            "track {k}: audio at {heard}, video at {video_start}"
+        );
+    }
+    first
+}
+
+#[test]
+fn trim_starts_at_the_first_key_frame_at_or_after_the_cut_and_keeps_nothing_before_it() {
+    let clip = clip();
+    let src = finished3("trim-src.mp4", &clip);
+    let (out, exact, again) = (dir().join("trim-out.mp4"), dir().join("trim-exact.mp4"), dir().join("trim-again.mp4"));
+    let _ = (fs::remove_file(&out), fs::remove_file(&exact), fs::remove_file(&again));
+    let n = clip.video.len();
+    let keys: Vec<usize> = (0..n).filter(|&i| clip.video[i].1).collect();
+    assert!(keys.len() >= 3 && keys[1] > keys[0] + 1, "the clip needs key frames to cut between: {keys:?}");
+    // From the frame after the first key frame, so the second one is the start, to frame n-3.
+    let (t0, t1) = (pts(keys[0] + 1), pts(n - 3));
+    let (start, end) = trim(&src, &out, t0, t1).unwrap();
+    assert_eq!((ticks(start), ticks(end)), (dts(keys[1]), dts(n - 3)), "the actual start and end");
+    assert!(start >= t0);
+
+    let first = assert_clean_cut(&out, &clip, t0, 3);
+    assert_eq!(first, keys[1]);
     let mp4 = parse(&out);
     let v = &mp4.tracks[0];
-    assert_eq!(v.at.len(), last - first);
-    for (i, &(at, size)) in v.at.iter().enumerate() {
-        assert_eq!(read(&out, at, size), clip.samples[first + i], "frame {}", first + i);
-    }
-    assert_eq!(v.sync.first(), Some(&1));
-    let skip = m0 - dts(first);
-    assert_eq!(v.edit, Some((dts(last) - m0, skip)));
-
-    let a = &mp4.tracks[1];
-    let priming = u64::from(PRIMING);
-    let a0 = priming + rescale(m0, 90_000, 48_000);
-    let from = (a0 - priming) as usize / 1024; // one packet before the one holding the cut
-    let to = (rescale(dts(last), 90_000, 48_000) + priming).div_ceil(1024).min(clip.audio.len() as u64) as usize;
-    assert_eq!(a.edit.unwrap().1, a0 - from as u64 * 1024);
-    assert_eq!(a.at.len(), to - from);
-    for (i, &(at, size)) in a.at.iter().enumerate() {
-        assert_eq!(read(&out, at, size), clip.audio[from + i], "packet {}", from + i);
+    assert_eq!(v.at.len(), n - 3 - first, "no frame after the one the end falls in");
+    assert_eq!(v.edit, None, "no lead-in to hide");
+    assert_eq!(v.deltas.iter().map(|&d| u64::from(d)).sum::<u64>(), dts(n - 3) - dts(first));
+    let end_audio = u64::from(PRIMING) + rescale(dts(n - 3), 90_000, 48_000);
+    for (k, a) in mp4.tracks[1..].iter().enumerate() {
+        let j0 = (0..clip.audio.len()).find(|&j| read(&out, a.at[0].0, a.at[0].1) == clip.audio[j]).unwrap();
+        assert!(((j0 + a.at.len() - 1) * 1024) as u64 <= end_audio, "track {k} runs past the end");
+        assert!(a.at.len() >= 2);
     }
     assert!(!recover(&out).unwrap(), "a cut file reads as finished");
     if let Some(d) = probe(&out, "v:0", "stream=start_time,duration") {
         let (start, len) = (d[0][0].parse::<f64>().unwrap(), d[0][1].parse::<f64>().unwrap());
-        assert!(start.abs() < 0.002 && (len - (t1 - t0) as f64 / 1e9).abs() < 0.03, "{d:?}");
+        assert!(start.abs() < 0.002 && (len - (dts(n - 3) - dts(first)) as f64 / 90_000.0).abs() < 0.03, "{d:?}");
+        for stream in ["a:0", "a:1", "a:2"] {
+            let a = probe(&out, stream, "stream=start_time").unwrap()[0][0].parse::<f64>().unwrap();
+            assert!((-0.002..0.03).contains(&a), "{stream} starts at {a} s, the video at 0");
+        }
         assert_eq!(decode_errors(&out), "");
     }
 
-    // Cutting a cut keeps the hidden lead-in.
-    trim(&out, &again, 0, i64::MAX / 2).unwrap();
+    // A start that is a key frame stays there.
+    let (start, _) = trim(&src, &exact, pts(keys[1]), t1).unwrap();
+    assert_eq!(ticks(start), dts(keys[1]));
+    assert_eq!(assert_clean_cut(&exact, &clip, pts(keys[1]), 3), keys[1]);
+
+    // Cutting a cut never brings anything back: the video is the same, no audio from before comes with it.
+    let (start, _) = trim(&out, &again, 0, i64::MAX / 2).unwrap();
+    assert_eq!(start, 0);
     let twice = parse(&again);
     assert_eq!((twice.tracks[0].at.len(), twice.tracks[0].edit), (v.at.len(), v.edit));
-    assert_eq!(twice.tracks[1].edit, a.edit);
+    for (a, b) in mp4.tracks[1..].iter().zip(&twice.tracks[1..]) {
+        assert!(b.at.len() <= a.at.len() && !b.at.is_empty());
+        let (last, first) = (a.at.len() - 1, a.at.len() - b.at.len());
+        assert_eq!(read(&again, b.at[0].0, b.at[0].1), read(&out, a.at[first].0, a.at[first].1));
+        assert_eq!(
+            read(&again, b.at[b.at.len() - 1].0, b.at[b.at.len() - 1].1),
+            read(&out, a.at[last].0, a.at[last].1)
+        );
+    }
 }
 
 #[test]
@@ -831,6 +902,10 @@ fn trim_refuses_unfinished_files_and_empty_cuts_and_leaves_nothing_behind() {
     assert!(trim(&broken, &out, 0, 1_000_000_000).is_err());
     assert!(trim(&src, &out, 500_000_000, 500_000_000).is_err());
     assert!(trim(&src, &out, duration(&clip) + 1_000_000_000, i64::MAX / 2).is_err());
+    // After the last key frame there is no clean place to start.
+    let last_key = (0..clip.video.len()).rfind(|&i| clip.video[i].1).unwrap();
+    let why = trim(&src, &out, pts(last_key) + 1_000_000, duration(&clip)).unwrap_err().to_string();
+    assert!(why.contains("clean starting point"), "{why}");
     assert!(!out.exists());
     assert!(trim(&src, &src, 0, 1_000_000_000).is_err(), "never overwrites");
 }

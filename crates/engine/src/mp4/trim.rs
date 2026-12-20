@@ -1,7 +1,8 @@
-//! Cuts a finished recording without encoding again. Video starts at the key frame before the cut and an
-//! edit list hides the frames up to the cut, so the cut is exact to the frame. Audio keeps the packets its
-//! decoder needs before the cut and hides them the same way. The input is checked like `recover` checks
-//! its input: every size and offset is bounded by the file before it is used.
+//! Cuts a finished recording without encoding again. Video starts at the first key frame at or after the
+//! cut, so the cut moves forward by up to one key frame distance but the file holds nothing from before it.
+//! Audio keeps the packets from the cut on, plus the one packet the decoder needs before the new start when
+//! that packet also starts at or after the cut; an edit list hides that packet. The input is checked like
+//! `recover` checks its input: every size and offset is bounded by the file before it is used.
 
 use super::{
     boxes::{self, FTYP_LEN, Kind, MOVIE_SCALE, Track, rescale},
@@ -39,18 +40,19 @@ fn unfit(why: &'static str) -> Error {
     Error::platform("trim", why)
 }
 
-/// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The end moves to the
-/// end of the frame it falls in. Nothing is left at `output` when this fails.
-pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<()> {
+/// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The start moves
+/// forward to the first key frame at or after it, the end to the end of the frame it falls in. Returns the
+/// start and end used, in ns on the timeline of `input`. Nothing is left at `output` when this fails.
+pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<(i64, i64)> {
     let mut f = File::open(input)?;
     let sources = sources(&mut f)?;
-    let (tracks, kept, ticks) = cut(sources, start_ns, end_ns)?;
+    let (tracks, kept, ticks, span) = cut(sources, start_ns, end_ns)?;
     let out = File::create_new(output)?; // never overwrites
     let done = write(&mut f, out, &tracks, &kept, ticks);
     if done.is_err() {
         let _ = fs::remove_file(output);
     }
-    done
+    done.map(|()| span)
 }
 
 fn sources(f: &mut File) -> Result<Vec<Source>> {
@@ -181,8 +183,9 @@ fn preroll(t: &Track) -> u64 {
     if t.entry.get(4..8) == Some(b"Opus") { u64::from(t.scale) * 80 / 1000 } else { 1024 }
 }
 
-/// The tracks of the cut, their samples, and its duration in movie time.
-fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, Vec<Vec<Item>>, u64)> {
+/// The tracks of the cut, their samples, its duration in movie time, and its start and end in ns.
+#[allow(clippy::type_complexity)]
+fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, Vec<Vec<Item>>, u64, (i64, i64))> {
     let v = &sources[0];
     let total = v.items.last().map_or(0, |s| s.dts + u64::from(s.dur));
     let m0 = v.start + units(start_ns, v.track.scale);
@@ -190,30 +193,38 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
     if m0 >= m1 {
         return Err(unfit("the part to keep is empty"));
     }
-    let first = v.items.iter().rposition(|s| s.key && s.dts <= m0).ok_or_else(|| unfit("the file is damaged"))?;
     let end = v.items.partition_point(|s| s.dts < m1);
+    let first = v.items[..end]
+        .iter()
+        .position(|s| s.key && s.dts >= m0)
+        .ok_or_else(|| unfit("the cut has no clean starting point: choose an earlier start or a later end"))?;
     let video_end = v.items[end - 1].dts + u64::from(v.items[end - 1].dur);
-    let skip = u32::try_from(m0 - v.items[first].dts).map_err(|_| unfit("the key frames are too far apart"))?;
-    let (t0, t1) = (m0 - v.start, video_end - v.start);
+    let (t0, t1) = (v.items[first].dts - v.start, video_end - v.start);
     let ticks = rescale(t1 - t0, v.track.scale, MOVIE_SCALE);
     let vscale = v.track.scale;
+    let span = |t| i64::try_from(rescale(t, vscale, 1_000_000_000)).unwrap_or(i64::MAX);
 
     let (mut tracks, mut kept) = (Vec::new(), Vec::new());
     for (i, s) in sources.into_iter().enumerate() {
         let mut track = s.track;
         let items = if let Kind::Video { w, h, .. } = track.kind {
-            track.kind = Kind::Video { w, h, skip };
+            track.kind = Kind::Video { w, h, skip: 0 };
             s.items[first..end].to_vec()
         } else {
             let a0 = s.start + rescale(t0, vscale, track.scale);
             let a1 = s.start + rescale(t1, vscale, track.scale);
-            let from = s.items.partition_point(|x| x.dts <= a0.saturating_sub(preroll(&track))).saturating_sub(1);
+            // Nothing before the requested start, not even the decoder's lead-in. The packet that holds the
+            // new start may begin before it and is then left out: the audio starts less than one packet late.
+            let wanted = s.start + units(start_ns, track.scale);
+            let lead = s.items.partition_point(|x| x.dts <= a0.saturating_sub(preroll(&track))).saturating_sub(1);
+            let from = lead.max(s.items.partition_point(|x| x.dts < wanted));
             let to = s.items.partition_point(|x| x.dts < a1);
             // Audio that ended before the cut.
             if from >= to || s.items[to - 1].dts + u64::from(s.items[to - 1].dur) <= a0 {
                 continue;
             }
-            let priming = u32::try_from(a0 - s.items[from].dts).map_err(|_| unfit("the file is damaged"))?;
+            let priming =
+                u32::try_from(a0.saturating_sub(s.items[from].dts)).map_err(|_| unfit("the file is damaged"))?;
             track.kind = Kind::Audio { priming };
             s.items[from..to].to_vec()
         };
@@ -221,7 +232,7 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
         tracks.push(track);
         kept.push(items);
     }
-    Ok((tracks, kept, ticks))
+    Ok((tracks, kept, ticks, (span(t0), span(t1))))
 }
 
 /// Writes `ftyp | mdat | moov` like a finished recording, with the tracks interleaved in chunks of about a second.
