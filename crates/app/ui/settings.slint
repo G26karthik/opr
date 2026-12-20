@@ -247,7 +247,7 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Save the camera to its own file";
-                help: "Records the camera at full size to a separate .camera.mp4 file next to the recording, instead of drawing it into the picture, so you can place it later in an editor. Applies to the next recording.";
+                help: "Records the camera at full size to a separate .camera.mp4 file next to the recording, instead of drawing it into the picture, so you can place it later in an editor. Hiding the camera with the toolbar button makes it black in this file too. Applies to the next recording.";
                 Switch { label: "Save the camera to its own file"; checked <=> State.camera-file; cross-axis-self-alignment: center; toggled => { State.edited(Field.camera-file); } }
             }
             if !State.portal: Row {

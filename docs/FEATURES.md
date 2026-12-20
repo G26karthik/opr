@@ -16,7 +16,7 @@ The check column says how far a development feature was checked. Details and num
 | Instant replay of the last 30 seconds (Settings, off; not on Wayland) | In development | One Windows recording; shortcut and switch not driven end to end |
 | Cut: trim a recording without re-encoding (button on the result screen) | In development | Unit and file tests; layout not checked by eye |
 | Separate tracks for microphone and system sound (off) | In development | Windows; Linux (Opus) not run |
-| Separate camera file at the camera's own size (off) | In development | Fake camera in tests; no real camera |
+| Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | In development | Fake camera in tests; no real camera |
 | Click zoom and pointer log (off; zoom on Windows only) | In development | Tests and a Windows run; zoom not checked by eye in a live recording |
 | AV1 (off; only when the graphics chip has a hardware AV1 encoder, Windows) | In development | One AMD laptop |
 | Reduce echo from the speakers (Windows, off) | In development | Accepted by Windows; how much echo it removes was not measured |

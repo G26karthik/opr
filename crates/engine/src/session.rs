@@ -8,6 +8,7 @@ use crate::{
     Error, Result,
     audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
     camera::{CameraFeed, CameraLayout, CameraRenderer},
+    frame::PixelFormat,
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
     pointer::Pointer,
@@ -15,7 +16,7 @@ use crate::{
     schedule::Scheduler,
     soft::SoftwarePath,
     timeline::{SECOND, Timeline},
-    video::{Camera, Change, Nv12Encoder, VideoPacket, VideoPath, merge},
+    video::{Camera, CameraFrame, Change, Nv12Encoder, VideoPacket, VideoPath, merge},
     zoom::Zoom,
 };
 use std::{
@@ -759,6 +760,22 @@ fn record_camera(
     }
 }
 
+/// The camera as its own file sees it: black while the layout is hidden, so that hiding the camera removes it from
+/// this file as it does from the screen. The picture number carries the state, so that a change shows at once.
+struct Blackout {
+    camera: Arc<dyn Camera>,
+    hidden: AtomicBool,
+    black: Arc<CameraFrame>,
+}
+
+impl Camera for Blackout {
+    fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+        let (version, picture) = self.camera.latest()?;
+        let hidden = self.hidden.load(Relaxed);
+        Some((version << 1 | hidden as u64, if hidden { self.black.clone() } else { picture }))
+    }
+}
+
 fn write_camera(
     shared: &Shared,
     camera: Arc<dyn Camera>,
@@ -782,7 +799,15 @@ fn write_camera(
     };
     let encoder = open_encoder((w, h))?;
     *lock(&shared.camera_backend) = encoder.name();
-    let mut video = SoftwarePath::new(CameraFeed::new(camera, (w, h)), encoder, w, h);
+    let black = Arc::new(CameraFrame {
+        format: PixelFormat::Bgra,
+        w,
+        h,
+        stride: w as usize * 4,
+        data: vec![0; w as usize * h as usize * 4],
+    });
+    let camera = Arc::new(Blackout { camera, hidden: AtomicBool::new(false), black });
+    let mut video = SoftwarePath::new(CameraFeed::new(camera.clone(), (w, h)), encoder, w, h);
     let track = VideoTrack { w, h, codec: video.codec() };
     let mut mp4 = None;
     let spent = Cell::new(0);
@@ -810,6 +835,8 @@ fn write_camera(
                 ));
                 break;
             }
+            let hidden = !lock(&shared.layout).1.visible;
+            camera.hidden.store(hidden, Relaxed);
             let picture = video.update()?;
             if picture.is_some() {
                 (picture_at, silent) = (now, false);
@@ -822,6 +849,10 @@ fn write_camera(
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
             // Nothing before the first picture: the file starts with it.
             if pts <= last || (last == i64::MIN && changed.is_none()) {
+                continue;
+            }
+            // Hidden since the picture was taken: it is not written; the next round takes a black one.
+            if !hidden && !lock(&shared.layout).1.visible {
                 continue;
             }
             if let Some(hint) = scheduler.tick(pts, changed, false) {
@@ -1135,15 +1166,18 @@ mod tests {
     struct Fixture {
         fail_at: usize,
         times: Arc<Mutex<Vec<i64>>>,
+        /// The first luma byte of every frame, parallel to `times`: the camera pictures are one flat grey.
+        lumas: Arc<Mutex<Vec<u8>>>,
     }
 
     impl Nv12Encoder for Fixture {
-        fn encode(&mut self, _: &Nv12, pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+        fn encode(&mut self, picture: &Nv12, pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
             let mut times = lock(&self.times);
             if times.len() == self.fail_at {
                 return Err(Error::platform("The encoder", "broke"));
             }
             times.push(pts);
+            lock(&self.lumas).push(picture.data[0]);
             sink(VideoPacket { pts, key: true, data: key_frame() })
         }
 
@@ -1161,6 +1195,7 @@ mod tests {
         shared: Arc<Shared>,
         camera: Arc<Webcam>,
         times: Arc<Mutex<Vec<i64>>>,
+        lumas: Arc<Mutex<Vec<u8>>>,
         thread: JoinHandle<()>,
         path: PathBuf,
     }
@@ -1175,12 +1210,16 @@ mod tests {
         let camera = Arc::new(Webcam(Latest::default()));
         camera.0.publish(picture());
         let times = Arc::new(Mutex::new(Vec::new()));
+        let lumas = Arc::new(Mutex::new(Vec::new()));
         let thread = {
-            let (shared, camera, times, path) = (shared.clone(), camera.clone(), times.clone(), path.clone());
-            let open = move |_| Ok(Box::new(Fixture { fail_at, times: times.clone() }) as Box<dyn Nv12Encoder>);
+            let (shared, camera, times, lumas, path) =
+                (shared.clone(), camera.clone(), times.clone(), lumas.clone(), path.clone());
+            let open = move |_| {
+                Ok(Box::new(Fixture { fail_at, times: times.clone(), lumas: lumas.clone() }) as Box<dyn Nv12Encoder>)
+            };
             thread::spawn(move || record_camera(&shared, camera, &path, (Quality::Automatic, 30), &open, &free))
         };
-        Run { shared, camera, times, thread, path }
+        Run { shared, camera, times, lumas, thread, path }
     }
 
     fn until(done: impl Fn() -> bool) {
@@ -1261,6 +1300,39 @@ mod tests {
         assert_eq!(lock(&run.times).len(), 3);
         assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
     }
+    #[test]
+    fn a_hidden_camera_is_black_in_its_file_which_keeps_its_length_and_cadence() {
+        let run = run("hidden", usize::MAX, |_| Some(u64::MAX));
+        let media = || run.shared.clock(|t, now| t.media_time(now)).flatten().unwrap();
+        let set = |visible: bool| {
+            let mut layout = lock(&run.shared.layout);
+            *layout = (layout.0 + 1, CameraLayout { visible, ..CameraLayout::default() });
+        };
+        // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second.
+        let deliver = |ms: u64| {
+            for _ in 0..ms / 33 {
+                run.camera.0.publish(picture());
+                thread::sleep(Duration::from_millis(33));
+            }
+        };
+        deliver(300);
+        set(false);
+        let hidden_at = media();
+        deliver(700);
+        set(true);
+        let shown_at = media();
+        deliver(700);
+        run.shared.end();
+        run.thread.join().unwrap();
+        let (times, lumas) = (lock(&run.times).clone(), lock(&run.lumas).clone());
+        let frames: Vec<(i64, u8)> = times.iter().copied().zip(lumas.iter().copied()).collect();
+        let hidden: Vec<_> = frames.iter().filter(|(t, _)| *t > hidden_at && *t <= shown_at).collect();
+        assert!(hidden.len() >= 5, "the file keeps its frame rate while hidden: {}", hidden.len());
+        assert!(hidden.iter().all(|(_, y)| *y < 20), "no camera pixel after hiding: {lumas:?}");
+        assert!(frames.iter().any(|(t, y)| *t > shown_at + SECOND / 10 && *y > 100), "pictures resume when shown");
+        assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < SECOND / 4), "an even cadence: {times:?}");
+    }
+
     /// A path that falls back to the CPU after its third frame, as the DMA-BUF path does, and stops the run at frame 70.
     struct FallsBack(Arc<Shared>, usize);
 

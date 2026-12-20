@@ -9,7 +9,7 @@ Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENC
 - Recording: per-frame change information from every capture, so a still screen costs less; files are
   synced to disk every 10 seconds.
 - Instant replay: save the last 30 seconds (off by default).
-- Optional separate camera file at the camera's own size, camera noise reduction (off by default),
+- Optional separate camera file at the camera's own size (hiding the camera in the toolbar makes it black in that file too), camera noise reduction (off by default),
   click zoom that follows the pointer, and an optional pointer log.
 - Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
   optional microphone echo reduction; long-term references and camera region quality on hardware H.264,

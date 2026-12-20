@@ -21,6 +21,7 @@
 These apply to features that are not in 0.1.2 (see [FEATURES.md](FEATURES.md)).
 
 - Wayland DMA-BUF capture, VA-API region quality, macOS capture without a copy and the separate camera file were never run on real hardware or a real camera.
+- Hiding the camera during a recording blanks it in the separate camera file: the file keeps running and shows black until the camera is shown again.
 - AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
 - Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
 - The development window design was checked on Windows 11 only.
