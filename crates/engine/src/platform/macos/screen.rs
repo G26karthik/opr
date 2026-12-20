@@ -476,21 +476,25 @@ fn frame_info(sample: &CMSampleBuffer) -> Option<objc2_core_foundation::CFRetain
 /// when the frame lists none or one that cannot be read, which counts as all of it. The attachment exists since
 /// macOS 12.3 and its unit and origin have not been measured on a Mac (see `damage_rect`).
 fn dirty_rects(sample: &CMSampleBuffer, size: (u32, u32)) -> Vec<Rect> {
-    let Some(info) = frame_info(sample) else { return Vec::new() };
+    let listed = listed_rects(sample).unwrap_or_default();
+    listed.iter().filter_map(|r| damage_rect((r.origin.x, r.origin.y, r.size.width, r.size.height), size)).collect()
+}
+
+/// The rectangles as ScreenCaptureKit lists them; `None` when the frame lists none or one that cannot be read.
+fn listed_rects(sample: &CMSampleBuffer) -> Option<Vec<CGRect>> {
+    let info = frame_info(sample)?;
     // SAFETY: the dirty rectangles are stored as a CFArray under this key; its items are checked below.
     let list =
-        unsafe { info.value(SCStreamFrameInfoDirtyRects as *const _ as *const _).cast::<CFArray<CFType>>().as_ref() };
-    let mut rects = Vec::new();
-    for item in list.into_iter().flat_map(|l| (0..l.len()).map(move |i| l.get(i))) {
-        let mut r = CGRect::ZERO;
-        let dict = item.as_deref().and_then(|v| v.downcast_ref::<CFDictionary>());
-        // SAFETY: `r` is a valid pointer for the call.
-        if !dict.is_some_and(|d| unsafe { CGRectMakeWithDictionaryRepresentation(Some(d), &mut r) }) {
-            return Vec::new();
-        }
-        rects.extend(damage_rect((r.origin.x, r.origin.y, r.size.width, r.size.height), size));
-    }
-    rects
+        unsafe { info.value(SCStreamFrameInfoDirtyRects as *const _ as *const _).cast::<CFArray<CFType>>().as_ref() }?;
+    (0..list.len())
+        .map(|i| {
+            let mut r = CGRect::ZERO;
+            let item = list.get(i);
+            let dict = item.as_deref().and_then(|v| v.downcast_ref::<CFDictionary>());
+            // SAFETY: `r` is a valid pointer for the call.
+            dict.is_some_and(|d| unsafe { CGRectMakeWithDictionaryRepresentation(Some(d), &mut r) }).then_some(r)
+        })
+        .collect()
 }
 
 fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
@@ -499,4 +503,78 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     let status = unsafe { info.value(SCStreamFrameInfoStatus as *const _ as *const _) };
     let status = unsafe { status.cast::<CFNumber>().as_ref() }?;
     status.as_i64().map(|n| SCFrameStatus(n as isize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints the changed rectangles ScreenCaptureKit lists, as they come, next to the picture sizes, to settle their
+    /// unit and origin: the whole display, the display scaled to half, and its top-left quarter as a region. Needs
+    /// screen recording and something moving on screen, which the macOS recording workflow provides.
+    #[test]
+    #[ignore]
+    fn listed_rect_units() {
+        let content = sck::content().unwrap();
+        let display = unsafe { content.displays() }.firstObject().unwrap();
+        let id = unsafe { display.displayID() }.to_string();
+        let full = pixel_size(&display);
+        let points = unsafe { (display.width(), display.height()) };
+        println!("display {id}: {full:?} pixels, {points:?} points, scale {}", scale_of(&display));
+        let half = ((full.0 / 2) & !1, (full.1 / 2) & !1);
+        let quarter = Rect { x: 0, y: 0, w: half.0, h: half.1 };
+        let cases = [
+            ("display", Source::Display(id.clone()), full),
+            ("display at half size", Source::Display(id.clone()), half),
+            ("top-left quarter region", Source::Region(id, quarter), half),
+        ];
+        for (name, source, size) in cases {
+            let target = Target::resolve(&source, &content).unwrap();
+            let config = unsafe { SCStreamConfiguration::new() };
+            unsafe {
+                config.setWidth(size.0 as usize);
+                config.setHeight(size.1 as usize);
+                config.setPixelFormat(kCVPixelFormatType_32BGRA);
+                config.setMinimumFrameInterval(CMTime::new(1, 30));
+                if let Some(rect) = target.source_rect {
+                    config.setSourceRect(rect);
+                }
+            }
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = seen.clone();
+            let stream = Stream::start(
+                &target.filter,
+                &config,
+                &[(SCStreamOutputType::Screen, "opr.probe")],
+                || Error::SourceClosed,
+                move |sample, _| {
+                    if frame_status(sample) != Some(SCFrameStatus::Complete) {
+                        return;
+                    }
+                    // SAFETY: a plain read of the sample's buffer.
+                    let image = unsafe { sample.image_buffer() };
+                    let got = image.map(|i| (CVPixelBufferGetWidth(&i), CVPixelBufferGetHeight(&i)));
+                    sink.lock().unwrap().push((got, listed_rects(sample)));
+                },
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(stream);
+            let seen = seen.lock().unwrap();
+            println!("{name}: asked {size:?}, {} complete frames", seen.len());
+            let (mut right, mut bottom) = (0f64, 0f64);
+            for (i, (got, rects)) in seen.iter().enumerate() {
+                for r in rects.iter().flatten() {
+                    right = right.max(r.origin.x + r.size.width);
+                    bottom = bottom.max(r.origin.y + r.size.height);
+                }
+                if i < 4 || i + 2 > seen.len() {
+                    let list: Vec<_> =
+                        rects.iter().flatten().map(|r| (r.origin.x, r.origin.y, r.size.width, r.size.height)).collect();
+                    println!("  frame {i}: picture {got:?}, rects {list:?}");
+                }
+            }
+            println!("  furthest right {right}, furthest down {bottom}");
+        }
+    }
 }
