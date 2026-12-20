@@ -31,6 +31,9 @@ Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENC
   and only the files the recording made. Before, deleting could remove another recording's file with a look-alike name,
   rename could overwrite one, and a failed start deleted an existing pointer log or camera file. A new recording that
   needs a different name now ends in `-2`, not ` (2)`. The pointer log no longer overwrites an existing file.
+- Recovery after a crash also repairs the separate camera file, not only the recording.
+- Documentation: system sound is on by default, Restore defaults also resets AV1 and sound quality, and the
+  default shortcuts are listed.
 - Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the
   size the picture is viewed at.
 

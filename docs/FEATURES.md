@@ -33,11 +33,12 @@ The check column says how far a development feature was checked. Details and num
 
 - The screen, a window or an area that you choose.
 - The camera picture, only when you turn the camera on.
-- Your microphone and the system sound, each only when you turn it on.
+- Your microphone, only when you turn it on.
+- The system sound (what the computer plays), until you turn it off: it is on at first.
 
 Files are written to your computer only: `Videos/OPR`. OPR has no account and does not upload anything. Sharing is up to you: send the file yourself.
 The only network use is optional: on Linux, the download of Cisco's OpenH264 library, which happens only when you press Download
-(Settings can turn it off).
+(a switch in Settings stops OPR from using it).
 
 ## Status per platform
 
@@ -59,7 +60,7 @@ What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS
 
 ## Quality, resolution, frame rate and sound
 
-Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only these four.
+Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
 
 - **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
   quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;

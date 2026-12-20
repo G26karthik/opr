@@ -237,7 +237,7 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Save pointer movement and clicks next to the recording";
-                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. Nothing is written on Wayland. Applies to the next recording.";
+                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. On Wayland it holds no movement or clicks: Wayland does not give them to recorders. Applies to the next recording.";
                 Switch { label: "Save pointer movement and clicks next to the recording"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
             }
             Row {
@@ -257,7 +257,7 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Restore defaults";
-                help: "Quality, resolution, frame rate and sound only.";
+                help: "Quality, AV1, resolution, frame rate and sound quality only.";
                 Button { text: "Restore"; cross-axis-self-alignment: center; clicked => { State.restore-defaults(); } }
             }
             Row {

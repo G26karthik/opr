@@ -183,7 +183,7 @@ impl App {
     pub(super) fn recover(self: &Rc<Self>) {
         let Some(path) = self.settings.borrow().active.clone() else { return };
         thread::spawn(move || {
-            let Repaired { files, fixed, problem, again } = repair(files::parts(&path), mp4::recover);
+            let Repaired { files, fixed, problem, again } = repair_recording(&path, mp4::recover);
             on_ui(move |app| {
                 if !again {
                     app.update(|s| s.active = None);
@@ -234,6 +234,19 @@ fn seconds(text: &str, empty: i64) -> Option<i64> {
         total = total * 60.0 + v;
     }
     Some((total * 1e9).round() as i64)
+}
+
+/// Repairs the parts of a recording and its separate camera file, which is written the same way but is not a part.
+fn repair_recording(path: &Path, recover: impl Fn(&Path) -> EngineResult<bool>) -> Repaired {
+    let mut done = repair(files::parts(path), &recover);
+    let camera = files::camera_file(path);
+    if camera.exists() {
+        let c = repair(vec![camera], &recover);
+        done.fixed |= c.fixed;
+        done.again |= c.again;
+        done.problem = done.problem.or(c.problem);
+    }
+    done
 }
 
 #[derive(Debug, PartialEq)]
@@ -298,5 +311,23 @@ mod tests {
         // A full disk may have room next time.
         let full = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
         assert!(repair(vec!["good.mp4".into()], full).again);
+    }
+    #[test]
+    fn the_separate_camera_file_is_repaired_with_the_recording_but_is_not_one_of_its_parts() {
+        let dir = std::env::temp_dir().join(format!("opr-repair-camera-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.mp4");
+        let camera = files::camera_file(&path);
+        fs::write(&path, b"x").unwrap();
+        fs::write(&camera, b"x").unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let done = repair_recording(&path, |f: &Path| {
+            seen.borrow_mut().push(f.to_path_buf());
+            Ok(f == camera)
+        });
+        assert_eq!(done.files, [path.clone()]);
+        assert!(done.fixed, "a repaired camera file counts as a repair");
+        assert_eq!(*seen.borrow(), [path.clone(), camera]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -86,8 +86,9 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 In the latest release (0.1.2):
 
 - Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (asked at every start) and the Window and Area tabs are not offered.
-- Camera picture in a round or other shape. Microphone and system sound, each only when you turn it on.
-- Pause and resume. Global keyboard shortcuts (not on Wayland).
+- Camera picture in a round or other shape. Microphone (off until you turn it on) and system sound (on until you turn it off).
+- Pause and resume. Global keyboard shortcuts, changeable in Settings: Ctrl+Alt+R record and stop, Ctrl+Alt+P pause,
+  Ctrl+Alt+C camera, Ctrl+Alt+S save replay (Control+Option on a Mac; not on Wayland).
 - MP4 with H.264 video and AAC audio (Opus on Linux).
 - Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
 

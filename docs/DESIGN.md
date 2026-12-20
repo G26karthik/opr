@@ -105,7 +105,7 @@ Competitor capabilities, gaps and a ranked list of what to build next: [research
 - Timer digits sit in fixed-width cells, because Slint cannot switch on tabular figures.
 - The chips are two rows of two (Camera and Mic with a separate chevron pill, then Sound and Quality): four icon-and-label chips with chevrons did not fit 400 px without cutting the labels to "Ca...". The shortcut hint sits inside the red bar, as a chip.
 - In the countdown the shutter ring holds the red number only; the red disc would hide it.
-- The result page has Copy file, Show, Rename, Delete in a row of round icon cells, then a full-width bone "New recording" bar, so that the red record bar is never repeated for a calm action. Play lives on the stage only. Copy file's label reads "Copied" for two seconds after the click.
+- The result page has Copy file, Show, Rename, Cut, Delete in a row of round icon cells, then a full-width bone "New recording" bar, so that the red record bar is never repeated for a calm action. Play lives on the stage only. Copy file's label reads "Copied" for two seconds after the click.
 - The shape strip groups the fixed shapes, then the shapes of your own (draw, import an SVG, import a PNG frame), then the border. `</>` read as code, so the SVG import uses an arrow into a tray.
 - The shutter (floating bar only) keeps 4 px of ground between disc and ring at every size, the disc shrinks to 92% while pressed, and its focus ring sits 4 px outside the ring in the "on" tone, so that it cannot be mistaken for the ring.
 - The microphone level is a band that rises inside the filled button (lighter at the top edge), so that the button reads as "on" at silence.
