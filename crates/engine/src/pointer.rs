@@ -20,7 +20,7 @@ use crate::{
     platform::{self, Source},
 };
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, BufWriter, Write},
     path::Path,
     time::{Duration, Instant},
@@ -91,7 +91,9 @@ pub struct Pointer {
 impl Pointer {
     /// Logs to `log` when given.
     pub fn create(log: Option<&Path>, source: Source) -> Result<Self> {
-        let log = log.map(|path| Log::new(BufWriter::new(File::create(path)?))).transpose()?;
+        let log = log
+            .map(|path| Log::new(BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?)))
+            .transpose()?;
         Ok(Self { log, source, rect: None, refreshed: i64::MIN })
     }
 

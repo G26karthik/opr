@@ -22,7 +22,7 @@ pub use shell::{Awake, float_window, keep_awake, on_quit};
 
 use crate::{Error, Result};
 use objc2_core_media::{CMClock, CMTime};
-use std::{path::Path, process::Command};
+use std::{path::PathBuf, process::Command};
 
 /// Wraps an Apple object that has to cross threads. Apple's framework objects are safe to hand
 /// over as long as one thread uses them at a time, which every user of this type guarantees.
@@ -52,10 +52,18 @@ pub fn prioritize_thread() {
     unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
 }
 
-/// Puts the file itself on the pasteboard, as Finder's copy does.
-pub fn copy_file(path: &Path) -> Result<()> {
-    // The path travels as an argument, so no quoting can go wrong.
-    let script = ["on run argv", "set the clipboard to POSIX file (item 1 of argv)", "end run"];
-    let status = Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).arg(path).status()?;
+/// Puts the files themselves on the pasteboard, as Finder's copy does.
+pub fn copy_file(paths: &[PathBuf]) -> Result<()> {
+    // The paths travel as arguments, so no quoting can go wrong.
+    let script = [
+        "on run argv",
+        "set files to {}",
+        "repeat with p in argv",
+        "set end of files to POSIX file (p as text)",
+        "end repeat",
+        "set the clipboard to files",
+        "end run",
+    ];
+    let status = Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).args(paths).status()?;
     if status.success() { Ok(()) } else { Err(Error::platform("Copying the file", status)) }
 }

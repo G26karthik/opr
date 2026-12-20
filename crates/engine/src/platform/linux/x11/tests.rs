@@ -359,7 +359,7 @@ fn a_copied_file_can_be_pasted_as_a_uri_by_other_programs() {
     let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
     let file = std::env::temp_dir().join(format!("opr copy {}.mp4", std::process::id()));
     std::fs::write(&file, b"x").unwrap();
-    copy_file(&file).unwrap();
+    copy_file(std::slice::from_ref(&file)).unwrap();
     let uri = format!("file://{}", file.display().to_string().replace(' ', "%20"));
     assert_eq!(x.paste("text/uri-list"), Some(format!("{uri}\r\n")));
     assert_eq!(x.paste("x-special/gnome-copied-files"), Some(format!("copy\n{uri}")));

@@ -41,11 +41,28 @@ pub fn unused(folder: &Path, stem: &str, ext: &str) -> PathBuf {
 /// A new recording path; the folder is created if needed.
 pub fn new_recording(folder: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    Ok(unused(folder, &stem(now()), "mp4"))
+    Ok(fresh(folder, &stem(now())))
 }
 
-/// Gives `path` the file name `name` (without extension) in the same folder.
-pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
+/// `folder/base.mp4`, or `folder/base-2.mp4` and so on until neither the recording nor its pointer log, camera
+/// file or first continuation (`base (2).mp4`) exists, so that no other file can be mistaken for part of it.
+/// shortcut: only the first continuation name is checked; the engine never overwrites a later one, it fails.
+fn fresh(folder: &Path, base: &str) -> PathBuf {
+    (1..)
+        .map(|n| if n == 1 { base.to_owned() } else { format!("{base}-{n}") })
+        .find(|s| {
+            [".mp4", ".pointer.csv", ".camera.mp4", " (2).mp4"]
+                .iter()
+                .all(|ext| !folder.join(format!("{s}{ext}")).exists())
+        })
+        .map(|s| folder.join(format!("{s}.mp4")))
+        .expect("the counter is unbounded")
+}
+
+/// Gives the recording's parts the file name `name` (without extension), `name (2).mp4` and so on, and its
+/// extra files (pointer log, camera file) the same name. Nothing is overwritten and nothing is moved unless
+/// every target is free; a move that fails is undone. Returns the new paths in the order given.
+pub fn rename(files: &[PathBuf], aux: &[PathBuf], name: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let name = name.trim().trim_end_matches('.').trim();
     let name = name.strip_suffix(".mp4").unwrap_or(name).trim_end();
     let reserved = |n: &str| {
@@ -62,19 +79,35 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     {
         return Err("This name cannot be used. Avoid \\ / : * ? \" < > | and very long names.".into());
     }
-    let target = path.with_file_name(format!("{name}.mp4"));
-    if target == path {
-        return Ok(target);
+    let first = files.first().ok_or("There is no file to rename.")?;
+    let old = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let part = |i: usize| if i == 0 { format!("{name}.mp4") } else { format!("{name} ({}).mp4", i + 1) };
+    let parts: Vec<PathBuf> = files.iter().enumerate().map(|(i, f)| f.with_file_name(part(i))).collect();
+    // An extra file keeps what follows the old name (`.pointer.csv`); one that is gone is not ours to wait for.
+    let mut extras = Vec::new();
+    for extra in aux.iter().filter(|a| a.exists()) {
+        let file = extra.file_name().unwrap_or_default().to_string_lossy();
+        let tail = file.strip_prefix(old.as_str()).ok_or("A file of the recording has an unexpected name.")?;
+        extras.push(extra.with_file_name(format!("{name}{tail}")));
     }
-    // On a case-insensitive disk the target of a change of case is the file itself.
-    if target.exists() && fs::canonicalize(path).ok() != fs::canonicalize(&target).ok() {
-        return Err("A file with this name already exists. Choose another name.".into());
+    let existing: Vec<&PathBuf> = aux.iter().filter(|a| a.exists()).collect();
+    let moves: Vec<(&PathBuf, &PathBuf)> =
+        files.iter().chain(existing).zip(parts.iter().chain(&extras)).filter(|(from, to)| from != to).collect();
+    for (from, to) in &moves {
+        // On a case-insensitive disk the target of a change of case is the file itself.
+        if to.exists() && fs::canonicalize(from).ok() != fs::canonicalize(to).ok() {
+            return Err("A file with this name already exists. Choose another name.".into());
+        }
     }
-    fs::rename(path, &target).map_err(|e| format!("The file could not be renamed: {e}"))?;
-    // The pointer log and camera file follow their recording; without it there is nothing to move.
-    drop(fs::rename(pointer_log(path), pointer_log(&target)));
-    drop(fs::rename(camera_file(path), camera_file(&target)));
-    Ok(target)
+    for (done, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = fs::rename(from, to) {
+            for (from, to) in moves[..done].iter().rev() {
+                drop(fs::rename(to, from));
+            }
+            return Err(format!("The file could not be renamed: {e}"));
+        }
+    }
+    Ok((parts, extras))
 }
 
 /// The pointer log of a recording (see opr_engine::pointer): `name.mp4` has `name.pointer.csv`.
@@ -87,21 +120,20 @@ pub fn camera_file(path: &Path) -> PathBuf {
     path.with_extension("camera.mp4")
 }
 
-/// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist.
+/// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist. Only crash
+/// recovery guesses this way: nothing else knows what a dead recording had created.
 pub fn parts(path: &Path) -> Vec<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let more = (2..).map(|n| path.with_file_name(format!("{stem} ({n}).mp4"))).take_while(|p| p.exists());
     std::iter::once(path.to_owned()).filter(|p| p.exists()).chain(more).collect()
 }
 
-/// Deletes the files; one that is gone already counts as deleted, so that a retry can finish the job.
-pub fn delete(files: &[PathBuf]) -> io::Result<()> {
-    files.iter().cloned().chain(files.first().into_iter().flat_map(|f| [pointer_log(f), camera_file(f)])).try_for_each(
-        |f| match fs::remove_file(f) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        },
-    )
+/// Deletes exactly these files; one that is gone already counts as deleted, so that a retry can finish the job.
+pub fn delete(files: &[PathBuf], aux: &[PathBuf]) -> io::Result<()> {
+    files.iter().chain(aux).try_for_each(|f| match fs::remove_file(f) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    })
 }
 
 /// Copies an imported shape or frame into `dir` under an unused name, so that it stays available
@@ -192,20 +224,33 @@ mod tests {
         assert_eq!(unused(&dir, "A", "mp4"), dir.join("A (3).mp4"));
     }
 
+    fn write_all(dir: &Path, names: &[&str]) {
+        for n in names {
+            fs::write(dir.join(n), n).unwrap();
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<_> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        all.sort();
+        all
+    }
+
     #[test]
     fn renaming_checks_the_name_and_refuses_to_overwrite() {
         let dir = temp("rename");
         let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
-        fs::write(&a, b"a").unwrap();
-        fs::write(&b, b"b").unwrap();
-        assert!(rename(&a, "  ").is_err());
-        assert!(rename(&a, "x/y").is_err());
-        assert!(rename(&a, "con").is_err());
-        assert!(rename(&a, "LPT1").is_err());
-        assert!(rename(&a, "b").unwrap_err().contains("already exists"));
-        assert_eq!(rename(&a, "Lecture 3.mp4 ").unwrap(), dir.join("Lecture 3.mp4"));
+        write_all(&dir, &["a.mp4", "b.mp4"]);
+        let one = |file: &Path, name: &str| rename(&[file.to_owned()], &[], name).map(|(files, _)| files);
+        assert!(one(&a, "  ").is_err());
+        assert!(one(&a, "x/y").is_err());
+        assert!(one(&a, "con").is_err());
+        assert!(one(&a, "LPT1").is_err());
+        assert!(one(&a, "b").unwrap_err().contains("already exists"));
+        assert_eq!(one(&a, "Lecture 3.mp4 ").unwrap(), [dir.join("Lecture 3.mp4")]);
         assert!(!a.exists() && dir.join("Lecture 3.mp4").exists() && b.exists());
-        assert_eq!(rename(&b, "b").unwrap(), b);
+        assert_eq!(one(&b, "b").unwrap(), [b]);
     }
 
     #[test]
@@ -213,24 +258,89 @@ mod tests {
         let dir = temp("case");
         let path = dir.join("lecture.mp4");
         fs::write(&path, b"a").unwrap();
-        assert_eq!(rename(&path, "Lecture").unwrap(), dir.join("Lecture.mp4"));
-        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["Lecture.mp4"]);
+        assert_eq!(rename(&[path], &[], "Lecture").unwrap().0, [dir.join("Lecture.mp4")]);
+        assert_eq!(names(&dir), ["Lecture.mp4"]);
     }
 
     #[test]
-    fn a_recording_and_its_continuations_are_found_and_deleted_even_after_a_partial_delete() {
-        let dir = temp("parts");
-        let name = |n: &str| dir.join(n);
-        for n in ["a.mp4", "a (2).mp4", "a (3).mp4", "a (5).mp4", "b.mp4", "a.camera.mp4"] {
-            fs::write(name(n), b"x").unwrap();
+    fn renaming_moves_every_part_and_extra_file_and_nothing_else() {
+        let dir = temp("rename-all");
+        let at = |n: &str| dir.join(n);
+        write_all(
+            &dir,
+            &["a.mp4", "a (2).mp4", "a (3).mp4", "a.pointer.csv", "a.camera.mp4", "b (2).mp4", "b.pointer.csv"],
+        );
+        let files = [at("a.mp4"), at("a (2).mp4"), at("a (3).mp4")];
+        let aux = [at("a.pointer.csv"), at("a.camera.mp4")];
+        let (files, aux) = rename(&files, &aux, "n").unwrap();
+        assert_eq!(files, [at("n.mp4"), at("n (2).mp4"), at("n (3).mp4")]);
+        assert_eq!(aux, [at("n.pointer.csv"), at("n.camera.mp4")]);
+        assert_eq!(
+            names(&dir),
+            ["b (2).mp4", "b.pointer.csv", "n (2).mp4", "n (3).mp4", "n.camera.mp4", "n.mp4", "n.pointer.csv"]
+        );
+        assert_eq!(fs::read_to_string(at("n (3).mp4")).unwrap(), "a (3).mp4");
+    }
+
+    #[test]
+    fn a_rename_that_would_overwrite_anything_changes_nothing() {
+        for taken in ["n (2).mp4", "n.pointer.csv"] {
+            let dir = temp("rename-clash");
+            write_all(&dir, &["a.mp4", "a (2).mp4", "a.pointer.csv", taken]);
+            let files = [dir.join("a.mp4"), dir.join("a (2).mp4")];
+            let err = rename(&files, &[dir.join("a.pointer.csv")], "n").unwrap_err();
+            assert!(err.contains("already exists"), "{err}");
+            let mut before = vec!["a (2).mp4", "a.mp4", "a.pointer.csv", taken];
+            before.sort();
+            assert_eq!(names(&dir), before);
+            assert_eq!(fs::read_to_string(dir.join(taken)).unwrap(), taken, "the other file is untouched");
         }
-        let all = parts(&name("a.mp4"));
-        assert_eq!(all, [name("a.mp4"), name("a (2).mp4"), name("a (3).mp4")]);
-        fs::remove_file(name("a (2).mp4")).unwrap();
-        delete(&all).unwrap();
-        assert!(!name("a.mp4").exists() && !name("a (3).mp4").exists() && name("b.mp4").exists());
-        assert!(!name("a.camera.mp4").exists(), "the camera file goes with its recording");
+    }
+
+    #[test]
+    fn a_rename_that_fails_midway_is_undone() {
+        let dir = temp("rename-undo");
+        write_all(&dir, &["a.mp4"]);
+        // The second part is gone, so its move fails after the first one is done.
+        let files = [dir.join("a.mp4"), dir.join("a (2).mp4")];
+        assert!(rename(&files, &[], "n").is_err());
+        assert_eq!(names(&dir), ["a.mp4"]);
+    }
+
+    #[test]
+    fn deleting_removes_the_given_files_and_no_look_alike() {
+        let dir = temp("delete");
+        let at = |n: &str| dir.join(n);
+        write_all(&dir, &["a.mp4", "a (3).mp4", "a.pointer.csv", "a (2).mp4", "a.camera.mp4", "b.mp4"]);
+        // "a (2).mp4" and "a.camera.mp4" belong to someone else; "a (3).mp4" was deleted by an earlier try.
+        fs::remove_file(at("a (3).mp4")).unwrap();
+        delete(&[at("a.mp4"), at("a (3).mp4")], &[at("a.pointer.csv")]).unwrap();
+        assert_eq!(names(&dir), ["a (2).mp4", "a.camera.mp4", "b.mp4"]);
+    }
+
+    #[test]
+    fn the_parts_of_a_dead_recording_are_found_by_name() {
+        let dir = temp("parts");
+        write_all(&dir, &["a.mp4", "a (2).mp4", "a (3).mp4", "a (5).mp4", "b.mp4"]);
+        assert_eq!(parts(&dir.join("a.mp4")), [dir.join("a.mp4"), dir.join("a (2).mp4"), dir.join("a (3).mp4")]);
+    }
+
+    #[test]
+    fn a_new_recording_never_takes_a_name_another_recording_could_use() {
+        let dir = temp("fresh");
+        let base = "Recording 2026-12-13 14.05.09";
+        assert_eq!(fresh(&dir, base), dir.join(format!("{base}.mp4")));
+        for (taken, expect) in [
+            (format!("{base}.mp4"), format!("{base}-2.mp4")),
+            (format!("{base} (2).mp4"), format!("{base}-2.mp4")),
+            (format!("{base}.pointer.csv"), format!("{base}-2.mp4")),
+            (format!("{base}.camera.mp4"), format!("{base}-2.mp4")),
+            (format!("{base}-2.pointer.csv"), format!("{base}-3.mp4")),
+        ] {
+            let dir = temp("fresh-taken");
+            write_all(&dir, &[&format!("{base}.mp4"), &taken]);
+            assert_eq!(fresh(&dir, base), dir.join(expect), "{taken}");
+        }
     }
 
     #[test]

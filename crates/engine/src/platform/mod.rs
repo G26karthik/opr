@@ -24,7 +24,7 @@
 //! on_quit(f)                                               `f` runs when the system ends the application without returning from its event loop
 //! free_space(&Path) -> Option<u64>                         bytes left on the volume
 //! open(&Path) / reveal(&Path)                              the default program / the file in a file manager
-//! copy_file(&Path) -> Result<()>                           the file itself on the clipboard
+//! copy_file(&[PathBuf]) -> Result<()>                      the files themselves on the clipboard
 //! float_window(native handle) -> Result<()>                tool window: not recorded, not in the taskbar, never active
 //! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
 //! can_hide_windows() -> bool                               false: nothing keeps our windows out of the recording, so the application

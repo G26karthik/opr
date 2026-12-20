@@ -429,8 +429,8 @@ impl App {
         }
         if let Ok(recorder) = started {
             thread::spawn(move || {
-                if let Ok(Recording { files, .. }) = recorder.stop() {
-                    for file in files {
+                if let Ok(Recording { files, aux, .. }) = recorder.stop() {
+                    for file in files.into_iter().chain(aux) {
                         let _ = std::fs::remove_file(file);
                     }
                 }
@@ -483,9 +483,13 @@ impl App {
             self.flush();
         }
         let result = match stopped {
-            Ok(Recording { files, .. }) if files.is_empty() => Err("Nothing was recorded.".to_string()),
-            Ok(Recording { files, warning }) => {
-                Ok(Done { files, duration: Some(duration), notice: warning, recovered: false })
+            Ok(Recording { files, aux, .. }) if files.is_empty() => {
+                // A pointer log without a video is of no use to anyone.
+                drop(files::delete(&[], &aux));
+                Err("Nothing was recorded.".to_string())
+            }
+            Ok(Recording { files, aux, warning }) => {
+                Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
             }
             Err(e) => Err(format!("The recording could not be saved: {e}")),
         };

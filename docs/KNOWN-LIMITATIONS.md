@@ -26,6 +26,7 @@ These apply to features that are not in 0.1.2 (see [FEATURES.md](FEATURES.md)).
 - Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
 - The development window design was checked on Windows 11 only.
 - A cut does not re-encode, so it starts at the first key frame at or after the chosen time (key frames are 5 to 20 seconds apart, depending on quality) and the result screen shows the actual start. If no key frame lies between start and end, the cut fails. The file holds no video or audio from before its start. When the cut starts within a few hundredths of a second of a key frame, the sound can run up to about 21 ms (one audio packet) ahead of the picture, and cutting a cut again can add up to that much again.
+- Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting
 

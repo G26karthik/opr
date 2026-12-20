@@ -4,7 +4,7 @@ use super::sources::{app_name, windows};
 use crate::{Error, Result};
 use std::{
     os::windows::{ffi::OsStrExt, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 use windows::{
@@ -43,11 +43,15 @@ pub fn reveal(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Puts the file itself on the clipboard, so that it can be pasted into a chat, a mail or a folder.
-pub fn copy_file(path: &Path) -> Result<()> {
+/// What follows the DROPFILES header: each wide path zero-terminated, then an empty string.
+fn path_list(paths: &[PathBuf]) -> Vec<u16> {
+    paths.iter().flat_map(|path| path.as_os_str().encode_wide().chain([0])).chain([0]).collect()
+}
+
+/// Puts the files themselves on the clipboard, so that they can be pasted into a chat, a mail or a folder.
+pub fn copy_file(paths: &[PathBuf]) -> Result<()> {
     let fail = |e: windows::core::Error| Error::platform("Copying the file", e);
-    // DROPFILES, then the wide path and an empty string, both zero-terminated.
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let name = path_list(paths);
     let head = size_of::<DROPFILES>();
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, head + name.len() * 2).map_err(fail)?;
@@ -161,6 +165,13 @@ pub fn check_media() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_file_is_in_the_clipboard_list() {
+        let list = path_list(&["a.mp4".into(), "a (2).mp4".into()]);
+        let text: Vec<u16> = "a.mp4\0a (2).mp4\0\0".encode_utf16().collect();
+        assert_eq!(list, text);
+    }
 
     #[test]
     fn the_computer_stays_awake_until_the_guard_is_dropped() {

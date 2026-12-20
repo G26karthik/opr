@@ -22,6 +22,8 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Done {
     pub files: Vec<PathBuf>,
+    /// The pointer log and camera file the recording created: renamed and deleted with it, never copied.
+    pub aux: Vec<PathBuf>,
     pub duration: Option<Duration>,
     /// Why the recording may be shorter or poorer than expected.
     pub notice: Option<String>,
@@ -158,7 +160,13 @@ mod tests {
     const PRESS: Event = Event::Toggle { needs_area: false, countdown: true };
 
     fn done() -> Done {
-        Done { files: vec!["a.mp4".into()], duration: Some(Duration::from_secs(5)), notice: None, recovered: false }
+        Done {
+            files: vec!["a.mp4".into()],
+            aux: Vec::new(),
+            duration: Some(Duration::from_secs(5)),
+            notice: None,
+            recovered: false,
+        }
     }
 
     fn run(c: &mut Controller, events: Vec<Event>) -> Vec<Effect> {

@@ -27,6 +27,10 @@ Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENC
   parts (unit and origin measured on a hosted Mac at scale 1).
 - Linux: overlays stay on the Wayland DMA-BUF GPU path.
 - AV1 records screens up to 8192 pixels wide; H.264 stays at 4096.
+- Files: renaming, deleting and Copy file now cover every part of a recording that continues in several files,
+  and only the files the recording made. Before, deleting could remove another recording's file with a look-alike name,
+  rename could overwrite one, and a failed start deleted an existing pointer log or camera file. A new recording that
+  needs a different name now ends in `-2`, not ` (2)`. The pointer log no longer overwrites an existing file.
 - Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the
   size the picture is viewed at.
 

@@ -15,6 +15,7 @@ The check column says how far a development feature was checked. Details and num
 | "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
 | Instant replay of the last 30 seconds (Settings, off; not on Wayland) | In development | One Windows recording; shortcut and switch not driven end to end |
 | Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time and the result screen shows the actual start | In development | Unit and file tests; layout not checked by eye |
+| Rename, delete and Copy file on the result screen cover every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file; a rename that would overwrite is refused | In development | Unit tests with temporary files; clipboard with several files tested on Windows by the list it builds only, not pasted; macOS and Linux code compile-checked by reading only |
 | Separate tracks for microphone and system sound (off) | In development | Windows; Linux (Opus) not run |
 | Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | In development | Fake camera in tests; no real camera |
 | Click zoom and pointer log (off; zoom on Windows only) | In development | Tests and a Windows run; zoom not checked by eye in a live recording |

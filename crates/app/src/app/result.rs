@@ -32,10 +32,7 @@ impl App {
         });
         let app = self.clone();
         st.on_copy_file(move || {
-            if app.on_file(platform::copy_file) {
-                app.state().set_copied(true);
-                slint::Timer::single_shot(Duration::from_secs(2), || with_app(|app| app.state().set_copied(false)));
-            }
+            app.copy();
         });
         let app = self.clone();
         st.on_rename(move |name| app.rename(&name));
@@ -54,6 +51,24 @@ impl App {
         let st = self.state();
         st.set_toast(text.into());
         st.set_toast_bad(bad);
+    }
+
+    /// Puts every part of the recording on the clipboard, never the pointer log or camera file.
+    fn copy(&self) {
+        let files = self.result.borrow().as_ref().map(|d| d.files.clone()).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        match platform::copy_file(&files) {
+            Ok(()) => {
+                self.state().set_copied(true);
+                slint::Timer::single_shot(Duration::from_secs(2), || with_app(|app| app.state().set_copied(false)));
+                if files.len() > 1 {
+                    self.toast(&format!("Copied {} files.", files.len()), false);
+                }
+            }
+            Err(e) => self.toast(&e.to_string(), true),
+        }
     }
 
     fn shown_file(&self) -> Option<PathBuf> {
@@ -96,12 +111,14 @@ impl App {
     }
 
     fn rename(&self, name: &str) {
-        let Some(path) = self.shown_file() else { return };
-        match files::rename(&path, name) {
-            Ok(renamed) => {
-                self.state().set_file_name(file_name(&renamed).into());
+        let Some((files, aux)) = self.result.borrow().as_ref().map(|d| (d.files.clone(), d.aux.clone())) else {
+            return;
+        };
+        match files::rename(&files, &aux, name) {
+            Ok((files, aux)) => {
+                self.state().set_file_name(files.first().map(|p| file_name(p)).unwrap_or_default().into());
                 if let Some(done) = &mut *self.result.borrow_mut() {
-                    done.files[0] = renamed;
+                    (done.files, done.aux) = (files, aux);
                 }
                 self.toast("", false);
             }
@@ -121,14 +138,14 @@ impl App {
         thread::spawn(move || {
             let cut = mp4::trim(&src, &out, t0, t1);
             // The pointer log follows the start the video really has.
+            let mut aux = Vec::new();
             if let (Ok((from, to)), true) = (&cut, files::pointer_log(&src).exists()) {
-                let log = opr_engine::pointer::trim(
-                    &files::pointer_log(&src),
-                    &files::pointer_log(&out),
-                    from / 1_000_000,
-                    to / 1_000_000,
-                );
-                drop(log); // the cut video stands without its log
+                let log = files::pointer_log(&out);
+                // Made with create_new, so a log written here is the cut's; on failure the cut video stands without one.
+                if opr_engine::pointer::trim(&files::pointer_log(&src), &log, from / 1_000_000, to / 1_000_000).is_ok()
+                {
+                    aux.push(log);
+                }
             }
             on_ui(move |app| match cut {
                 Ok((from, to)) => {
@@ -136,7 +153,7 @@ impl App {
                     let notice = (clock(from) != clock(t0)).then(|| {
                         format!("The cut starts at {}, the first clean point after {}.", clock(from), clock(t0))
                     });
-                    app.show_result(Done { files: vec![out], duration, notice, recovered: false });
+                    app.show_result(Done { files: vec![out], aux, duration, notice, recovered: false });
                 }
                 Err(e) => app.toast(&e.to_string(), true),
             });
@@ -145,7 +162,7 @@ impl App {
 
     fn delete(self: &Rc<Self>) {
         let Some(done) = self.result.take() else { return };
-        if let Err(e) = files::delete(&done.files) {
+        if let Err(e) = files::delete(&done.files, &done.aux) {
             *self.result.borrow_mut() = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
@@ -173,7 +190,16 @@ impl App {
                 }
                 // A file that was complete needed nothing, and then there is nothing to announce.
                 if fixed {
-                    app.show_result(Done { files, duration: None, notice: problem, recovered: true });
+                    // The pointer log and camera file next to the recording count as its own.
+                    let aux = if files.first() == Some(&path) {
+                        [files::pointer_log(&path), files::camera_file(&path)]
+                            .into_iter()
+                            .filter(|p| p.exists())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    app.show_result(Done { files, aux, duration: None, notice: problem, recovered: true });
                 } else if let Some(problem) = problem {
                     app.notice(&problem);
                 }

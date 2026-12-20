@@ -3,7 +3,11 @@
 
 use super::{connect, fail};
 use crate::{Error, Result};
-use std::{os::unix::ffi::OsStrExt, path::Path, thread};
+use std::{
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    thread,
+};
 use x11rb::{
     atom_manager,
     connection::Connection,
@@ -28,10 +32,10 @@ atom_manager! {
     }
 }
 
-/// Puts `path` on the clipboard. The selection lives as long as the application runs or until
+/// Puts `paths` on the clipboard. The selection lives as long as the application runs or until
 /// another program copies something.
-pub fn copy_file(path: &Path) -> Result<()> {
-    let uri = file_uri(&path.canonicalize()?);
+pub fn copy_file(paths: &[PathBuf]) -> Result<()> {
+    let uris = paths.iter().map(|path| Ok(file_uri(&path.canonicalize()?))).collect::<Result<Vec<_>>>()?;
     let (conn, root) = connect()?;
     let atoms = Atoms::new(&conn).map_err(fail)?.reply().map_err(fail)?;
     let window = conn.generate_id().map_err(fail)?;
@@ -42,12 +46,12 @@ pub fn copy_file(path: &Path) -> Result<()> {
     if owner != window {
         return Err(Error::platform("Copying the file", "another program holds the clipboard"));
     }
-    thread::Builder::new().name("opr-clipboard".into()).spawn(move || serve(&conn, &atoms, &uri))?;
+    thread::Builder::new().name("opr-clipboard".into()).spawn(move || serve(&conn, &atoms, &uris))?;
     Ok(())
 }
 
 /// Answers requests for the selection until another program takes it over.
-fn serve(conn: &RustConnection, atoms: &Atoms, uri: &str) {
+fn serve(conn: &RustConnection, atoms: &Atoms, uris: &[String]) {
     while let Ok(event) = conn.wait_for_event() {
         match event {
             Event::SelectionClear(_) => return,
@@ -59,9 +63,9 @@ fn serve(conn: &RustConnection, atoms: &Atoms, uri: &str) {
                     Some(conn.change_property32(PropMode::REPLACE, r.requestor, property, AtomEnum::ATOM, &all))
                 } else {
                     let body = if r.target == atoms.URI_LIST {
-                        Some(format!("{uri}\r\n"))
+                        Some(uris.iter().map(|uri| format!("{uri}\r\n")).collect::<String>())
                     } else if r.target == atoms.GNOME_FILES {
-                        Some(format!("copy\n{uri}"))
+                        Some(format!("copy\n{}", uris.join("\n")))
                     } else {
                         None
                     };

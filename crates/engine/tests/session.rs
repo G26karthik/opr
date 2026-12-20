@@ -6,8 +6,8 @@ use opr_engine::{
     audio::{AacEncoder, AudioInput, CHANNELS, Codec, RATE, opus_config},
     camera::CameraLayout,
     frame::{Layer, PixelFormat},
-    platform::{self, Quality},
-    session::{Config, OpenVideo, Recorder},
+    platform::{self, Quality, Source},
+    session::{Config, OpenVideo, PointerUse, Recorder},
     video::{Camera, CameraFrame, Change, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
@@ -550,6 +550,48 @@ fn devices_that_cannot_open_fail_the_start_without_leaving_a_file() {
     let started = Recorder::start(config(&path, Box::new(|| Err(Error::Unsupported("no encoder".into())))));
     assert!(matches!(started, Err(Error::Unsupported(_))));
     assert!(!path.exists());
+}
+
+/// The pointer log and the camera file of `path`, as the engine names them.
+fn extras(path: &Path) -> [PathBuf; 2] {
+    [path.with_extension("pointer.csv"), path.with_extension("camera.mp4")]
+}
+
+fn with_extras(path: &Path) -> Config {
+    let camera = Arc::new(Webcam(Latest::default()));
+    let pointer = Some(PointerUse { source: Source::Window(0), log: true, zoom: false });
+    Config { camera: Some(camera), camera_file: true, pointer, ..config(path, Box::new(|| Ok(Box::new(replay())))) }
+}
+
+#[test]
+fn a_failed_start_removes_only_what_it_created() {
+    let path = output("failed_extras");
+    for file in extras(&path) {
+        std::fs::write(file, b"someone else's").unwrap();
+    }
+    let microphone: Option<opr_engine::session::OpenAudio> =
+        Some(Box::new(|| Err(Error::PermissionDenied("microphone"))));
+    assert!(Recorder::start(Config { microphone, ..with_extras(&path) }).is_err());
+    for file in extras(&path) {
+        assert_eq!(std::fs::read(&file).unwrap(), b"someone else's", "{file:?} was deleted or changed");
+    }
+}
+
+#[test]
+fn a_recording_names_the_extra_files_it_created_and_leaves_others_alone() {
+    let path = output("owned_extras");
+    let recorder = Recorder::start(with_extras(&path)).unwrap();
+    wait_for(|| extras(&path)[0].exists());
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.aux, [extras(&path)[0].clone()], "the camera sent no picture, so it made no file");
+
+    let path = output("taken_extras");
+    std::fs::write(extras(&path)[0].clone(), b"someone else's").unwrap();
+    let recorder = Recorder::start(with_extras(&path)).unwrap();
+    sleep(Duration::from_millis(300));
+    let recording = recorder.stop().unwrap();
+    assert!(recording.aux.is_empty() && recording.warning.is_some(), "{:?}", recording.warning);
+    assert_eq!(std::fs::read(&extras(&path)[0]).unwrap(), b"someone else's");
 }
 
 #[test]

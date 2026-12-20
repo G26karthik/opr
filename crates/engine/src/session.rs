@@ -158,12 +158,17 @@ pub struct Recorder {
     shared: Arc<Shared>,
     writer: Option<JoinHandle<Result<Vec<PathBuf>>>>,
     camera: Option<JoinHandle<()>>,
+    /// The pointer log and camera file that did not exist before this start: the ones it may have created.
+    aux: Vec<PathBuf>,
 }
 
 pub struct Recording {
     /// Usually one file. The video continues in further files if the capture had to be restarted
     /// midway, for example after a graphics driver reset.
     pub files: Vec<PathBuf>,
+    /// The pointer log and the camera file this recording created. The recording owns exactly these besides
+    /// `files`; a file of the same name that was there before the start is not listed and never touched.
+    pub aux: Vec<PathBuf>,
     /// Why the recording may be shorter or poorer than expected.
     pub warning: Option<String>,
 }
@@ -200,6 +205,15 @@ impl Recorder {
         let camera_file =
             camera.as_ref().filter(|_| camera_file).map(|c| (c.clone(), output.with_extension("camera.mp4")));
         let camera = camera.filter(|_| camera_file.is_none());
+        // Both are created with create_new, so a name taken before the start stays untouched and is not ours.
+        // shortcut: a program that creates one of these names during the start is counted as ours; upgrade if
+        // another program ever writes next to a recording.
+        let aux: Vec<PathBuf> = pointer_file
+            .iter()
+            .chain(camera_file.iter().map(|(_, path)| path))
+            .filter(|path| !path.exists())
+            .cloned()
+            .collect();
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay));
@@ -245,7 +259,7 @@ impl Recorder {
                 )
             })
         });
-        let recorder = Self { shared, writer: Some(writer), camera: camera_thread };
+        let recorder = Self { shared, writer: Some(writer), camera: camera_thread, aux };
         // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
         let started = audio
             .map_or(Ok(()), |audio| report(&audio, &cancel, Error::DeviceLost("audio device")))
@@ -253,10 +267,8 @@ impl Recorder {
             .and_then(|()| report(&opened, &cancel, Error::SourceClosed));
         if let Err(e) = started {
             // Ends the threads. A cancelled start may have written something already.
-            for file in recorder.stop().map(|r| r.files).unwrap_or_default() {
-                let _ = fs::remove_file(file);
-            }
-            for file in pointer_file.into_iter().chain(camera_file.map(|(_, path)| path)) {
+            let created = recorder.aux.clone();
+            for file in recorder.stop().map(|r| r.files).unwrap_or_default().into_iter().chain(created) {
                 let _ = fs::remove_file(file);
             }
             return Err(e);
@@ -323,7 +335,8 @@ impl Recorder {
             _ => {}
         }
         let files = files?;
-        Ok(Recording { files, warning: lock(&self.shared.warning).take() })
+        let aux = mem::take(&mut self.aux).into_iter().filter(|path| path.exists()).collect();
+        Ok(Recording { files, aux, warning: lock(&self.shared.warning).take() })
     }
 }
 
