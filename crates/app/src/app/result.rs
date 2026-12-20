@@ -133,13 +133,15 @@ impl App {
         };
         let Some(src) = self.shown_file() else { return };
         let length = self.result.borrow().as_ref().and_then(|d| d.duration);
+        // Only this recording's own pointer log goes with the cut, not one that merely has a matching name.
+        let has_log = self.result.borrow().as_ref().is_some_and(|d| d.aux.contains(&files::pointer_log(&src)));
         let out = files::unused(src.parent().unwrap_or(Path::new(".")), &format!("{} (cut)", file_name(&src)), "mp4");
         self.toast("Cutting…", false);
         thread::spawn(move || {
             let cut = mp4::trim(&src, &out, t0, t1);
             // The pointer log follows the start the video really has.
             let mut aux = Vec::new();
-            if let (Ok((from, to)), true) = (&cut, files::pointer_log(&src).exists()) {
+            if let (Ok((from, to)), true) = (&cut, has_log) {
                 let log = files::pointer_log(&out);
                 // Made with create_new, so a log written here is the cut's; on failure the cut video stands without one.
                 if opr_engine::pointer::trim(&files::pointer_log(&src), &log, from / 1_000_000, to / 1_000_000).is_ok()

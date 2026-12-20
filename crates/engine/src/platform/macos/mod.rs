@@ -57,11 +57,11 @@ pub fn copy_file(paths: &[PathBuf]) -> Result<()> {
     // The paths travel as arguments, so no quoting can go wrong.
     let script = [
         "on run argv",
-        "set files to {}",
+        "set fileList to {}",
         "repeat with p in argv",
-        "set end of files to POSIX file (p as text)",
+        "set end of fileList to POSIX file (p as text)",
         "end repeat",
-        "set the clipboard to files",
+        "set the clipboard to fileList",
         "end run",
     ];
     let status = Command::new("osascript").args(script.iter().flat_map(|l| ["-e", l])).args(paths).status()?;

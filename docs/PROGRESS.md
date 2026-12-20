@@ -191,7 +191,7 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   quality reaches the file. Checked in WSL before WSL broke; not on a real Intel GPU.
 - Automatic quality on a hardware encoder records at the screen's own size (up to 4096 on the long side) instead of 1440 lines.
 - Scheduler: screen and camera changes are kept apart, so a moving camera no longer makes the screen look busy.
-- Instant trim (`mp4::trim`): cuts without re-encoding from the first key frame at or after the start (nothing before it is kept, in video or any audio track),
+- Instant trim (`mp4::trim`): cuts without re-encoding from the first key frame at or after the start (nothing before the chosen start is kept in any track; audio keeps the decoder lead-in, at most about 0.1 s, between the chosen start and the key frame),
   keeps audio priming; a "Cut" button on the result screen saves "<name> (cut).mp4" next to the recording. Layout not checked by eye.
 - Optional separate tracks: Settings switch "Separate tracks for microphone and system audio" (off). The mixed track stays first and
   enabled; microphone and system audio follow as disabled alternates. Real WGC recording: 3 AAC streams, all decode. AAC CPU
