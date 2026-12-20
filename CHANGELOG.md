@@ -18,8 +18,9 @@ Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENC
 - Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
   optional microphone echo reduction; long-term references and camera region quality on hardware H.264,
   and long-term references on AMD hardware AV1; stopping a window capture no longer waits forever on close;
-  60 frames a second on AMD hardware H.264 holds when the processor is busy (with low-latency mode a
-  720p60 test fell to 33 to 39); this costs about 2 % of one thread and 7 MB.
+  60 frames a second on AMD hardware H.264 holds when the processor is busy: low-latency mode, which made a
+  720p60 test fall to 33 to 39, is now used on AMD only at 30 frames a second or less up to 2880x1800, where it
+  held 30 under load with less than half the video engine time; at 60 it costs about 2 % of one thread and 7 MB.
 - Linux: Wayland DMA-BUF capture straight into VA-API; NVENC long-term references; refuses NVIDIA
   drivers older than NVENC API 11.1 instead of failing later; opt-in global shortcuts through the portal.
 - macOS: NV12 capture surfaces go to VideoToolbox without a copy; overlays are blended into one pooled copy;

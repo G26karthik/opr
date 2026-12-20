@@ -325,7 +325,7 @@ mod tests {
             seen.borrow_mut().push(f.to_path_buf());
             Ok(f == camera)
         });
-        assert_eq!(done.files, [path.clone()]);
+        assert_eq!(done.files, std::slice::from_ref(&path));
         assert!(done.fixed, "a repaired camera file counts as a repair");
         assert_eq!(*seen.borrow(), [path.clone(), camera]);
         fs::remove_dir_all(&dir).unwrap();

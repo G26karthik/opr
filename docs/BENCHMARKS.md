@@ -150,6 +150,10 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
   fell to 32.8 under heavy load, and to 39.2 and 38.8 in 2 of 9 runs with all 16 threads busy, because the encoder then
   returned one picture every 23 to 27 ms. Without it, 60 held in 9 of 9 such runs, and the offline sizes above moved by
   at most +0.7 %. Its cost is in the next section.
+- Since 21 December 2026 AMD keeps low-latency mode for H.264 at 30 frames per second or less up to 2880x1800, and drops
+  it at 60, above that size and for AV1. Release build, 1080p, 16 busy threads on a shared machine: at 30 with it, 30
+  held in 11 of 11 runs and the video engine was busy 7.2 to 9.8 % against 16.1 to 22.4 % without it; at 60 with it,
+  1 of 6 runs fell to 31.9, without it 6 of 6 held 59.7 to 60.1. Details: [windows.md](research/windows.md).
 
 ## 60 frames per second, `dev` against v0.1.2
 

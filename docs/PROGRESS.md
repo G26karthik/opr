@@ -346,8 +346,12 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   research/windows.md.
 - Offline campaign dev vs v0.1.2 (1080p) and dev 4K, live 60 fps dev vs v0.1.2 and the low-latency A/B: docs/BENCHMARKS.md.
 - Release candidate 0.1.3 on dev (version bump, CHANGELOG). Not tagged or published.
-- Not done: live A/B with all threads busy in a release build, and battery drain (the screen test pauses while the owner
-  uses the laptop).
+- Not done: battery drain (the screen test pauses while the owner uses the laptop).
+
+## Session 2026-12-21 (release hardening, on dev)
+- AMD low-latency mode narrowed instead of removed: on for H.264 at <= 30 fps up to 2880x1800, off at 60, above that
+  size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
+  once in 6 with it on, never with it off. Details: research/windows.md.
 
 ## Session 2026-12-19 (consolidation on dev)
 

@@ -322,9 +322,11 @@ impl Encoder {
             set(&codec, &CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32).is_ok();
         // Best effort: the encoders differ in which of these they know, and all default to something usable.
         let _ = set(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0u32);
-        // Not on AMD: there it caps 720p at about 35 frames a second (each frame waits for the one before)
-        // and leaves the bytes unchanged (docs/research/windows.md).
-        if gpu.is_none_or(|g| g.vendor != AMD) {
+        // On AMD each frame then waits for the one before: under full load about 31 ms at 1080p, enough for 30
+        // frames a second but not 60, and 4K takes 12-19 ms to encode alone. Off costs about 2.4 times the video
+        // engine's busy time for the same bytes. AV1 was not measured live (docs/research/windows.md).
+        let amd = gpu.is_some_and(|g| g.vendor == AMD);
+        if !amd || (format == VideoCodec::H264 && fps <= 30 && size.0 * size.1 <= 2880 * 1800) {
             let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
         }
         if format == VideoCodec::H264 {
