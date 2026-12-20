@@ -1,7 +1,9 @@
 //! Cuts a finished recording without encoding again. Video starts at the first key frame at or after the
 //! cut, so the cut moves forward by up to one key frame distance but the file holds nothing from before it.
-//! Audio keeps the packets from the cut on, plus the one packet the decoder needs before the new start when
-//! that packet also starts at or after the cut; an edit list hides that packet. The input is checked like
+//! It ends exactly at the requested end: the last frame is shown until then and no longer. Audio keeps the
+//! packets from the cut on, plus the one packet the decoder needs before the new start when that packet also
+//! starts at or after the cut; an edit list hides that packet. It stops at the last packet whose sound ends
+//! by the requested end, so it can stop up to two packets early. The input is checked like
 //! `recover` checks its input: every size and offset is bounded by the file before it is used.
 
 use super::{
@@ -41,8 +43,8 @@ fn unfit(why: &'static str) -> Error {
 }
 
 /// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The start moves
-/// forward to the first key frame at or after it, the end to the end of the frame it falls in. Returns the
-/// start and end used, in ns on the timeline of `input`. Nothing is left at `output` when this fails.
+/// forward to the first key frame at or after it; the end stays, or becomes the end of `input` when it is
+/// later. Returns the start and end used, in ns on the timeline of `input`. Nothing is left at `output` when this fails.
 pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<(i64, i64)> {
     let mut f = File::open(input)?;
     let sources = sources(&mut f)?;
@@ -198,8 +200,7 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
         .iter()
         .position(|s| s.key && s.dts >= m0)
         .ok_or_else(|| unfit("the cut has no clean starting point: choose an earlier start or a later end"))?;
-    let video_end = v.items[end - 1].dts + u64::from(v.items[end - 1].dur);
-    let (t0, t1) = (v.items[first].dts - v.start, video_end - v.start);
+    let (t0, t1) = (v.items[first].dts - v.start, m1 - v.start);
     let ticks = rescale(t1 - t0, v.track.scale, MOVIE_SCALE);
     let vscale = v.track.scale;
     let span = |t| i64::try_from(rescale(t, vscale, 1_000_000_000)).unwrap_or(i64::MAX);
@@ -209,7 +210,12 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
         let mut track = s.track;
         let items = if let Kind::Video { w, h, .. } = track.kind {
             track.kind = Kind::Video { w, h, skip: 0 };
-            s.items[first..end].to_vec()
+            // On a still screen one frame can last a second: the last one is shown until the end, not past it.
+            let mut items = s.items[first..end].to_vec();
+            if let Some(last) = items.last_mut() {
+                last.dur = u32::try_from(m1 - last.dts).unwrap_or(last.dur);
+            }
+            items
         } else {
             let a0 = s.start + rescale(t0, vscale, track.scale);
             let a1 = s.start + rescale(t1, vscale, track.scale);
@@ -218,7 +224,8 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
             let wanted = s.start + units(start_ns, track.scale);
             let lead = s.items.partition_point(|x| x.dts <= a0.saturating_sub(preroll(&track))).saturating_sub(1);
             let from = lead.max(s.items.partition_point(|x| x.dts < wanted));
-            let to = s.items.partition_point(|x| x.dts < a1);
+            // An AAC packet's window reaches one packet past its own: it holds sound up to dts + 2 * dur.
+            let to = s.items.partition_point(|x| x.dts + 2 * u64::from(x.dur) <= a1);
             // Audio that ended before the cut.
             if from >= to || s.items[to - 1].dts + u64::from(s.items[to - 1].dur) <= a0 {
                 continue;

@@ -44,16 +44,26 @@ pub fn new_recording(folder: &Path) -> io::Result<PathBuf> {
     Ok(fresh(folder, &stem(now())))
 }
 
-/// `folder/base.mp4`, or `folder/base-2.mp4` and so on until neither the recording nor its pointer log, camera
-/// file or first continuation (`base (2).mp4`) exists, so that no other file can be mistaken for part of it.
-/// shortcut: only the first continuation name is checked; the engine never overwrites a later one, it fails.
+/// `folder/base.mp4`, or `folder/base-2.mp4` and so on until no file has a name the recording could create
+/// (`.mp4`, `.pointer.csv`, `.camera.mp4`, ` (n).mp4`), so that crash recovery, which finds the parts of a dead
+/// recording by name, cannot mistake another file for one of them.
 fn fresh(folder: &Path, base: &str) -> PathBuf {
+    // Lower case, as Windows and macOS compare names.
+    let names: Vec<String> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let ours = |tail: &str| {
+        matches!(tail, ".mp4" | ".pointer.csv" | ".camera.mp4")
+            || tail.strip_prefix(" (").and_then(|t| t.strip_suffix(").mp4")).is_some_and(|n| n.parse::<u32>().is_ok())
+    };
     (1..)
         .map(|n| if n == 1 { base.to_owned() } else { format!("{base}-{n}") })
         .find(|s| {
-            [".mp4", ".pointer.csv", ".camera.mp4", " (2).mp4"]
-                .iter()
-                .all(|ext| !folder.join(format!("{s}{ext}")).exists())
+            let s = s.to_lowercase();
+            !names.iter().any(|n| n.strip_prefix(s.as_str()).is_some_and(ours))
         })
         .map(|s| folder.join(format!("{s}.mp4")))
         .expect("the counter is unbounded")
@@ -341,6 +351,10 @@ mod tests {
             write_all(&dir, &[&format!("{base}.mp4"), &taken]);
             assert_eq!(fresh(&dir, base), dir.join(expect), "{taken}");
         }
+        // A later part of a dead recording would be found by name, so a stranger there blocks the name too.
+        let dir = temp("fresh-part");
+        write_all(&dir, &[&format!("{base} (3).mp4")]);
+        assert_eq!(fresh(&dir, base), dir.join(format!("{base}-2.mp4")));
     }
 
     #[test]

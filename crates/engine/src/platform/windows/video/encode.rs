@@ -170,6 +170,13 @@ fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) -> windows::cor
     unsafe { codec.SetValue(key, &value.into()) }
 }
 
+/// Low latency mode. On AMD each frame then waits for the one before: under full load about 31 ms at 1080p,
+/// enough for 30 frames a second but not 60, and 4K takes 12-19 ms to encode alone. Off costs about 2.4 times
+/// the video engine's busy time for the same bytes. AV1 was not measured live (docs/research/windows.md).
+fn low_latency(amd: bool, format: VideoCodec, fps: u32, size: (u32, u32)) -> bool {
+    !amd || (format == VideoCodec::H264 && fps <= 30 && size.0 * size.1 <= 2880 * 1800)
+}
+
 /// The encoder may take a quantiser per frame: it supports the property (only S_OK says so) and does not
 /// say it is fixed. E_NOTIMPL from IsModifiable is no answer: the AMD encoder gives it and follows the
 /// quantiser (measured), so only S_FALSE rules it out.
@@ -322,11 +329,7 @@ impl Encoder {
             set(&codec, &CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32).is_ok();
         // Best effort: the encoders differ in which of these they know, and all default to something usable.
         let _ = set(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0u32);
-        // On AMD each frame then waits for the one before: under full load about 31 ms at 1080p, enough for 30
-        // frames a second but not 60, and 4K takes 12-19 ms to encode alone. Off costs about 2.4 times the video
-        // engine's busy time for the same bytes. AV1 was not measured live (docs/research/windows.md).
-        let amd = gpu.is_some_and(|g| g.vendor == AMD);
-        if !amd || (format == VideoCodec::H264 && fps <= 30 && size.0 * size.1 <= 2880 * 1800) {
+        if low_latency(gpu.is_some_and(|g| g.vendor == AMD), format, fps, size) {
             let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
         }
         if format == VideoCodec::H264 {
@@ -680,6 +683,22 @@ mod tests {
         // S_FALSE and E_NOTIMPL both mean "not supported", and the crate folds S_FALSE into Ok.
         assert!(!quantiser_usable(no, yes));
         assert!(!quantiser_usable(unknown, yes));
+    }
+
+    #[test]
+    fn amd_uses_low_latency_only_for_h264_up_to_30_fps_and_2880_x_1800() {
+        use VideoCodec::{Av1, H264};
+        assert!(low_latency(true, H264, 30, (1920, 1080)));
+        assert!(low_latency(true, H264, 30, (2880, 1800)));
+        assert!(!low_latency(true, H264, 31, (1920, 1080)));
+        assert!(!low_latency(true, H264, 60, (1920, 1080)));
+        assert!(!low_latency(true, H264, 30, (2881, 1800)));
+        assert!(!low_latency(true, H264, 30, (3840, 2160)));
+        assert!(!low_latency(true, Av1, 30, (1920, 1080)));
+        // Other vendors always.
+        for (format, fps, size) in [(H264, 60, (3840, 2160)), (Av1, 120, (7680, 2160))] {
+            assert!(low_latency(false, format, fps, size));
+        }
     }
 
     #[test]

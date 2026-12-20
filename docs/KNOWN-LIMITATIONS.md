@@ -4,7 +4,7 @@
 - X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
   there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
-- Wayland has no global shortcuts in OPR 0.1.2 (the development branch has an opt-in setting that asks the desktop; not yet run on a Wayland desktop). Stop by opening OPR from the dock, or end the sharing in the
+- Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (new in 0.1.3, not yet run on a Wayland desktop; 0.1.2 has none). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
@@ -16,16 +16,16 @@
 - Windows on ARM was built but never run. Real webcams, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
 
-## Development branch only
+## New in 0.1.3
 
-These apply to features that are not in 0.1.2 (see [FEATURES.md](FEATURES.md)).
+These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)).
 
 - Wayland DMA-BUF capture, VA-API region quality, macOS capture without a copy and the separate camera file were never run on real hardware or a real camera.
 - Hiding the camera during a recording blanks it in the separate camera file: the file keeps running and shows black until the camera is shown again.
 - AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
 - Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
-- The development window design was checked on Windows 11 only.
-- A cut does not re-encode, so it starts at the first key frame at or after the chosen time (key frames are 5 to 20 seconds apart, depending on quality) and the result screen shows the actual start. If no key frame lies between start and end, the cut fails. The file holds no video or audio from before its start. When the cut starts within a few hundredths of a second of a key frame, the sound can run up to about 21 ms (one audio packet) ahead of the picture, and cutting a cut again can add up to that much again.
+- The redesigned window was checked on Windows 11 only.
+- A cut does not re-encode, so it starts at the first key frame at or after the chosen time (key frames are 5, 10 or 20 seconds apart while the picture changes, depending on quality, and about 31 seconds apart on a still screen) and the result screen shows the actual start. If no key frame lies between start and end, the cut fails. The cut ends at the chosen end: the picture stops there, the sound up to about 43 ms (two audio packets) before it, and the pointer log keeps only the events up to it. The file holds no video or audio from before its start. When the cut starts within a few hundredths of a second of a key frame, the sound can run up to about 21 ms (one audio packet) ahead of the picture, and cutting a cut again can add up to that much again.
 - Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting

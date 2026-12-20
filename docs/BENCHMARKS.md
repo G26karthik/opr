@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 13 December 2026 on one Windows laptop (the commit under Method; the development version is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
+Measured on 13 December 2026 on one Windows laptop (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
 Linux. All 158 runs are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
 
@@ -97,7 +97,7 @@ larger and applies only when the processor cannot keep up. A real old computer w
 
 ## The development version against v0.1.2
 
-Measured on 19 December 2026 on the same laptop. The development branch `dev` (commit `8ec6c7f`, not released) against
+Measured on 19 December 2026 on the same laptop. The development branch `dev` (commit `8ec6c7f`, a build from before 0.1.3, not released) against
 the v0.1.2 release, both as the engine's `session` example without the toolbar, so the missing pictures are not comparable
 with the tables above. Synthetic scenes from `opr-bench play`, recorded from the real display (physical capture), three
 runs of 15 seconds at 1920x1080 and 30 frames per second each. A heavy program of another project ran at the same time,

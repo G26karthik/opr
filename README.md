@@ -26,25 +26,25 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/ui/after-home-screen.png" width="360" alt="Development version (not in 0.1.2): OPR main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
+  <img src="docs/media/ui/after-home-screen.png" width="360" alt="OPR 0.1.3 main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
   &nbsp;
-  <img src="docs/media/ui/after-saved.png" width="360" alt="Development version (not in 0.1.2): OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
+  <img src="docs/media/ui/after-saved.png" width="360" alt="OPR 0.1.3 after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
 </p>
 
-<p align="center"><sub>The two windows above are the redesign on the development branch <code>dev</code>. They are not in a release yet; version 0.1.2 looks different.</sub></p>
+<p align="center"><sub>The two windows above are the redesigned window of version 0.1.3, on Windows 11. Version 0.1.2 looks different.</sub></p>
 
-OPR is still a **beta**. The latest release is **0.1.2**, a pre-release. Anything marked "in development" below exists only on the `dev` branch and has no download. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+OPR is still a **beta**. This page describes version **0.1.3**, a pre-release. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
 - **Tutorials and walkthroughs.** Record the screen with your voice and, if you want, your face in a round camera picture.
 - **Bug reports.** Record one window or one area, with the system sound, and attach the MP4.
-- **Code and document demos.** Still screens cost almost nothing: typing code at 1080p and 30 frames per second averaged 66 kbit/s in the [benchmark](docs/BENCHMARKS.md).
+- **Code and document demos.** Still screens cost almost nothing: typing code at 1080p and 30 frames per second averaged 66 kbit/s in the [benchmark](docs/BENCHMARKS.md) of 13 December 2026 (before 0.1.2; not repeated on 0.1.3).
 - **Keeping recordings private.** Files stay on your computer. Sharing is up to you.
 
 ## Download
 
-Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. The files are version 0.1.2. To try the development version, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 0.1.3. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -64,7 +64,7 @@ More detail, including checksums and the Linux libraries: [docs/INSTALL.md](docs
 
 ## What the repository shows
 
-Every number below comes from a file in this repository. They were measured on 13 December 2026, before 0.1.2, and not repeated on 0.1.2 or on `dev`, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
+Every number below comes from a file in this repository. They were measured on 13 December 2026, before 0.1.2, and not repeated on 0.1.2 or 0.1.3, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
 
 - **Smaller files.** On average OPR Automatic (the default) wrote files 44% smaller than OBS at constant quality, and OPR High 31% smaller at about equal sharpness of text and edges. Source: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), 158 runs in [live_raw.csv](crates/bench/results/live_raw.csv).
 - **Light on the computer.** 4 to 7% of one processor thread and 111 to 120 MB of memory, against 21 to 27% and 283 to 286 MB for OBS (same document).
@@ -83,16 +83,16 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 
 ## Features
 
-In the latest release (0.1.2):
+In 0.1.3:
 
-- Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (asked at every start) and the Window and Area tabs are not offered.
+- Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (OPR keeps that choice for later runs) and the Window and Area tabs are not offered.
 - Camera picture in a round or other shape. Microphone (off until you turn it on) and system sound (on until you turn it off).
 - Pause and resume. Global keyboard shortcuts, changeable in Settings: Ctrl+Alt+R record and stop, Ctrl+Alt+P pause,
-  Ctrl+Alt+C camera, Ctrl+Alt+S save replay (Control+Option on a Mac; not on Wayland).
+  Ctrl+Alt+C camera, Ctrl+Alt+S save replay (Control+Option on a Mac; on Wayland only after you turn them on in Settings).
 - MP4 with H.264 video and AAC audio (Opus on Linux).
 - Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
 
-In development, not in a release yet (branch `dev`): instant replay of the last 30 seconds, a Cut button on the result screen,
+New in 0.1.3: instant replay of the last 30 seconds, a Cut button on the result screen,
 an optional separate camera file, click zoom and a pointer log, optional AV1 (Windows), separate microphone and system tracks,
 less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
 Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
@@ -111,7 +111,7 @@ You need Rust 1.95 or later (`rustup`; the version is pinned in `rust-toolchain.
 cargo build --release -p opr
 ```
 
-The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder. On macOS make the bundle first. Release files, tests and licence checks: [docs/BUILDING.md](docs/BUILDING.md). The `dev` branch has the development version. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
+The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder. On macOS make the bundle first. Release files, tests and licence checks: [docs/BUILDING.md](docs/BUILDING.md). The `dev` branch has the changes made after the latest version. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## More documents
 

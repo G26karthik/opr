@@ -2,18 +2,19 @@
 
 Notable changes per release. Releases are betas and the builds are not code-signed.
 
-## 0.1.3 (release candidate on `dev`, not released)
+## 0.1.3 (2026-12-21)
 
-Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENCHMARKS.md.
+Details and measurements are in docs/PROGRESS.md and docs/BENCHMARKS.md.
 
 - Recording: per-frame change information from every capture, so a still screen costs less; files are
   synced to disk every 10 seconds.
 - Instant replay: save the last 30 seconds (off by default).
-- Cut: a cut starts at the first key frame at or after the chosen time and the result screen shows the actual start. Earlier
+- Cut: a cut starts at the first key frame at or after the chosen time and the result screen shows the actual start, and it
+  ends at the chosen end: no picture, sound or pointer event from after it is kept (the sound stops up to about 43 ms before). Earlier
   versions of this feature started at the key frame before it and hid the lead-in with an edit list, so the file still held up to
-  30 seconds of the removed recording; that never shipped in a release.
+  30 seconds of the removed recording, and kept up to a second after the end on a still screen; neither shipped in a release.
 - Optional separate camera file at the camera's own size (hiding the camera in the toolbar makes it black in that
-  file too), camera noise reduction (off by default),
+  file too), camera noise reduction in the engine (off, not in Settings),
   click zoom that follows the pointer, and an optional pointer log.
 - Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
   optional microphone echo reduction; long-term references and camera region quality on hardware H.264,
@@ -32,8 +33,10 @@ Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENC
   and only the files the recording made. Before, deleting could remove another recording's file with a look-alike name,
   rename could overwrite one, and a failed start deleted an existing pointer log or camera file. A new recording that
   needs a different name now ends in `-2`, not ` (2)`. The pointer log no longer overwrites an existing file.
-- Recovery after a crash also repairs the separate camera file, not only the recording.
-- Documentation: system sound is on by default, Restore defaults also resets AV1 and sound quality, and the
+- Recovery after a crash also repairs the separate camera file, but only the pointer log and camera file the recording listed
+  when it started: look-alike files, and those of recordings from before 0.1.3, are left alone.
+- Documentation: key frames are 5, 10 or 20 seconds apart by quality while the picture changes and about 31 seconds apart on
+  a still screen; system sound is on by default, Restore defaults also resets AV1 and sound quality, and the
   default shortcuts are listed.
 - Quality: Automatic records 4K screens at 200 % scaling with a coarser quantiser, measured at the
   size the picture is viewed at.

@@ -191,7 +191,7 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   quality reaches the file. Checked in WSL before WSL broke; not on a real Intel GPU.
 - Automatic quality on a hardware encoder records at the screen's own size (up to 4096 on the long side) instead of 1440 lines.
 - Scheduler: screen and camera changes are kept apart, so a moving camera no longer makes the screen look busy.
-- Instant trim (`mp4::trim`): cuts without re-encoding from the first key frame at or after the start (nothing before the chosen start is kept in any track; audio keeps the decoder lead-in, at most about 0.1 s, between the chosen start and the key frame),
+- Instant trim (`mp4::trim`): cuts without re-encoding from the first key frame at or after the start (nothing before the chosen start is kept in any track; audio keeps the decoder lead-in, at most about 0.1 s, between the chosen start and the key frame; since 2026-12-21 nothing after the chosen end either),
   keeps audio priming; a "Cut" button on the result screen saves "<name> (cut).mp4" next to the recording. Layout not checked by eye.
 - Optional separate tracks: Settings switch "Separate tracks for microphone and system audio" (off). The mixed track stays first and
   enabled; microphone and system audio follow as disabled alternates. Real WGC recording: 3 AAC streams, all decode. AAC CPU
@@ -211,7 +211,7 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   the 256-packet writer queue absorbs the stall.
 - Instant replay (Settings, off by default; not on Wayland): keeps only an index (offset, size, time, key flag) of the last 30 s already written to the recording file, and
   saves them on Ctrl+Alt+S as "Replay <date>.mp4" while the recording goes on. A real WGC+AMD recording saved a clip that decodes.
-  A clip starts on a key frame, so it can be longer than 30 s by one key-frame group. The app switch and shortcut were not driven end to end.
+  A clip starts on a key frame, so it can be longer than 30 s by one key-frame group (up to about 31 s more on a still screen). The app switch and shortcut were not driven end to end.
   Synthetic packets, debug build, 60 s at 25 fps, 30 s window: at 8 MB/s the old in-memory ring hit its cap (held 16 s of 30 s, peak working set
   145 MiB); the index holds the full window at 30 MiB peak (clip+save 215 ms to 283 ms, warm page cache). At 2.5 MB/s: 93 MiB to 17.5 MiB, save 142 ms to 94 ms.
   The clip ends at the last flushed frame (up to about 1 s behind live). Not run on a physical GPU.
@@ -347,6 +347,18 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - Offline campaign dev vs v0.1.2 (1080p) and dev 4K, live 60 fps dev vs v0.1.2 and the low-latency A/B: docs/BENCHMARKS.md.
 - Release candidate 0.1.3 on dev (version bump, CHANGELOG). Not tagged or published.
 - Not done: battery drain (the screen test pauses while the owner uses the laptop).
+
+## Session 2026-12-21 (review of PR #4, on dev)
+- Cut end: a still screen repeats one frame about every 1.03 s, so the last video sample could run up to a second past the
+  chosen end, and the audio was cut to match it. The last sample is now shortened to end at the chosen end, audio keeps only
+  packets whose data ends by then (stops up to about 43 ms early) and the pointer log only events up to it. Test with a
+  still screen and a distinct tone after the end, reading the stored samples (`tests/mp4.rs`).
+- Crash recovery: the pointer log and camera file a recording creates are written into the settings before it starts
+  (`active_aux`); recovery repairs, renames and deletes only those. A marker from an older version lists none, so nothing
+  beside the recording is adopted. New names now also skip a stem whose ` (n).mp4` part exists. Tests with look-alike files.
+- Key frames: 5, 10 or 20 s apart by preset while the picture changes, and 31 s apart on a still screen (30 s cap reached at
+  the next repeat); test in `schedule.rs`, docs corrected. AMD low-latency choice moved into `low_latency()` with a boundary test.
+- Docs describe 0.1.3; the OBS comparison is labelled as measured before 0.1.2.
 
 ## Session 2026-12-21 (release hardening, on dev)
 - AMD low-latency mode narrowed instead of removed: on for H.264 at <= 30 fps up to 2880x1800, off at 60, above that

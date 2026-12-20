@@ -113,6 +113,9 @@ pub struct Settings {
     pub shortcuts: Shortcuts,
     /// The file being recorded, so that a crash can be repaired at the next start.
     pub active: Option<PathBuf>,
+    /// The pointer log and camera file that recording creates. Only these count as its own when it is
+    /// repaired; a marker from an older version lists none.
+    pub active_aux: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -146,6 +149,7 @@ impl Default for Settings {
             presets: Vec::new(),
             shortcuts: Shortcuts::default(),
             active: None,
+            active_aux: Vec::new(),
         }
     }
 }

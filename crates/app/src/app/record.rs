@@ -361,8 +361,16 @@ impl App {
                 ))));
             }
         };
-        // Written before the recording starts, so that even a crash leaves a way to repair the file.
-        self.update(|s| s.active = Some(output.clone()));
+        // Written before the recording starts, so that even a crash leaves a way to repair the file. The names
+        // are free (files::new_recording), so the files listed here can only come from this recording.
+        let aux = [
+            (s.pointer, files::pointer_log(&output)),
+            (s.camera_file && camera.is_some(), files::camera_file(&output)),
+        ]
+        .into_iter()
+        .filter_map(|(on, path)| on.then_some(path))
+        .collect();
+        self.update(|s| (s.active, s.active_aux) = (Some(output.clone()), aux));
         self.flush();
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
@@ -410,7 +418,7 @@ impl App {
                 self.dispatch(Event::Started(Ok(())));
             }
             Err(e) => {
-                self.update(|s| s.active = None);
+                self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
                 self.flush();
                 let missing = matches!(e, opr_engine::Error::NoEncoder);
                 self.dispatch(Event::Started(Err(e.to_string())));
@@ -424,7 +432,7 @@ impl App {
     fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
         // A newer recording may have registered its own file by now.
         if self.settings.borrow().active.as_deref() == Some(output) {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
             self.flush();
         }
         if let Ok(recorder) = started {
@@ -479,7 +487,7 @@ impl App {
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
         // After a failure the file stays registered, so the next start repairs it.
         if stopped.is_ok() {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
             self.flush();
         }
         let result = match stopped {
@@ -502,7 +510,7 @@ impl App {
         if let Some(recorder) = recorder
             && recorder.stop().is_ok()
         {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
         }
         self.flush();
     }

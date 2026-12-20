@@ -909,3 +909,52 @@ fn trim_refuses_unfinished_files_and_empty_cuts_and_leaves_nothing_behind() {
     assert!(!out.exists());
     assert!(trim(&src, &src, 0, 1_000_000_000).is_err(), "never overwrites");
 }
+
+/// A still screen: the encoder sends about one frame a second while the sound goes on. A cut that ends between
+/// two frames keeps no frame time, audio packet or encoded sound after its end. Read from the sample tables
+/// alone, whatever the edit lists say.
+#[test]
+fn trim_keeps_nothing_after_the_end_even_when_one_frame_lasts_a_second() {
+    let clip = clip();
+    let src = dir().join("trim-still.mp4");
+    let _ = fs::remove_file(&src);
+    let audio =
+        AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
+    let mut w = Mp4Writer::create(&src, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap();
+    // Every audio packet says which one it is; the writer never looks inside.
+    let packets: Vec<Vec<u8>> = (0..282u16).map(|j| [&[0x21][..], &j.to_be_bytes(), &[0x5A]].concat()).collect();
+    let second = 1_000_000_000i64;
+    let mut next = 0;
+    for (i, (data, key)) in clip.video[..6].iter().enumerate() {
+        let pts = i as i64 * second;
+        while next < packets.len() && (next as i64) * 1024 * second / 48_000 <= pts {
+            w.audio(0, &packets[next]).unwrap();
+            next += 1;
+        }
+        w.video(&VideoPacket { pts, key: *key, data: data.clone() }).unwrap();
+    }
+    packets[next..].iter().for_each(|p| w.audio(0, p).unwrap());
+    w.finish(6 * second).unwrap();
+
+    let out = dir().join("trim-still-out.mp4");
+    let _ = fs::remove_file(&out);
+    let end = 2 * second + second / 2;
+    assert_eq!(trim(&src, &out, 0, end).unwrap(), (0, end), "the end stays where it was asked for");
+    let m = parse(&out);
+    let v = &m.tracks[0];
+    assert_eq!(v.at.len(), 3, "the frames from 0, 1 and 2 s");
+    assert_eq!(v.deltas.iter().map(|&d| u64::from(d)).sum::<u64>(), ticks(end), "the last frame ends at the end");
+    let ids: Vec<u64> = m.tracks[1]
+        .at
+        .iter()
+        .map(|&(at, size)| {
+            let p = read(&out, at, size);
+            u64::from(u16::from_be_bytes([p[1], p[2]]))
+        })
+        .collect();
+    assert_eq!(ids, (ids[0]..=ids[ids.len() - 1]).collect::<Vec<_>>(), "no packet skipped");
+    // AAC packet j encodes the samples j * 1024 to (j + 2) * 1024 (its window); PRIMING of them come first.
+    let (last, limit) = (ids[ids.len() - 1], u64::from(PRIMING) + rescale(ticks(end), 90_000, 48_000));
+    assert!((last + 2) * 1024 <= limit, "packet {last} holds sound from after the end, sample {limit}");
+    assert!((last + 4) * 1024 > limit, "the sound stops {} samples early", limit - (last + 2) * 1024);
+}

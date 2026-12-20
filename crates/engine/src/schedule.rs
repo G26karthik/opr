@@ -322,6 +322,25 @@ mod tests {
     }
 
     #[test]
+    fn key_frames_are_5_10_or_20_s_apart_in_change_and_31_s_apart_on_a_static_screen() {
+        let keys = |quality: Quality, changed: fn(i64) -> bool| -> Vec<i64> {
+            run(quality, 61, changed, |_, _| 1000.0).iter().filter(|f| f.1.key).map(|f| (f.0 + 500) / 1000).collect()
+        };
+        for (quality, gop) in [
+            (Quality::Compact, 20),
+            (Quality::Automatic, 10),
+            (Quality::High, 5),
+            (Quality::Maximum, 5),
+            (Quality::Custom(50), 5),
+        ] {
+            assert_eq!(keys(quality, |_| true), (0..=60).step_by(gop).collect::<Vec<_>>(), "{quality:?}");
+            // One repeat every 31 ticks (1.03 s) would need minutes to count up a key frame distance; the 30 s
+            // cap comes first.
+            assert_eq!(keys(quality, |now| now == 0), [0, 31], "{quality:?}");
+        }
+    }
+
+    #[test]
     fn light_change_is_encoded_at_every_tick_and_never_refined() {
         let frames = run(Quality::Automatic, 21, |now| now < 20_000 * MS, |_, _| 20_000.0);
         assert!(frames.iter().all(|f| f.1.qp == 24));
