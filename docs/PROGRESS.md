@@ -339,6 +339,11 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - Minutes of hosted Macs count ten times on a private repository: the Mac runs only for pull requests, tags and by hand.
 - No release or publication without the owner's approval. No AI attribution in commits.
 
+## Session 2026-12-20 (adaptive engine, on dev)
+- 60 fps on AMD fixed (`7ac3f9c`): AVLowLatencyMode capped AMDh264Encoder at about 33 fps at 720p; no longer set on AMD.
+  Frame-rate test 3/3, full Windows suite and clippy pass, offline bytes within +0.7 %. Details: research/windows.md.
+- Offline campaign dev vs v0.1.2 (1080p) and dev 4K: docs/BENCHMARKS.md. Live campaign not rerun (needs the screen idle).
+
 ## Session 2026-12-19 (consolidation on dev)
 
 - Deleted the unpublished v0.1.1 draft release. v0.1.2 replaces it, and nothing linked to it. The tag v0.1.1 is kept (annotated tag 0d4dbd67, commit 0d5a732), and release.yml can rebuild the files from it. Digests of the deleted files:

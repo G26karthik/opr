@@ -145,6 +145,10 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
 - At 3840x2160 (`dev` only; v0.1.2 cannot encode this size offline), AMD / software: still document 54 / 60, desktop work
   347 / 440, fast motion 7854 / 10101, camera over the screen 10215 / 10637 kbit/s. Encoder time per picture 4.7 to
   17.0 ms (AMD) and 15.4 to 19.6 ms (software, under the other program's load); at 1080p 2.3 to 6.8 and 4.9 to 7.4 ms.
+- 60 frames per second on AMD (Radeon 780M, 1280x720, the engine's frame-rate test, a synthetic scene): `dev` before
+  `7ac3f9c` reached 32.8, because the encoder's low-latency mode made it return one picture every 23 to 27 ms. Without it,
+  60 held in 3 of 3 runs and the offline sizes above moved by at most +0.7 %. v0.1.2 has the same setting; its test does
+  not check the rate in a debug build, and earlier runs of it reached 31.2.
 
 ## Not measured
 
