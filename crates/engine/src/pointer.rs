@@ -134,19 +134,22 @@ impl Pointer {
 }
 
 /// Writes the part of a log between two times (media time, ms) to `dst`, counted from `from_ms`. The size
-/// and the pointer position in force at `from_ms` come first. A button held at the cut shows as down at its next change.
+/// and the pointer position in force at `from_ms` come first, and a button held at the cut shows as down there.
 pub fn trim(src: &Path, dst: &Path, from_ms: i64, to_ms: i64) -> io::Result<()> {
     let text = std::fs::read_to_string(src)?;
     let mut out = BufWriter::new(File::create_new(dst)?); // never overwrites
     writeln!(out, "t_ms,event,x,y")?;
     // The size and the pointer position in force at the cut come first.
-    let (mut size, mut at, mut head) = (None, None, true);
-    let start = |out: &mut BufWriter<File>, size: Option<&str>, at: Option<&str>| -> io::Result<()> {
+    let (mut size, mut at, mut held, mut head) = (None, None, [false; 2], true);
+    let start = |out: &mut BufWriter<File>, size: Option<&str>, at: Option<&str>, held: [bool; 2]| -> io::Result<()> {
         if let Some(size) = size {
             writeln!(out, "0,{size}")?;
         }
         if let Some(at) = at {
             writeln!(out, "0,move,{at}")?;
+            for (button, _) in ["left", "right"].iter().zip(held).filter(|(_, down)| *down) {
+                writeln!(out, "0,{button}_down,{at}")?;
+            }
         }
         Ok(())
     };
@@ -156,18 +159,23 @@ pub fn trim(src: &Path, dst: &Path, from_ms: i64, to_ms: i64) -> io::Result<()> 
         if t < from_ms {
             match rest.split_once(',') {
                 Some(("size", _)) => size = Some(rest),
-                Some((_, xy)) => at = Some(xy),
+                Some((event, xy)) => {
+                    at = Some(xy);
+                    if let Some((button, change)) = event.split_once('_') {
+                        held[usize::from(button == "right")] = change == "down";
+                    }
+                }
                 None => {}
             }
         } else if t <= to_ms {
             if std::mem::take(&mut head) {
-                start(&mut out, size, at)?;
+                start(&mut out, size, at, held)?;
             }
             writeln!(out, "{},{rest}", t - from_ms)?;
         }
     }
     if head {
-        start(&mut out, size, at)?;
+        start(&mut out, size, at, held)?;
     }
     out.flush()
 }
@@ -189,6 +197,25 @@ mod tests {
         trim(&src, &dst, 1000, 3000).unwrap();
         let cut = std::fs::read_to_string(&dst).unwrap();
         assert_eq!(cut, "t_ms,event,x,y\n0,size,640,360\n0,move,1,1\n500,move,5,6\n1500,left_down,5,6\n");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_button_held_at_the_cut_starts_down() {
+        let dir = std::env::temp_dir().join(format!("opr-pointer-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("a.pointer.csv"), dir.join("b.pointer.csv"));
+        std::fs::write(
+            &src,
+            "t_ms,event,x,y\n0,size,640,360\n10,move,1,1\n500,left_down,2,2\n600,left_up,3,3\n1000,left_down,5,5\n1500,right_down,6,6\n3000,left_up,7,7\n3500,right_up,8,8\n",
+        )
+        .unwrap();
+        trim(&src, &dst, 2000, 5000).unwrap();
+        let cut = std::fs::read_to_string(&dst).unwrap();
+        assert_eq!(
+            cut,
+            "t_ms,event,x,y\n0,size,640,360\n0,move,6,6\n0,left_down,6,6\n0,right_down,6,6\n1000,left_up,7,7\n1500,right_up,8,8\n"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
