@@ -1,5 +1,7 @@
 //! The camera bubble's shape: import, freehand drawing, saved looks, and the shortcut editor.
 
+#[cfg(target_os = "linux")]
+use super::on_ui;
 use super::{App, strings, with_app};
 use crate::{
     Page, files,
@@ -9,7 +11,14 @@ use crate::{
 };
 use opr_engine::camera::{CameraLayout, CameraRenderer};
 use slint::SharedString;
-use std::{fmt::Write, fs, io::Read, path::PathBuf, rc::Rc};
+use std::{
+    fmt::Write,
+    fs,
+    io::Read,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Mutex, PoisonError},
+};
 
 /// Closest two points of a freehand stroke, in pixels; smaller moves are noise.
 const STEP: f32 = 3.0;
@@ -209,6 +218,54 @@ impl App {
             h.suspend(on);
         }
         self.apply_shortcuts();
+    }
+
+    /// Wayland: once switched on, asks the desktop's portal for the shortcuts, once per run, and shows
+    /// the start key it chose under the record button. Presses count only while the switch is on.
+    pub(super) fn desktop_shortcuts(&self) {
+        // None until asked; then the start key the desktop chose, empty for none.
+        static RECORD_KEYS: Mutex<Option<String>> = Mutex::new(None);
+        let on = self.settings.borrow().desktop_shortcuts;
+        let mut keys = RECORD_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        if !on || keys.is_some() {
+            self.state().set_hint(keys.clone().filter(|_| on).unwrap_or_default().into());
+            return;
+        }
+        *keys = Some(String::new());
+        #[cfg(target_os = "linux")]
+        {
+            const ASKED: [(Action, &str, &str); 3] = [
+                (Action::Record, "record", "Start or stop recording"),
+                (Action::Pause, "pause", "Pause or resume"),
+                (Action::Camera, "camera", "Show or hide the camera"),
+            ];
+            let shortcuts = self.settings.borrow().shortcuts.clone();
+            let ask =
+                ASKED.map(|(a, id, what)| (id.to_owned(), what.to_owned(), hotkeys::xdg_trigger(shortcuts.get(a))));
+            let bound = |keys: opr_engine::Result<Vec<(String, String)>>| {
+                let keys = keys.map_err(|e| e.to_string());
+                on_ui(move |app| match keys {
+                    Ok(keys) => {
+                        let record = keys.into_iter().find(|k| k.0 == "record").map(|k| k.1).unwrap_or_default();
+                        *RECORD_KEYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(record);
+                        app.desktop_shortcuts();
+                    }
+                    Err(e) => app.notice(&format!("Global shortcuts are unavailable: {e}")),
+                });
+            };
+            let pressed = |id: &str| {
+                if let Some(&(action, ..)) = ASKED.iter().find(|a| a.1 == id) {
+                    on_ui(move |app| {
+                        if app.settings.borrow().desktop_shortcuts {
+                            app.hotkey(action);
+                        }
+                    });
+                }
+            };
+            if let Err(e) = opr_engine::platform::bind_shortcuts(ask.into(), bound, pressed) {
+                self.notice(&format!("Global shortcuts are unavailable: {e}"));
+            }
+        }
     }
 
     /// Registers the shortcuts and shows which one could not be.

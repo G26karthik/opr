@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, Once,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -34,6 +34,12 @@ const MAGENTA: [u8; 3] = [220, 50, 200];
 
 static FRAME: AtomicU32 = AtomicU32::new(0);
 static DESKTOP: Mutex<()> = Mutex::new(());
+/// The window invalidates only the part the white square moves over, as an application that redraws a little.
+static PARTIAL: AtomicBool = AtomicBool::new(false);
+/// The square stands still. GDI paints a window in pieces that the compositor can take between two of them:
+/// a picture of a moving square can show it half moved (the frame Windows.Graphics.Capture delivers is that
+/// way itself), so a test that looks at one picture lets the square stop first.
+static HOLD: AtomicBool = AtomicBool::new(false);
 
 /// One test at a time may use the desktop: windows of two tests would cover each other.
 fn desktop() -> Option<MutexGuard<'static, ()>> {
@@ -57,8 +63,19 @@ fn desktop() -> Option<MutexGuard<'static, ()>> {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_TIMER => {
-            FRAME.fetch_add(1, Relaxed);
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            if HOLD.load(Relaxed) {
+                return LRESULT(0);
+            }
+            let frame = FRAME.fetch_add(1, Relaxed) as i32;
+            let mut r = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut r) };
+            let (w, h) = (r.right, r.bottom);
+            let (before, now) = (frame * 7 % (w - 40).max(1), (frame + 1) * 7 % (w - 40).max(1));
+            // The square from where it was to where it is now; the whole line where it wraps around.
+            let (left, right) = if now > before { (before, now + 40) } else { (0, w) };
+            let part = RECT { left, top: h / 2 - 10, right, bottom: h / 2 + 10 };
+            let area = if PARTIAL.load(Relaxed) { Some(&part) } else { None };
+            let _ = unsafe { InvalidateRect(Some(hwnd), area.map(|r| r as *const RECT), false) };
             LRESULT(0)
         }
         WM_PAINT => {
@@ -177,7 +194,15 @@ impl Drop for TestWindow {
 }
 
 fn request(source: Source, software: bool) -> VideoRequest {
-    VideoRequest { source, quality: Quality::High, resolution: Default::default(), fps: 30, cursor: false, software }
+    VideoRequest {
+        source,
+        quality: Quality::High,
+        resolution: Default::default(),
+        fps: 30,
+        cursor: false,
+        software,
+        codec: Default::default(),
+    }
 }
 
 struct Recording {
@@ -196,7 +221,7 @@ fn record(
 ) -> Recording {
     let mut path = open_video(request).expect("the video path opens");
     let start = Instant::now();
-    while !path.update().unwrap() {
+    while path.update().unwrap().is_none() {
         assert!(start.elapsed() < Duration::from_secs(5), "no picture arrived");
         thread::sleep(Duration::from_millis(5));
     }
@@ -386,6 +411,60 @@ fn check_resize(software: bool) {
     assert!(matches!(ended, Error::SourceClosed), "{ended}");
 }
 
+/// Closing the capture of a destroyed window once waited forever inside Windows (StopCapture never answered),
+/// and with it the recording thread and every test behind the desktop lock.
+#[test]
+fn the_capture_of_a_closed_window_is_let_go_in_time() {
+    let Some(_desktop) = desktop() else { return };
+    for round in 0..30 {
+        let (done, ended) = mpsc::channel();
+        // The path is not Send, so the whole round runs on a thread that may be left waiting.
+        thread::spawn(move || {
+            let mut window = TestWindow::open();
+            let source = request(Source::Window(window.id()), false);
+            // As in the recording test: an earlier capture of the window, a resize, then a new capture.
+            let mut first = open_video(&source).unwrap();
+            for i in 0..12 {
+                thread::sleep(TICK);
+                let _ = first.update();
+                if i == 6 {
+                    window.resize(400 + round, 500);
+                }
+            }
+            drop(first);
+            let mut path = open_video(&source).unwrap();
+            window.close();
+            let start = Instant::now();
+            while path.update().is_ok() && start.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            drop(path);
+            let _ = done.send(());
+        });
+        assert!(ended.recv_timeout(Duration::from_secs(15)).is_ok(), "round {round}: letting the capture go hung");
+    }
+}
+
+/// Every dropped capture's helper thread ends: repeated recordings do not pile helpers up.
+#[test]
+fn dropped_captures_leave_no_helper_threads_behind() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(_desktop) = desktop() else { return };
+    let before = capture::HELPERS.load(Relaxed);
+    let window = TestWindow::open();
+    for _ in 0..8 {
+        let mut path = open_video(&request(Source::Window(window.id()), false)).unwrap();
+        thread::sleep(TICK);
+        let _ = path.update();
+    }
+    // Other tests drop captures too, so only a count that stays above the start fails.
+    let start = Instant::now();
+    while capture::HELPERS.load(Relaxed) > before {
+        assert!(start.elapsed() < Duration::from_secs(5), "a capture's close helper is still running");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn region_is_cut_to_the_display() {
     let rect = |x, y, w, h| Rect { x, y, w, h };
@@ -393,6 +472,66 @@ fn region_is_cut_to_the_display() {
     assert_eq!(clamp(rect(-50, 1000, 300, 200), (1920, 1080)).unwrap(), rect(0, 1000, 250, 80));
     assert!(clamp(rect(1920, 0, 10, 10), (1920, 1080)).is_err());
     assert!(clamp(rect(-20, 0, 10, 10), (1920, 1080)).is_err());
+}
+
+fn check_change(software: bool) {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let mut path = open_video(&request(Source::Window(window.id()), software)).expect("the video path opens");
+    let start = Instant::now();
+    let first = loop {
+        if let Some(change) = path.update().unwrap() {
+            break change;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no picture arrived");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(first.area, 1.0, "the first picture is a whole one");
+    if !capture::has("DirtyRegionMode") {
+        return; // every picture counts as whole there
+    }
+    PARTIAL.store(true, Relaxed);
+    let mut areas = Vec::new();
+    for _ in 0..60 {
+        thread::sleep(TICK);
+        areas.extend(path.update().unwrap().map(|c| c.area));
+    }
+    PARTIAL.store(false, Relaxed);
+    areas.sort_by(f32::total_cmp);
+    assert!(areas.len() > 10, "{} pictures", areas.len());
+    // The square and its trail are 47x20 of 640x360, and a line of 640x20 where it wraps around.
+    let median = areas[areas.len() / 2];
+    assert!(median > 0.0 && median < 0.05, "median change {median}, all {areas:?}");
+}
+
+#[test]
+fn window_pictures_report_the_part_that_changed() {
+    check_change(false);
+}
+
+#[test]
+fn cpu_pictures_report_the_part_that_changed() {
+    check_change(true);
+}
+
+#[test]
+fn cpu_path_leaves_no_stale_pixels_when_only_a_part_changes() {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    PARTIAL.store(true, Relaxed);
+    let recording = record(&request(Source::Window(window.id()), true), &[], 20, |i| {
+        HOLD.store(i >= 16, Relaxed);
+        hint(i == 0)
+    });
+    PARTIAL.store(false, Relaxed);
+    HOLD.store(false, Relaxed);
+    let frames = decode(&recording);
+    let (w, h) = recording.size;
+    let row = (h / 2) as usize * w as usize * 3;
+    let white =
+        frames.last().unwrap()[row..row + w as usize * 3].chunks(3).filter(|p| p.iter().all(|&c| c > 235)).count();
+    // A square of 40 pixels: a stale trail adds to it, a changed part that was not copied takes from it.
+    assert!((34..=48).contains(&white), "{white} white pixels on the middle row");
 }
 
 fn nal_types(data: &[u8]) -> Vec<u8> {
@@ -430,4 +569,70 @@ fn check_quantiser(software: bool) {
     };
     let (fine, coarse) = (size_at(20), size_at(40));
     assert!(fine > coarse * 3 / 2, "qp 20 gave {fine} bytes, qp 40 gave {coarse}");
+}
+
+/// An encoder that only has a name.
+struct Named(&'static str);
+
+impl Nv12Encoder for Named {
+    fn encode(&mut self, _: &Nv12, _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+        Ok(())
+    }
+    fn finish(&mut self, _: PacketSink) -> Result<()> {
+        Ok(())
+    }
+    fn name(&self) -> String {
+        self.0.into()
+    }
+}
+
+#[test]
+fn the_camera_file_uses_the_hardware_encoder_and_falls_back_to_software_with_the_reason() {
+    let hardware = || Ok(Box::new(Named("hardware")) as Box<dyn Nv12Encoder>);
+    let software = || Ok(Box::new(Named("software")) as Box<dyn Nv12Encoder>);
+    let none = || Err(Error::Unsupported("no chip".into()));
+    assert_eq!(choose(hardware, || panic!("software is not needed")).unwrap().name(), "hardware");
+    let name = choose(none, software).unwrap().name();
+    assert!(name.starts_with("software") && name.contains("no chip"), "{name}");
+    let both = choose(none, || Err(Error::Unsupported("no cpu".into()))).err().unwrap().to_string();
+    assert!(both.contains("no chip") && both.contains("no cpu"), "{both}");
+}
+
+#[test]
+fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
+    let (Some(ffmpeg), (w, h)) = (tool("ffmpeg"), (320u32, 240u32)) else { return };
+    let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
+    // The left half dark, the right half bright: a wrong pitch or plane order shows in the decoded halves.
+    let mut frame = Nv12::new(w, h);
+    for row in frame.data[..(w * h) as usize].chunks_mut(w as usize) {
+        row[..w as usize / 2].fill(40);
+        row[w as usize / 2..].fill(200);
+    }
+    let mut packets = Vec::new();
+    let mut sink = |p: VideoPacket| {
+        packets.push(p);
+        Ok(())
+    };
+    for i in 0..20 {
+        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26 }, &mut sink).unwrap();
+    }
+    encoder.finish(&mut sink).unwrap();
+    assert!(packets.len() == 20 && packets[0].key, "{} packets", packets.len());
+    let file = std::env::temp_dir().join(format!("opr-hw-camera-{}.h264", std::process::id()));
+    std::fs::write(&file, packets.iter().flat_map(|p| p.data.iter().copied()).collect::<Vec<_>>()).unwrap();
+    let decoded = Command::new(ffmpeg)
+        .args(["-v", "error", "-f", "h264", "-i"])
+        .arg(&file)
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+    let last = &decoded.stdout[19 * (w * h) as usize..];
+    let mean = |x0: usize, x1: usize| {
+        let sum: usize = last.chunks(w as usize).map(|r| r[x0..x1].iter().map(|&v| v as usize).sum::<usize>()).sum();
+        sum / (h as usize * (x1 - x0))
+    };
+    let (left, right) = (mean(0, w as usize / 2), mean(w as usize / 2, w as usize));
+    assert!(right > left + 100, "left {left}, right {right}");
 }

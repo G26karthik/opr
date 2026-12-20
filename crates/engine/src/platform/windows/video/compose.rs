@@ -11,6 +11,7 @@ use super::{
 use crate::{
     Result,
     frame::{Image, Layer, Rect},
+    zoom::View,
 };
 use std::sync::Arc;
 use windows::{
@@ -52,8 +53,10 @@ pub(super) fn texture(
         BindFlags: bind.0 as u32,
         ..Default::default()
     };
+    // NV12 rows are a byte per pixel; its chroma plane follows the luma plane.
+    let pitch = if format == DXGI_FORMAT_NV12 { w } else { w * 4 };
     let data =
-        init.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr().cast(), SysMemPitch: w * 4, SysMemSlicePitch: 0 });
+        init.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr().cast(), SysMemPitch: pitch, SysMemSlicePitch: 0 });
     let mut tex = None;
     unsafe { dev.CreateTexture2D(&desc, data.as_ref().map(std::ptr::from_ref), Some(&mut tex)) }
         .map_err(fail("Creating a texture"))?;
@@ -73,12 +76,36 @@ fn view(dev: &ID3D11Device, tex: &ID3D11Texture2D, format: DXGI_FORMAT) -> Resul
 }
 
 impl Target {
-    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
-        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, None)?;
+    /// `init` is an NV12 picture to start with.
+    pub fn new(gpu: &Gpu, size: (u32, u32), init: Option<&[u8]>) -> Result<Self> {
+        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, init)?;
         // Y and UV are separate planes of one texture, rendered as R8 and R8G8.
         let (luma, chroma) =
             (view(&gpu.dev, &tex, DXGI_FORMAT_R8_UNORM)?, view(&gpu.dev, &tex, DXGI_FORMAT_R8G8_UNORM)?);
         Ok(Self { tex, luma, chroma })
+    }
+}
+
+/// The part of a source texture that a pass reads, as the shaders' `window` constant buffer.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Window {
+    origin: [i32; 2],
+    last: [i32; 2],
+    size: [i32; 2],
+    pad: [i32; 2],
+}
+
+impl Window {
+    /// The picture of a screen, which may be a part of its texture.
+    fn of(screen: &Screen) -> Self {
+        let pair = |(x, y): (u32, u32)| [x as i32, y as i32];
+        Self { origin: pair(screen.origin), last: pair(screen.last), size: pair(screen.size), pad: [0; 2] }
+    }
+
+    /// A texture of size `(w, h)`, all of it.
+    fn whole((w, h): (u32, u32)) -> Self {
+        Self { origin: [0; 2], last: [w as i32 - 1, h as i32 - 1], size: [w as i32, h as i32], pad: [0; 2] }
     }
 }
 
@@ -109,9 +136,13 @@ pub(super) struct Composer {
     scene: ID3D11Texture2D,
     scene_rtv: ID3D11RenderTargetView,
     scene_srv: ID3D11ShaderResourceView,
+    /// Holds the `Window` of the pass being drawn.
+    window: ID3D11Buffer,
     /// The scene shows the current screen and layers.
     scene_ok: bool,
     sprites: Vec<Sprite>,
+    /// The part of the screen shown (click zoom).
+    view: View,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
@@ -207,6 +238,14 @@ impl Composer {
             dev.CreateRenderTargetView(&scene, None, Some(&mut rtv)).map_err(&err)?;
             dev.CreateShaderResourceView(&scene, None, Some(&mut srv)).map_err(&err)?;
         }
+        let buffer = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<Window>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let mut window = None;
+        unsafe { dev.CreateBuffer(&buffer, None, Some(&mut window)) }.map_err(&err)?;
         Ok(Self {
             dev,
             ctx,
@@ -218,8 +257,10 @@ impl Composer {
             scene,
             scene_rtv: rtv.expect("set on success"),
             scene_srv: srv.expect("set on success"),
+            window: window.expect("set on success"),
             scene_ok: false,
             sprites: Vec::new(),
+            view: View::WHOLE,
         })
     }
 
@@ -233,9 +274,10 @@ impl Composer {
             self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetSamplers(0, Some(&[Some(self.bilinear.clone())]));
+            self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.window.clone())]));
         }
-        let mut source = screen.view();
-        if layers.is_empty() && screen.size == self.out {
+        let (mut source, mut from) = (screen.view(), Window::of(screen));
+        if layers.is_empty() && screen.size == self.out && !self.view.zoomed() {
             self.sprites.clear();
             self.scene_ok = false;
         } else {
@@ -244,11 +286,11 @@ impl Composer {
                 self.draw_scene(screen);
                 self.scene_ok = true;
             }
-            source = &self.scene_srv;
+            (source, from) = (&self.scene_srv, Window::whole(self.out));
         }
         let (w, h) = self.out;
-        self.draw(&self.ps.luma, source, &target.luma, Rect { x: 0, y: 0, w, h }, false);
-        self.draw(&self.ps.chroma, source, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
+        self.draw(&self.ps.luma, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
+        self.draw(&self.ps.chroma, source, from, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
         unsafe {
             self.ctx.PSSetShaderResources(0, Some(&[None]));
             self.ctx.OMSetRenderTargets(None, None);
@@ -300,13 +342,28 @@ impl Composer {
         Ok(())
     }
 
+    /// Shows only `view` of the screen from the next frame on, enlarged to fill the picture.
+    pub fn set_view(&mut self, view: View) {
+        self.scene_ok &= view == self.view;
+        self.view = view;
+    }
+
     fn draw_scene(&self, screen: &Screen) {
-        if screen.size == self.out {
+        if screen.size == self.out && !self.view.zoomed() {
             // Nothing to scale: a copy costs a fraction of a pass.
-            unsafe { self.ctx.CopyResource(&self.scene, &screen.tex) };
+            let part = D3D11_BOX {
+                left: screen.origin.0,
+                top: screen.origin.1,
+                front: 0,
+                right: screen.last.0 + 1,
+                bottom: screen.last.1 + 1,
+                back: 1,
+            };
+            unsafe { self.ctx.CopySubresourceRegion(&self.scene, 0, 0, 0, 0, &screen.tex, 0, Some(&part)) };
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
-            self.draw(&self.ps.scale, screen.view(), &self.scene_rtv, fit(screen.size, self.out), false);
+            let area = fit(screen.size, self.out);
+            self.draw(&self.ps.scale, screen.view(), self.crop(screen), &self.scene_rtv, area, false);
         }
         for s in &self.sprites {
             let (w, h) = (s.image.w as i32, s.image.h as i32);
@@ -315,6 +372,7 @@ impl Composer {
                 self.draw(
                     &self.ps.sprite,
                     &s.srv,
+                    Window::whole((s.image.w, s.image.h)),
                     &self.scene_rtv,
                     Rect { x: s.x, y: s.y, w: w as u32, h: h as u32 },
                     true,
@@ -323,11 +381,25 @@ impl Composer {
         }
     }
 
+    /// The part of `screen` that the view shows.
+    fn crop(&self, screen: &Screen) -> Window {
+        let (mut window, v) = (Window::of(screen), self.view);
+        if v.zoomed() {
+            let (w, h) = (screen.size.0 as f32, screen.size.1 as f32);
+            window.origin[0] += (v.x * w).round() as i32;
+            window.origin[1] += (v.y * h).round() as i32;
+            window.size = [((v.w * w).round() as i32).max(1), ((v.w * h).round() as i32).max(1)];
+            window.last = [0, 1].map(|i| (window.origin[i] + window.size[i] - 1).min(window.last[i]));
+        }
+        window
+    }
+
     /// Draws `pixel` over the part `area` of the render target; the rasteriser clips what lies outside it.
     fn draw(
         &self,
         pixel: &ID3D11PixelShader,
         src: &ID3D11ShaderResourceView,
+        from: Window,
         dst: &ID3D11RenderTargetView,
         area: Rect,
         blend: bool,
@@ -344,6 +416,7 @@ impl Composer {
             // Unbinding the old target first: a texture may not be bound for reading and writing.
             self.ctx.OMSetRenderTargets(Some(&[Some(dst.clone())]), None);
             self.ctx.OMSetBlendState(if blend { Some(&self.over) } else { None }, None, u32::MAX);
+            self.ctx.UpdateSubresource(&self.window, 0, None, (&raw const from).cast(), 0, 0);
             self.ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
             self.ctx.PSSetShader(pixel, None);
             self.ctx.RSSetViewports(Some(&[viewport]));
@@ -374,14 +447,30 @@ mod tests {
 
     /// Renders `pixels` (B, G, R, A) of size `size` on WARP and returns the luma plane and the chroma plane.
     fn render(size: (u32, u32), pixels: &[u8], out: (u32, u32), layers: &[Layer]) -> (Vec<u8>, Vec<u8>) {
+        render_part(size, pixels, (0, 0), size, out, layers, View::WHOLE)
+    }
+
+    /// As `render`, but the picture is the part of `pixels` of size `part` that starts at `origin`.
+    fn render_part(
+        size: (u32, u32),
+        pixels: &[u8],
+        origin: (u32, u32),
+        part: (u32, u32),
+        out: (u32, u32),
+        layers: &[Layer],
+        view: View,
+    ) -> (Vec<u8>, Vec<u8>) {
         let gpu = Gpu::warp().expect("WARP exists on every Windows");
         let tex =
             texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some(pixels)).unwrap();
         let mut srv = None;
         unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
-        let screen = Screen { tex, srv, size };
-        let target = Target::new(&gpu, out).expect("WARP renders to NV12");
-        Composer::new(&gpu, out).unwrap().render(&screen, true, layers, &target).unwrap();
+        let last = (origin.0 + part.0 - 1, origin.1 + part.1 - 1);
+        let screen = Screen { origin, last, ..Screen::whole(tex, srv, part) };
+        let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
+        let mut composer = Composer::new(&gpu, out).unwrap();
+        composer.set_view(view);
+        composer.render(&screen, true, layers, &target).unwrap();
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { target.tex.GetDesc(&mut desc) };
@@ -409,6 +498,28 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_larger_texture_gives_the_picture_of_a_texture_of_its_own() {
+        // A pool surface is read in place: the crop is an offset, not a copy.
+        let (size, origin, part) = ((80u32, 60u32), (13u32, 7u32), (40u32, 30u32));
+        let pixels: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| [(i * 7) as u8, ((i * 13) >> 3) as u8, (i % size.0 * 5) as u8, 255])
+            .collect();
+        let cut: Vec<u8> = (origin.1..origin.1 + part.1)
+            .flat_map(|y| {
+                let start = ((y * size.0 + origin.0) * 4) as usize;
+                pixels[start..start + part.0 as usize * 4].to_vec()
+            })
+            .collect();
+        let layer = Layer { image: Arc::new(Image { w: 8, h: 8, data: [0, 0, 255, 255].repeat(64) }), x: 3, y: 5 };
+        for (out, layers) in [(part, vec![]), (part, vec![layer.clone()]), ((24, 16), vec![]), ((24, 16), vec![layer])]
+        {
+            let whole = render(part, &cut, out, &layers);
+            let inside = render_part(size, &pixels, origin, part, out, &layers, View::WHOLE);
+            assert!(whole == inside, "{out:?}, {} layers", layers.len());
+        }
+    }
+
+    #[test]
     fn colours_convert_to_bt709_limited_range() {
         // White, black, red and blue as an encoder of this standard writes them.
         for (rgb, yuv) in [
@@ -420,6 +531,32 @@ mod tests {
             let (luma, chroma) = render((64, 64), &solid(64, 64, rgb), (64, 64), &[]);
             let got = [luma[64 * 20 + 20], chroma[64 * 10 + 20], chroma[64 * 10 + 21]];
             assert!(got.iter().zip(yuv).all(|(&g, e)| g.abs_diff(e) <= 1), "{rgb:?}: {got:?}, expected {yuv:?}");
+        }
+    }
+
+    #[test]
+    fn chroma_sits_on_the_even_column() {
+        // H.264 without chroma_loc_info means type 0: a lone red column on black reaches the chroma sample
+        // of its own even column with weight 2/4 and the samples next to it with 1/4; at the left edge
+        // the missing neighbour repeats the first column. Red is Cb 102, Cr 240 against black's 128.
+        for x in [0usize, 1, 20, 21, 63] {
+            let pixels: Vec<u8> =
+                (0..64 * 16).flat_map(|i| if i % 64 == x { [0, 0, 255, 255] } else { [0, 0, 0, 255] }).collect();
+            let (_, chroma) = render((64, 16), &pixels, (64, 16), &[]);
+            for k in 0..32usize {
+                let quarters = [(2 * k).saturating_sub(1), 2 * k, 2 * k + 1]
+                    .into_iter()
+                    .zip([1.0, 2.0, 1.0])
+                    .filter(|&(at, _)| at == x)
+                    .map(|(_, w)| w)
+                    .sum::<f32>();
+                let got = (chroma[4 * 64 + 2 * k], chroma[4 * 64 + 2 * k + 1]);
+                let want = (128.0 - 26.0 * quarters / 4.0, 128.0 + 112.0 * quarters / 4.0);
+                assert!(
+                    (f32::from(got.0) - want.0).abs() <= 2.0 && (f32::from(got.1) - want.1).abs() <= 2.0,
+                    "column {x}, sample {k}: {got:?}, expected {want:?}"
+                );
+            }
         }
     }
 
@@ -438,6 +575,45 @@ mod tests {
             let slack = if factor % 2 == 0 { 3.0 } else { 219.0 / (2.0 * (factor * factor) as f32) + 1.5 };
             assert!(f32::from(*lo) >= 126.0 - slack && f32::from(*hi) <= 126.0 + slack, "factor {factor}: {lo}..{hi}");
         }
+    }
+
+    #[test]
+    fn a_zoomed_view_fills_the_picture_with_its_part() {
+        // Four quadrants; the view is the bottom-right one, of a part that starts inside a larger texture.
+        let (size, origin, part) = ((80u32, 70u32), (10u32, 4u32), (64u32, 64u32));
+        let blue = [40, 60, 200];
+        let pixels: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| {
+                let (x, y) = (i % size.0, i / size.0);
+                let br = x >= origin.0 + part.0 / 2 && y >= origin.1 + part.1 / 2;
+                let [r, g, b] = if br { blue } else { [250, 250, 250] };
+                [b, g, r, 255]
+            })
+            .collect();
+        let view = View { x: 0.5, y: 0.5, w: 0.5 };
+        let (zoomed, _) = render_part(size, &pixels, origin, part, part, &[], view);
+        let (solid_blue, _) = render(part, &solid(part.0, part.1, blue), part, &[]);
+        assert!(
+            zoomed.iter().zip(&solid_blue).all(|(a, b)| a.abs_diff(*b) <= 1),
+            "only the bottom-right quadrant shows"
+        );
+        let (whole, _) = render_part(size, &pixels, origin, part, part, &[], View::WHOLE);
+        assert!(whole[0].abs_diff(solid_blue[0]) > 50, "without zoom the top-left is white");
+    }
+
+    #[test]
+    fn a_zoomed_view_keeps_the_detail_of_the_capture() {
+        // One pixel stripes on a capture twice the size of the output, zoomed twice: the view is cut from the
+        // capture and scaled once. A view cut from the already shrunk picture would be flat grey.
+        let (size, out) = ((256u32, 144u32), (128u32, 72u32));
+        let stripes: Vec<u8> =
+            (0..size.0 * size.1).flat_map(|i| if i % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }).collect();
+        let contrast = |luma: Vec<u8>| luma.iter().max().unwrap() - luma.iter().min().unwrap();
+        let shrunk = contrast(render(size, &stripes, out, &[]).0);
+        assert!(shrunk < 10, "a box filter averages the stripes away: {shrunk}");
+        let view = View { x: 0.25, y: 0.25, w: 0.5 };
+        let zoomed = contrast(render_part(size, &stripes, (0, 0), size, out, &[], view).0);
+        assert!(zoomed >= 200, "the zoomed stripes keep their contrast: {zoomed}");
     }
 
     #[test]

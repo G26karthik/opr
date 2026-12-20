@@ -54,6 +54,7 @@ pub fn run(pos: &[String], flags: &HashMap<String, String>) {
     let g = |k: &str, d: &str| flags.get(k).cloned().unwrap_or(d.to_string());
     let full = g("range", "limited") == "full";
     // frame source: NV12 reference file (preferred, keeps generation out of the CPU numbers) or live render
+    #[allow(clippy::type_complexity)] // one-off local boxed closure, an alias would not make it clearer
     let mut src: Box<dyn FnMut(usize, &mut [u8])> = if let Some(p) = flags.get("ref") {
         let mut f = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(p).expect("ref file"));
         let mut nv = vec![0u8; w * h * 3 / 2];

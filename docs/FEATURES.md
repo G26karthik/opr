@@ -1,0 +1,79 @@
+# Features and what was tested where
+
+## Which version has what
+
+- **0.1.3** is the version this page describes (a pre-release; tag `v0.1.3`). It has downloads for Windows, macOS and Linux.
+- **0.1.2** is the version before it (tag `v0.1.2`). "New in 0.1.3" marks what 0.1.2 does not have.
+
+The check column says how far a new feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).
+
+| Feature | Status | Checked |
+|---|---|---|
+| Display, window and area capture; camera picture; microphone and system sound; pause; global shortcuts; MP4 with H.264 and AAC (Opus on Linux) | Released in 0.1.2 | See the platform table below |
+| Quality presets, resolution, frame rate, sound quality, Settings, About shows capture and encoder | Released in 0.1.2 | Windows laptop, tests |
+| Linux AppImages (VA-API, NVENC, OpenH264) | Released in 0.1.2 (first Linux release) | Virtual machines only |
+| "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
+| Instant replay of the last 30 seconds (Settings, off; not on Wayland) | New in 0.1.3 | One Windows recording; shortcut and switch not driven end to end |
+| Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time (the result screen shows the actual start) and ends at the chosen end | New in 0.1.3 | Unit and file tests; layout not checked by eye |
+| Rename, delete and Copy file on the result screen cover every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file; a rename that would overwrite is refused | New in 0.1.3 | Unit tests with temporary files; clipboard with several files tested on Windows by the list it builds only, not pasted; macOS and Linux code compile-checked by reading only |
+| Crash recovery repairs the recording and only the pointer log and camera file it listed when it started; files of recordings from before 0.1.3 are left alone | New in 0.1.3 | Unit tests with temporary files |
+| Separate tracks for microphone and system sound (off) | New in 0.1.3 | Windows; Linux (Opus) not run |
+| Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | New in 0.1.3 | Fake camera in tests; no real camera |
+| Click zoom and pointer log (off; zoom on Windows only) | New in 0.1.3 | Tests and a Windows run; zoom not checked by eye in a live recording |
+| AV1 (off; only when the graphics chip has a hardware AV1 encoder, Windows) | New in 0.1.3 | One AMD laptop |
+| Reduce echo from the speakers (Windows, off) | New in 0.1.3 | Accepted by Windows; how much echo it removes was not measured |
+| Camera noise reduction | In the 0.1.3 code only, not in Settings | Synthetic clips |
+| Change information from capture (still screens cost less), file synced to disk every 10 s | New in 0.1.3 | Windows laptop, tests; Wayland and macOS not run on real hardware |
+| Capture without a copy: Windows capture surface, Wayland DMA-BUF into VA-API, macOS NV12 surfaces | New in 0.1.3 | Windows laptop; Linux and macOS compile-checked and unit-tested only |
+| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC); long-term references on AMD hardware AV1 (Windows) | New in 0.1.3 | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
+| Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | New in 0.1.3 | Windows laptop, synthetic scenes |
+| Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | New in 0.1.3 | Unit tests; not run on a Wayland desktop |
+| Redesigned window (the screenshots in the README) | New in 0.1.3 | Windows 11 |
+
+## What is recorded, and where it goes
+
+- The screen, a window or an area that you choose.
+- The camera picture, only when you turn the camera on.
+- Your microphone, only when you turn it on.
+- The system sound (what the computer plays), until you turn it off: it is on at first.
+
+Files are written to your computer only: `Videos/OPR`. OPR has no account and does not upload anything. Sharing is up to you: send the file yourself.
+The only network use is optional: on Linux, the download of Cisco's OpenH264 library, which happens only when you press Download
+(a switch in Settings stops OPR from using it).
+
+## Status per platform
+
+| Platform | Status | What has been run |
+|---|---|---|
+| Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
+| Windows on ARM | Built, never run | The release workflow builds it on an ARM computer |
+| Linux, X11 | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 on Xorg: screen, single window, one of two monitors (a split virtual screen), camera and system sound, started and stopped with the shortcut while another window had the focus; area capture, microphone and file copy to the clipboard in tests |
+| Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
+| macOS 13 and later (Apple silicon, Intel) | Tested on hosted virtual Macs | macOS 15 and 26 on Apple silicon, macOS 15 on Intel: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |
+
+Released in 0.1.2: record a display, a window or an area; a camera picture in a round or other shape;
+microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
+Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
+
+The table above describes the runs of what 0.1.2 already had. The parts new in 0.1.3 were checked as the first table says.
+
+What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS.md).
+
+## Quality, resolution, frame rate and sound
+
+Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
+
+- **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
+  quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;
+  unchanged frames are still skipped. It is not lossless, and its files are the largest.
+- **Custom** has a "compression strength" from 0 to 100%. It maps linearly onto the H.264 quantiser: quantiser = 16 + round(strength x 24 / 100),
+  so 0% is 16, 50% is 28 and 100% is 40. A higher number is a stronger compression and a coarser picture. No file size is promised: it depends on the content.
+  On Windows without per-frame quantiser control, the encoder's own quality scale is used instead, and below 16 it gives no finer picture.
+- **Resolution:** Automatic (follows the quality), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
+  smaller, OPR records at the screen's size. H.264 encoders stop at 4096 pixels on the long side, so a larger picture is reduced to fit.
+  In 0.1.2 Automatic records up to 1440 lines on a hardware encoder (1080 on the software encoder) and High and Custom up to 2160.
+  In 0.1.3 Automatic, High and Custom keep the screen's own size on a hardware encoder, and AV1 goes up to 8192 pixels.
+- **Frames per second:** 24, 30 or 60. 120 is not offered because it has not been measured as sustained on any computer here, and 4K at 120 is beyond H.264 levels.
+  The file has a variable frame rate: still screens are not encoded again.
+- **Sound quality:** Automatic (follows the quality: 96, 128, 160 or 192 kbit/s) or one of 96, 128, 160 and 192 kbit/s, which every platform's encoder takes.
+- **Lossless** is not offered. See [research/lossless.md](research/lossless.md).

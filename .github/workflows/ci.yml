@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
-    # Text-only pushes build nothing; main has no required checks to leave pending.
+    branches: [main, dev]
+    # Text-only pushes build nothing; pull requests always run, so required checks never stay pending.
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
   workflow_dispatch:
@@ -57,8 +57,8 @@ jobs:
         run: choco install ffmpeg -y --no-progress
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes the cache: pull requests read it, and do not push out its entries (10 GB limit).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and dev write the cache: pull requests read it, and do not push out its entries (10 GB limit).
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests (Linux runs the X11 tests under Xvfb)

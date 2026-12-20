@@ -16,7 +16,8 @@ use x11rb::{
     protocol::{
         Event,
         xproto::{
-            AtomEnum, ChangeGCAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux, PropMode, Rectangle, WindowClass,
+            AtomEnum, ChangeGCAux, ChangeWindowAttributesAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux,
+            PropMode, Rectangle, WindowClass,
         },
     },
     wrapper::ConnectionExt as _,
@@ -117,6 +118,16 @@ impl Client {
         panic!("no answer to the paste request");
     }
 
+    /// Gives `window` the glyph `glyph` of the standard cursor font, in white on black.
+    fn cursor(&self, window: u32, glyph: u16) {
+        let font = self.conn.generate_id().unwrap();
+        self.conn.open_font(font, b"cursor").unwrap();
+        let cursor = self.conn.generate_id().unwrap();
+        self.conn.create_glyph_cursor(cursor, font, font, glyph, glyph + 1, !0, !0, !0, 0, 0, 0).unwrap();
+        self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().cursor(cursor)).unwrap();
+        self.conn.sync().unwrap();
+    }
+
     pub fn pointer(&self, x: i16, y: i16) {
         self.conn.warp_pointer(x11rb::NONE, self.root, 0, 0, 0, 0, x, y).unwrap();
         self.conn.sync().unwrap();
@@ -174,6 +185,7 @@ fn request(source: Source, cursor: bool) -> VideoRequest {
         fps: 30,
         cursor,
         software: true,
+        codec: Default::default(),
     }
 }
 
@@ -282,6 +294,21 @@ fn the_cursor_is_drawn_moved_and_removed() {
 }
 
 #[test]
+fn a_new_cursor_shape_is_drawn_without_the_pointer_moving() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR shape", rect(300, 300, 100, 100), BLUE);
+    x.cursor(win, 30);
+    x.pointer(350, 350);
+    let mut capture = open(Source::Region(primary().id, rect(300, 300, 100, 100)), true);
+    let cross = frame(&mut capture).unwrap().unwrap();
+
+    x.cursor(win, 150);
+    let watch = frame(&mut capture).unwrap().expect("the new shape is a new picture");
+    assert_ne!(cross.bgra, watch.bgra);
+    x.destroy(win);
+}
+
+#[test]
 fn a_window_is_followed_through_moves_and_resizes_until_it_closes() {
     let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
     let win = x.window("OPR followed", rect(500, 200, 160, 120), BLUE);
@@ -332,7 +359,7 @@ fn a_copied_file_can_be_pasted_as_a_uri_by_other_programs() {
     let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
     let file = std::env::temp_dir().join(format!("opr copy {}.mp4", std::process::id()));
     std::fs::write(&file, b"x").unwrap();
-    copy_file(&file).unwrap();
+    copy_file(std::slice::from_ref(&file)).unwrap();
     let uri = format!("file://{}", file.display().to_string().replace(' ', "%20"));
     assert_eq!(x.paste("text/uri-list"), Some(format!("{uri}\r\n")));
     assert_eq!(x.paste("x-special/gnome-copied-files"), Some(format!("copy\n{uri}")));

@@ -12,12 +12,13 @@ exact picture. One row per scene and setting goes to the CSV.
 
   --encoder amd|nvidia|soft   hardware encoder of that vendor's adapter, or the Microsoft software encoder
   --env KEY=VALUE             handed to the test; the scheduler knobs of the experiments
+                              (OPR_OFFLINE_CHEAPER=1 opens a hardware encoder without its effort setting)
 
 Needs the engine tests built (CARGO_TARGET_DIR=... cargo test -p opr-engine --no-run) and opr-bench
 (cargo build --release in crates/bench). Everything runs below normal priority, one job at a time.
 Stdlib only.
 """
-import argparse, csv, glob, math, os, statistics, subprocess, sys, time
+import argparse, csv, glob, math, os, re, statistics, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,11 +27,13 @@ BENCH = TARGET / "release" / "opr-bench.exe"
 FFMPEG = os.environ.get("FFMPEG", r"C:\ffmpeg\bin\ffmpeg.exe")
 WORK = Path(os.environ.get("OFFLINE_WORK", HERE.parents[2] / "bench-out" / "offline"))
 SCENES = ["staticdoc", "codetyping", "slides", "browserscroll", "desktop", "rapidmotion", "webcamoverlay", "avsync"]
-W, H, FPS, SECONDS = 1920, 1080, 30, 20
+# OFFLINE_SIZE=2560x1440 OFFLINE_FPS=60 OFFLINE_SECONDS=10 for other geometries (handed to the test as OPR_OFFLINE_SIZE/FPS)
+W, H = map(int, os.environ.get("OFFLINE_SIZE", "1920x1080").split("x"))
+FPS, SECONDS = int(os.environ.get("OFFLINE_FPS", 30)), int(os.environ.get("OFFLINE_SECONDS", 20))
 BELOW_NORMAL = 0x4000
 REST_MS = 500  # a picture counts as at rest when it has not changed for at least this long (ms)
 FIELDS = ["scene", "encoder", "quality", "setting", "kbps", "frames", "keys", "ssim", "ssim_rest", "ssim_w5", "ssim_coded",
-          "psnr", "psnr_rest", "psnr_w5", "rest_share", "mean_qp", "max_frame_kb", "seconds", "error"]
+          "psnr", "psnr_rest", "psnr_w5", "rest_share", "mean_qp", "max_frame_kb", "ms_frame", "seconds", "error"]
 
 
 def engine_test():
@@ -67,7 +70,8 @@ def run_one(scene, encoder, quality, setting, env, out):
         if failure := reference_encode(scene, int(quality), prefix):
             return {"error": failure}
         return measure(scene, prefix)
-    penv = dict(os.environ, OPR_OFFLINE_OUT=str(prefix), OPR_OFFLINE_ENCODER=encoder, OPR_OFFLINE_QUALITY=quality, **env)
+    penv = dict(os.environ, OPR_OFFLINE_OUT=str(prefix), OPR_OFFLINE_ENCODER=encoder, OPR_OFFLINE_QUALITY=quality,
+                OPR_OFFLINE_SIZE=f"{W}x{H}", OPR_OFFLINE_FPS=str(FPS), **env)
     gen = subprocess.Popen([str(BENCH), "gen", scene, str(W), str(H), str(FPS), str(SECONDS), "--pix", "bgra", "--marker"],
                            stdout=subprocess.PIPE, creationflags=BELOW_NORMAL)
     test = subprocess.run([engine_test(), "--ignored", "--exact", "platform::windows::video::offline::offline", "--nocapture"],
@@ -76,7 +80,10 @@ def run_one(scene, encoder, quality, setting, env, out):
     gen.wait()
     if test.returncode:
         return {"error": (test.stdout + test.stderr)[-400:].replace("\n", " ")}
-    return measure(scene, prefix)
+    row = measure(scene, prefix)
+    if m := re.search(r"([\d.]+) ms per frame", test.stdout):  # encode and finish, fed flat out
+        row["ms_frame"] = m.group(1)
+    return row
 
 
 def measure(scene, prefix):
@@ -133,7 +140,7 @@ def run(a):
                 w.writeheader()
                 new = False
             w.writerow(row)
-        print({k: row.get(k, "") for k in ("scene", "setting", "kbps", "ssim", "ssim_rest", "ssim_w5", "error")}, flush=True)
+        print({k: row.get(k, "") for k in ("scene", "setting", "kbps", "ssim", "ssim_rest", "ssim_w5", "ms_frame", "error")}, flush=True)
 
 
 def table(a):

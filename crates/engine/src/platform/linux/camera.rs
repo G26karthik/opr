@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     frame::PixelFormat,
     platform::Device,
-    video::{Camera, CameraFrame, Latest},
+    video::{Camera, CameraFrame, Latest, free_frame},
 };
 use std::{
     cmp::Reverse,
@@ -27,7 +27,7 @@ use v4l::{
 };
 use zune_jpeg::{
     JpegDecoder,
-    zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
 /// The picture a camera overlay needs: sharp enough for a large overlay, cheap to convert.
@@ -175,62 +175,115 @@ fn io_error(e: std::io::Error) -> Error {
 }
 
 /// Opens the camera, reports the outcome, then delivers pictures until told to stop. A camera that
-/// disappears leaves no picture behind: its overlay disappears.
+/// disappears leaves no picture behind, so its overlay disappears, and is reopened when it returns.
 fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Result<()>>) {
-    let opened = (|| {
-        let dev = V4l::with_path(path).map_err(io_error)?;
-        let mode =
-            choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
-        let format = dev.set_format(&v4l::Format::new(mode.w, mode.h, mode.kind.fourcc())).map_err(io_error)?;
-        let kind = [Kind::Nv12, Kind::Yuyv, Kind::Mjpeg].into_iter().find(|k| k.fourcc() == format.fourcc);
-        let kind = kind.ok_or_else(|| Error::Unsupported(format!("the camera switched to {}", format.fourcc)))?;
-        // The frame rate is a request: some drivers keep their own.
-        let _ = dev.set_params(&v4l::video::capture::Parameters::with_fps(mode.fps));
-        let mut stream = Stream::with_buffers(&dev, Type::VideoCapture, 4).map_err(io_error)?;
-        stream.set_timeout(POLL);
-        Ok((stream, kind, format))
-    })();
-    let (mut stream, kind, format) = match opened {
+    let (mut stream, mut kind, mut format) = match open(path) {
         Ok(opened) => opened,
         Err(e) => return drop(ready.send(Err(e))),
     };
     let _ = ready.send(Ok(()));
+    let mut pool = Vec::new();
     while !stop.load(Relaxed) {
-        match stream.next() {
+        let lost = match stream.next() {
             Ok((data, meta)) => {
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
-                if let Some(frame) = picture(kind, data, format.width, format.height, format.stride as usize) {
-                    latest.publish(Arc::new(frame));
+                if let Some(frame) = picture(&mut pool, kind, data, format.width, format.height, format.stride as usize)
+                {
+                    latest.publish(frame);
                 }
+                false
             }
-            Err(e) if e.kind() == ErrorKind::TimedOut => {}
-            Err(_) => break,
+            Err(e) => e.kind() != ErrorKind::TimedOut,
+        };
+        if lost {
+            latest.clear();
+            drop(stream);
+            match reopen(path, stop) {
+                Some(opened) => (stream, kind, format) = opened,
+                None => break,
+            }
         }
     }
     latest.clear();
 }
 
-fn picture(kind: Kind, data: &[u8], w: u32, h: u32, stride: usize) -> Option<CameraFrame> {
-    match kind {
-        Kind::Yuyv => Some(CameraFrame { format: PixelFormat::Yuy2, w, h, stride, data: data.to_vec() }),
-        Kind::Nv12 => Some(CameraFrame { format: PixelFormat::Nv12, w, h, stride, data: data.to_vec() }),
-        Kind::Mjpeg => {
-            let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
-            let mut decoder = JpegDecoder::new_with_options(data, options);
-            decoder.decode_headers().ok()?;
-            let (w, h) = decoder.dimensions()?;
-            let mut bgra = vec![0; decoder.output_buffer_size()?];
-            decoder.decode_into(&mut bgra).ok()?;
-            Some(CameraFrame { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride: w * 4, data: bgra })
+/// Tries the same device node again every `POLL` until it opens or the camera is closed.
+// shortcut: a camera that returns under another /dev/video node stays closed; match by bus info if users hit it.
+fn reopen(path: &str, stop: &AtomicBool) -> Option<(Stream<'static>, Kind, v4l::Format)> {
+    while !stop.load(Relaxed) {
+        thread::sleep(POLL);
+        if let Ok(opened) = open(path) {
+            return Some(opened);
         }
     }
+    None
+}
+
+fn open(path: &str) -> Result<(Stream<'static>, Kind, v4l::Format)> {
+    let dev = V4l::with_path(path).map_err(io_error)?;
+    let mode = choose(&modes(&dev)).ok_or_else(|| Error::Unsupported("the camera offers no usable format".into()))?;
+    let format = dev.set_format(&v4l::Format::new(mode.w, mode.h, mode.kind.fourcc())).map_err(io_error)?;
+    let kind = [Kind::Nv12, Kind::Yuyv, Kind::Mjpeg].into_iter().find(|k| k.fourcc() == format.fourcc);
+    let kind = kind.ok_or_else(|| Error::Unsupported(format!("the camera switched to {}", format.fourcc)))?;
+    // The frame rate is a request: some drivers keep their own.
+    let _ = dev.set_params(&v4l::video::capture::Parameters::with_fps(mode.fps));
+    let mut stream = Stream::with_buffers(&dev, Type::VideoCapture, 4).map_err(io_error)?;
+    stream.set_timeout(POLL);
+    Ok((stream, kind, format))
+}
+
+/// The picture in `data` as a frame from `pool`; `None` for a corrupt one.
+fn picture(
+    pool: &mut Vec<Arc<CameraFrame>>,
+    kind: Kind,
+    data: &[u8],
+    w: u32,
+    h: u32,
+    stride: usize,
+) -> Option<Arc<CameraFrame>> {
+    let format = match kind {
+        Kind::Yuyv => PixelFormat::Yuy2,
+        Kind::Nv12 => PixelFormat::Nv12,
+        Kind::Mjpeg => {
+            let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
+            decoder.decode_headers().ok()?;
+            let (w, h) = decoder.dimensions()?;
+            let slot = free_frame(pool, PixelFormat::Bgra, w as u32, h as u32, w * 4);
+            let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+            frame.data.resize(decoder.output_buffer_size()?, 0);
+            decoder.decode_into(&mut frame.data).ok()?;
+            return Some(slot.clone());
+        }
+    };
+    let slot = free_frame(pool, format, w, h, stride);
+    let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+    frame.data.clear();
+    frame.data.extend_from_slice(data);
+    Some(slot.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn reopen_keeps_trying_a_missing_camera_until_closed() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let closer = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                thread::sleep(POLL * 3);
+                stop.store(true, Relaxed);
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(reopen("/dev/opr-missing-camera", &stop).is_none());
+        assert!(started.elapsed() >= POLL * 3);
+        closer.join().unwrap();
+    }
 
     fn mode(kind: Kind, w: u32, h: u32, fps: u32) -> Mode {
         Mode { kind, w, h, fps }
@@ -283,10 +336,34 @@ mod tests {
             .output()
             .unwrap()
             .stdout;
-        let frame = picture(Kind::Mjpeg, &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
+        let mut pool = Vec::new();
+        let frame = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
         assert_eq!((frame.format, frame.w, frame.h, frame.stride), (PixelFormat::Bgra, 64, 48, 256));
         let pixel = &frame.data[(24 * 64 + 32) * 4..][..4];
         assert!(pixel[0].abs_diff(0xe0) < 8 && pixel[1].abs_diff(0x60) < 8 && pixel[2].abs_diff(0x20) < 8, "{pixel:?}");
-        assert!(picture(Kind::Mjpeg, b"not a jpeg", 0, 0, 0).is_none());
+        assert!(picture(&mut pool, Kind::Mjpeg, b"not a jpeg", 0, 0, 0).is_none());
+        // A second picture lands in the frame the first one left behind.
+        let first = frame.data.as_ptr();
+        drop(frame);
+        let again = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).unwrap();
+        assert_eq!((again.data.as_ptr(), pool.len()), (first, 1));
+    }
+
+    #[test]
+    fn raw_pictures_reuse_frames_that_nobody_holds() {
+        let mut pool = Vec::new();
+        let (a, b) = ([1u8; 8], [2u8; 8]);
+        let first = picture(&mut pool, Kind::Yuyv, &a, 2, 2, 4).unwrap();
+        let kept = first.data.as_ptr();
+        // A frame a reader still holds is not overwritten.
+        let second = picture(&mut pool, Kind::Yuyv, &b, 2, 2, 4).unwrap();
+        assert_eq!((first.data.as_slice(), second.data.as_slice(), pool.len()), (&a[..], &b[..], 2));
+        drop((first, second));
+        let third = picture(&mut pool, Kind::Yuyv, &b[..6], 2, 2, 4).unwrap();
+        assert_eq!((third.data.as_slice(), pool.len()), (&b[..6], 2));
+        assert_eq!(third.data.as_ptr(), kept);
+        // A new shape starts a new pool.
+        picture(&mut pool, Kind::Nv12, &a, 4, 1, 4).unwrap();
+        assert_eq!(pool.len(), 1);
     }
 }

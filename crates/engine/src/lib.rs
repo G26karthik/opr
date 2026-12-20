@@ -17,13 +17,20 @@ pub mod error;
 pub mod frame;
 pub mod mp4;
 pub mod platform;
+pub mod pointer;
 pub mod preview;
+mod replay;
+pub use replay::Clip;
+// Only the Windows and NVENC (Linux) encoders keep long-term references so far.
+#[cfg(any(windows, target_os = "linux", test))]
+mod refs;
 mod scale;
 pub mod schedule;
 pub mod session;
 pub mod soft;
 pub mod timeline;
 pub mod video;
+pub mod zoom;
 
 pub use error::{Error, Result};
 

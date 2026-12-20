@@ -4,8 +4,8 @@
 use opr_engine::{
     Error,
     audio::{Codec, opus_config},
-    mp4::{AudioTrack, Mp4Writer, VideoTrack, recover},
-    video::VideoPacket,
+    mp4::{AudioTrack, Mp4Writer, VideoTrack, recover, trim},
+    video::{VideoCodec, VideoPacket},
 };
 use std::{
     fs::{self, File},
@@ -89,7 +89,7 @@ fn writer(path: &Path, clip: &Clip) -> Mp4Writer {
     let audio =
         AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
     let _ = std::fs::remove_file(path); // left by an earlier run; the writer never overwrites
-    Mp4Writer::create(path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap()
+    Mp4Writer::create(path, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap()
 }
 
 /// Feeds every frame, and before each the audio packets that were due, like the session does.
@@ -97,12 +97,12 @@ fn feed(w: &mut Mp4Writer, clip: &Clip) {
     let mut next = 0;
     for (i, (data, key)) in clip.video.iter().enumerate() {
         while next < clip.audio.len() && (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i) {
-            w.audio(&clip.audio[next]).unwrap();
+            w.audio(0, &clip.audio[next]).unwrap();
             next += 1;
         }
         w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
     }
-    clip.audio[next..].iter().for_each(|p| w.audio(p).unwrap());
+    clip.audio[next..].iter().for_each(|p| w.audio(0, p).unwrap());
 }
 
 fn dir() -> PathBuf {
@@ -163,6 +163,9 @@ struct Trak {
     at: Vec<(u64, u32)>,
     edit: Option<(u64, u64)>,
     co64: bool,
+    /// The tkhd flags (1 enabled, 2 in the movie) and alternate group.
+    flags: u32,
+    group: u16,
 }
 
 struct Mp4 {
@@ -234,7 +237,18 @@ fn trak(t: &[u8]) -> Trak {
         assert_eq!(be32(l, 4), 1);
         (u64::from(be32(l, 8)), u64::from(be32(l, 12)))
     });
-    Trak { entry: String::from_utf8(get(stbl, "stsd")[12..16].to_vec()).unwrap(), deltas, sync, at, edit, co64 }
+    let tkhd = get(t, "tkhd");
+    let entry = String::from_utf8(get(stbl, "stsd")[12..16].to_vec()).unwrap();
+    Trak {
+        entry,
+        deltas,
+        sync,
+        at,
+        edit,
+        co64,
+        flags: be32(tkhd, 0) & 0xff_ffff,
+        group: u16::from_be_bytes([tkhd[34], tkhd[35]]),
+    }
 }
 
 fn read(path: &Path, at: u64, n: u32) -> Vec<u8> {
@@ -413,16 +427,17 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
         let path = dir().join(name);
         let _ = fs::remove_file(&path);
         let audio = AudioTrack { rate: 48_000, channels: 2, config: config.clone(), priming: 312, codec: Codec::Opus };
-        let mut w = Mp4Writer::create(&path, VideoTrack { w: 96, h: 64 }, Some(audio)).unwrap();
+        let mut w =
+            Mp4Writer::create(&path, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap();
         let mut next = 0;
         for (i, (data, key)) in clip.video.iter().enumerate() {
             while next < packets.len() && (next as i64) * 960 * 1_000_000_000 / 48_000 <= pts(i) {
-                w.audio(&packets[next]).unwrap();
+                w.audio(0, &packets[next]).unwrap();
                 next += 1;
             }
             w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
         }
-        packets[next..].iter().for_each(|p| w.audio(p).unwrap());
+        packets[next..].iter().for_each(|p| w.audio(0, p).unwrap());
         if finish {
             w.finish(duration(&clip)).unwrap()
         } else {
@@ -444,6 +459,94 @@ fn opus_audio_gets_its_own_entry_and_survives_recovery() {
     let crashed = make("opus-crash.mp4", false);
     assert!(recover(&crashed).unwrap());
     assert!(looks_right(&crashed) > 0);
+}
+
+/// The mix plus a microphone and a system track (shorter, so that the tracks can be told apart): all three
+/// are written and survive recovery, and only the first is enabled, so that players do not mix them.
+#[test]
+fn extra_audio_tracks_are_listed_decoded_and_recovered_but_only_the_first_is_enabled() {
+    let clip = clip();
+    let n = clip.audio.len();
+    let lens = [n, n - 10, n - 20];
+    let make = |name: &str, finish: bool| {
+        let path = dir().join(name);
+        let _ = fs::remove_file(&path);
+        let track = || AudioTrack {
+            rate: 48_000,
+            channels: 1,
+            config: clip.config.clone(),
+            priming: PRIMING,
+            codec: Codec::Aac,
+        };
+        let mut w = Mp4Writer::create(
+            &path,
+            VideoTrack { w: 96, h: 64, codec: Default::default() },
+            vec![track(), track(), track()],
+        )
+        .unwrap();
+        let mut next = 0;
+        let due = |next: usize, i: usize| (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i);
+        for (i, (data, key)) in clip.video.iter().enumerate() {
+            while next < n && due(next, i) {
+                (0..3).filter(|&k| next < lens[k]).for_each(|k| w.audio(k, &clip.audio[next]).unwrap());
+                next += 1;
+            }
+            w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+        }
+        (0..3).for_each(|k| clip.audio[next.min(lens[k])..lens[k]].iter().for_each(|p| w.audio(k, p).unwrap()));
+        if finish {
+            w.finish(duration(&clip)).unwrap()
+        } else {
+            drop(w)
+        }
+        path
+    };
+    let looks_right = |path: &Path, whole: bool| {
+        let m = parse(path);
+        assert_eq!(m.tracks.len(), 4);
+        assert_eq!(m.tracks.iter().map(|t| t.entry.as_str()).collect::<Vec<_>>(), ["avc1", "mp4a", "mp4a", "mp4a"]);
+        assert_eq!(
+            m.tracks.iter().map(|t| t.flags).collect::<Vec<_>>(),
+            [3, 3, 2, 2],
+            "enabled, then in the movie only"
+        );
+        assert_eq!(
+            m.tracks.iter().map(|t| t.group).collect::<Vec<_>>(),
+            [0, 1, 1, 1],
+            "one group, so that players pick one"
+        );
+        for (k, a) in m.tracks[1..].iter().enumerate() {
+            assert!(!a.at.is_empty() && (!whole || a.at.len() == lens[k]), "track {k}: {} packets", a.at.len());
+            for (i, &(at, size)) in a.at.iter().enumerate() {
+                assert_eq!(read(path, at, size), clip.audio[i], "track {k} packet {i}");
+            }
+            assert_eq!(a.edit.map(|e| e.1), Some(u64::from(PRIMING)));
+        }
+        m
+    };
+    let path = make("three-audio.mp4", true);
+    looks_right(&path, true);
+    if let Some(rows) = probe(&path, "a", "stream=index:stream_disposition=default") {
+        assert_eq!(rows, [["1", "1"], ["2", "0"], ["3", "0"]], "ffprobe: only the first audio stream is the default");
+        for (k, len) in lens.iter().enumerate() {
+            assert_eq!(probe(&path, &format!("a:{k}"), "packet=pts").unwrap().len(), *len);
+            let out = Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&path)
+                .args(["-map", &format!("0:a:{k}"), "-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && out.stderr.is_empty(),
+                "track {k}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    let crashed = make("three-audio-crash.mp4", false);
+    assert!(recover(&crashed).unwrap());
+    looks_right(&crashed, false);
+    assert_eq!(decode_errors(&crashed), "");
 }
 
 #[test]
@@ -525,6 +628,47 @@ fn recovery_leaves_foreign_and_finished_files_alone() {
         assert_eq!(fs::read(&path).unwrap(), content);
     }
     assert!(recover(&dir().join("missing.mp4")).is_err());
+}
+
+#[test]
+fn av1_files_keep_their_samples_and_brand_through_finish_recovery_and_trim() {
+    // Not decodable pictures: the writer only looks at the OBU structure. The key frames repeat the header.
+    let header = [0x0a, 0x0b, 0x00, 0, 0, 0, 0x04, 0, 0, 0, 0x7b, 0, 0];
+    let frame = |i: u8| vec![0x32, 2, i, i];
+    let unit = |i: u8, key: bool| [&[0x12, 0][..], if key { &header } else { &[] }, &frame(i)].concat();
+    let sample = |i: u8, key: bool| [if key { &header[..] } else { &[] }, &frame(i)].concat();
+    let t = |i: usize| i as i64 * 33_333_333;
+    let av1 = VideoTrack { w: 96, h: 64, codec: VideoCodec::Av1 };
+    let (done, cut, out) = (dir().join("av1.mp4"), dir().join("av1-crash.mp4"), dir().join("av1-trim.mp4"));
+    let _ = (fs::remove_file(&done), fs::remove_file(&cut), fs::remove_file(&out));
+    for (path, finish) in [(&done, true), (&cut, false)] {
+        let mut w = Mp4Writer::create(path, av1, Vec::new()).unwrap();
+        for i in 0..8 {
+            w.video(&VideoPacket { pts: t(i), key: i % 3 == 0, data: unit(i as u8, i % 3 == 0) }).unwrap();
+        }
+        if finish {
+            w.finish(t(8)).unwrap();
+        } else {
+            drop(w);
+        }
+    }
+    assert!(recover(&cut).unwrap());
+    for path in [&done, &cut] {
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(&bytes[16..32], b"isomiso5av01mp41", "brands of {path:?}");
+        assert!(bytes.windows(4).any(|w| w == b"av1C"));
+        let v = &parse(path).tracks[0];
+        // A crash loses the frames after the last complete fragment, which ends before the key frame at 6.
+        assert_eq!(v.sync[..2], [1, 4], "{path:?}");
+        for (i, &(at, size)) in v.at.iter().enumerate() {
+            assert_eq!(read(path, at, size), sample(i as u8, i % 3 == 0), "frame {i} of {path:?}");
+        }
+    }
+    trim(&done, &out, t(3), t(5)).unwrap();
+    assert_eq!(&fs::read(&out).unwrap()[16..32], b"isomiso5av01mp41");
+    let v = &parse(&out).tracks[0];
+    assert_eq!((v.at.len(), v.sync.clone()), (2, vec![1]));
+    assert_eq!(read(&out, v.at[0].0, v.at[0].1), sample(3, true));
 }
 
 #[test]
@@ -621,4 +765,196 @@ fn recovery_survives_corrupted_files() {
     }
     println!("fuzz: {recovered} recovered, {refused} refused");
     assert!(recovered > 500 && refused > 500);
+}
+
+// ---- trim ------------------------------------------------------------------------------------
+
+fn rescale(v: u64, from: u64, to: u64) -> u64 {
+    ((u128::from(v) * u128::from(to) + u128::from(from) / 2) / u128::from(from)) as u64
+}
+
+fn dts(i: usize) -> u64 {
+    if i == 0 { 0 } else { ticks(pts(i)) }
+}
+
+/// Like `finished`, with the audio three times as a recording with a microphone and system sound has it
+/// (the second and third a little shorter).
+fn finished3(name: &str, clip: &Clip) -> PathBuf {
+    let path = dir().join(name);
+    let _ = fs::remove_file(&path);
+    let track =
+        || AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
+    let video = VideoTrack { w: 96, h: 64, codec: Default::default() };
+    let mut w = Mp4Writer::create(&path, video, vec![track(), track(), track()]).unwrap();
+    let (n, mut next) = (clip.audio.len(), 0);
+    let lens = [n, n - 10, n - 20];
+    for (i, (data, key)) in clip.video.iter().enumerate() {
+        while next < n && (next as i64) * 1024 * 1_000_000_000 / 48_000 <= pts(i) {
+            (0..3).filter(|&k| next < lens[k]).for_each(|k| w.audio(k, &clip.audio[next]).unwrap());
+            next += 1;
+        }
+        w.video(&VideoPacket { pts: pts(i), key: *key, data: data.clone() }).unwrap();
+    }
+    (0..3).for_each(|k| clip.audio[next.min(lens[k])..lens[k]].iter().for_each(|p| w.audio(k, p).unwrap()));
+    w.finish(duration(clip)).unwrap();
+    path
+}
+
+/// What a cut must satisfy from its sample tables alone, whatever its edit lists say: the video starts on a
+/// key frame at or after `start_ns`, no audio packet of any track starts before it, and the audio starts
+/// with the video (less than one packet late). Returns the index of the first video frame.
+fn assert_clean_cut(out: &Path, clip: &Clip, start_ns: i64, audio_tracks: usize) -> usize {
+    let m = parse(out);
+    assert_eq!(m.tracks.len(), 1 + audio_tracks);
+    let v = &m.tracks[0];
+    let first = (0..clip.video.len()).find(|&i| read(out, v.at[0].0, v.at[0].1) == clip.samples[i]).unwrap();
+    assert!(clip.video[first].1 && v.sync.first() == Some(&1), "the cut starts on a key frame");
+    assert!(dts(first) >= ticks(start_ns), "the video starts at frame {first}, before the cut");
+    for (i, &(at, size)) in v.at.iter().enumerate() {
+        assert_eq!(read(out, at, size), clip.samples[first + i], "frame {}", first + i);
+    }
+    let priming = u64::from(PRIMING);
+    let wanted = priming + rescale(ticks(start_ns), 90_000, 48_000);
+    let video_start = priming + rescale(dts(first), 90_000, 48_000);
+    for (k, a) in m.tracks[1..].iter().enumerate() {
+        let j0 = (0..clip.audio.len()).find(|&j| read(out, a.at[0].0, a.at[0].1) == clip.audio[j]).unwrap();
+        for (i, &(at, size)) in a.at.iter().enumerate() {
+            assert_eq!(read(out, at, size), clip.audio[j0 + i], "track {k} packet {}", j0 + i);
+        }
+        assert!(j0 as u64 * 1024 >= wanted, "track {k}: packet {j0} starts before the cut");
+        let skip = a.edit.unwrap().1;
+        let heard = j0 as u64 * 1024 + skip;
+        assert!(skip < 2 * priming, "track {k}: {skip} samples of lead-in");
+        assert!(
+            heard >= video_start && heard - video_start < 1024,
+            "track {k}: audio at {heard}, video at {video_start}"
+        );
+    }
+    first
+}
+
+#[test]
+fn trim_starts_at_the_first_key_frame_at_or_after_the_cut_and_keeps_nothing_before_it() {
+    let clip = clip();
+    let src = finished3("trim-src.mp4", &clip);
+    let (out, exact, again) = (dir().join("trim-out.mp4"), dir().join("trim-exact.mp4"), dir().join("trim-again.mp4"));
+    let _ = (fs::remove_file(&out), fs::remove_file(&exact), fs::remove_file(&again));
+    let n = clip.video.len();
+    let keys: Vec<usize> = (0..n).filter(|&i| clip.video[i].1).collect();
+    assert!(keys.len() >= 3 && keys[1] > keys[0] + 1, "the clip needs key frames to cut between: {keys:?}");
+    // From the frame after the first key frame, so the second one is the start, to frame n-3.
+    let (t0, t1) = (pts(keys[0] + 1), pts(n - 3));
+    let (start, end) = trim(&src, &out, t0, t1).unwrap();
+    assert_eq!((ticks(start), ticks(end)), (dts(keys[1]), dts(n - 3)), "the actual start and end");
+    assert!(start >= t0);
+
+    let first = assert_clean_cut(&out, &clip, t0, 3);
+    assert_eq!(first, keys[1]);
+    let mp4 = parse(&out);
+    let v = &mp4.tracks[0];
+    assert_eq!(v.at.len(), n - 3 - first, "no frame after the one the end falls in");
+    assert_eq!(v.edit, None, "no lead-in to hide");
+    assert_eq!(v.deltas.iter().map(|&d| u64::from(d)).sum::<u64>(), dts(n - 3) - dts(first));
+    let end_audio = u64::from(PRIMING) + rescale(dts(n - 3), 90_000, 48_000);
+    for (k, a) in mp4.tracks[1..].iter().enumerate() {
+        let j0 = (0..clip.audio.len()).find(|&j| read(&out, a.at[0].0, a.at[0].1) == clip.audio[j]).unwrap();
+        assert!(((j0 + a.at.len() - 1) * 1024) as u64 <= end_audio, "track {k} runs past the end");
+        assert!(a.at.len() >= 2);
+    }
+    assert!(!recover(&out).unwrap(), "a cut file reads as finished");
+    if let Some(d) = probe(&out, "v:0", "stream=start_time,duration") {
+        let (start, len) = (d[0][0].parse::<f64>().unwrap(), d[0][1].parse::<f64>().unwrap());
+        assert!(start.abs() < 0.002 && (len - (dts(n - 3) - dts(first)) as f64 / 90_000.0).abs() < 0.03, "{d:?}");
+        for stream in ["a:0", "a:1", "a:2"] {
+            let a = probe(&out, stream, "stream=start_time").unwrap()[0][0].parse::<f64>().unwrap();
+            assert!((-0.002..0.03).contains(&a), "{stream} starts at {a} s, the video at 0");
+        }
+        assert_eq!(decode_errors(&out), "");
+    }
+
+    // A start that is a key frame stays there.
+    let (start, _) = trim(&src, &exact, pts(keys[1]), t1).unwrap();
+    assert_eq!(ticks(start), dts(keys[1]));
+    assert_eq!(assert_clean_cut(&exact, &clip, pts(keys[1]), 3), keys[1]);
+
+    // Cutting a cut never brings anything back: the video is the same, no audio from before comes with it.
+    let (start, _) = trim(&out, &again, 0, i64::MAX / 2).unwrap();
+    assert_eq!(start, 0);
+    let twice = parse(&again);
+    assert_eq!((twice.tracks[0].at.len(), twice.tracks[0].edit), (v.at.len(), v.edit));
+    for (a, b) in mp4.tracks[1..].iter().zip(&twice.tracks[1..]) {
+        assert!(b.at.len() <= a.at.len() && !b.at.is_empty());
+        let (last, first) = (a.at.len() - 1, a.at.len() - b.at.len());
+        assert_eq!(read(&again, b.at[0].0, b.at[0].1), read(&out, a.at[first].0, a.at[first].1));
+        assert_eq!(
+            read(&again, b.at[b.at.len() - 1].0, b.at[b.at.len() - 1].1),
+            read(&out, a.at[last].0, a.at[last].1)
+        );
+    }
+}
+
+#[test]
+fn trim_refuses_unfinished_files_and_empty_cuts_and_leaves_nothing_behind() {
+    let clip = clip();
+    let (src, broken) = (finished("trim-src2.mp4", &clip), crashed("trim-crashed.mp4", &clip));
+    let out = dir().join("trim-none.mp4");
+    let _ = fs::remove_file(&out);
+    assert!(trim(&broken, &out, 0, 1_000_000_000).is_err());
+    assert!(trim(&src, &out, 500_000_000, 500_000_000).is_err());
+    assert!(trim(&src, &out, duration(&clip) + 1_000_000_000, i64::MAX / 2).is_err());
+    // After the last key frame there is no clean place to start.
+    let last_key = (0..clip.video.len()).rfind(|&i| clip.video[i].1).unwrap();
+    let why = trim(&src, &out, pts(last_key) + 1_000_000, duration(&clip)).unwrap_err().to_string();
+    assert!(why.contains("clean starting point"), "{why}");
+    assert!(!out.exists());
+    assert!(trim(&src, &src, 0, 1_000_000_000).is_err(), "never overwrites");
+}
+
+/// A still screen: the encoder sends about one frame a second while the sound goes on. A cut that ends between
+/// two frames keeps no frame time, audio packet or encoded sound after its end. Read from the sample tables
+/// alone, whatever the edit lists say.
+#[test]
+fn trim_keeps_nothing_after_the_end_even_when_one_frame_lasts_a_second() {
+    let clip = clip();
+    let src = dir().join("trim-still.mp4");
+    let _ = fs::remove_file(&src);
+    let audio =
+        AudioTrack { rate: 48_000, channels: 1, config: clip.config.clone(), priming: PRIMING, codec: Codec::Aac };
+    let mut w = Mp4Writer::create(&src, VideoTrack { w: 96, h: 64, codec: Default::default() }, vec![audio]).unwrap();
+    // Every audio packet says which one it is; the writer never looks inside.
+    let packets: Vec<Vec<u8>> = (0..282u16).map(|j| [&[0x21][..], &j.to_be_bytes(), &[0x5A]].concat()).collect();
+    let second = 1_000_000_000i64;
+    let mut next = 0;
+    for (i, (data, key)) in clip.video[..6].iter().enumerate() {
+        let pts = i as i64 * second;
+        while next < packets.len() && (next as i64) * 1024 * second / 48_000 <= pts {
+            w.audio(0, &packets[next]).unwrap();
+            next += 1;
+        }
+        w.video(&VideoPacket { pts, key: *key, data: data.clone() }).unwrap();
+    }
+    packets[next..].iter().for_each(|p| w.audio(0, p).unwrap());
+    w.finish(6 * second).unwrap();
+
+    let out = dir().join("trim-still-out.mp4");
+    let _ = fs::remove_file(&out);
+    let end = 2 * second + second / 2;
+    assert_eq!(trim(&src, &out, 0, end).unwrap(), (0, end), "the end stays where it was asked for");
+    let m = parse(&out);
+    let v = &m.tracks[0];
+    assert_eq!(v.at.len(), 3, "the frames from 0, 1 and 2 s");
+    assert_eq!(v.deltas.iter().map(|&d| u64::from(d)).sum::<u64>(), ticks(end), "the last frame ends at the end");
+    let ids: Vec<u64> = m.tracks[1]
+        .at
+        .iter()
+        .map(|&(at, size)| {
+            let p = read(&out, at, size);
+            u64::from(u16::from_be_bytes([p[1], p[2]]))
+        })
+        .collect();
+    assert_eq!(ids, (ids[0]..=ids[ids.len() - 1]).collect::<Vec<_>>(), "no packet skipped");
+    // AAC packet j encodes the samples j * 1024 to (j + 2) * 1024 (its window); PRIMING of them come first.
+    let (last, limit) = (ids[ids.len() - 1], u64::from(PRIMING) + rescale(ticks(end), 90_000, 48_000));
+    assert!((last + 2) * 1024 <= limit, "packet {last} holds sound from after the end, sample {limit}");
+    assert!((last + 4) * 1024 > limit, "the sound stops {} samples early", limit - (last + 2) * 1024);
 }

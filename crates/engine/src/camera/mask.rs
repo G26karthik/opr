@@ -67,7 +67,7 @@ fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
         },
-        ..usvg::Options::default()
+        ..Default::default()
     };
     let tree = usvg::Tree::from_str(src, &options).map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
     // They can take minutes at the size of the recording, and a shape needs neither.

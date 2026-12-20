@@ -8,7 +8,7 @@ use opr_engine::{
     frame::PixelFormat,
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, Recorder},
-    video::{Camera, CameraFrame, Latest, output_size},
+    video::{Camera, CameraFrame, Latest, VideoCodec, output_size},
 };
 use std::{
     path::PathBuf,
@@ -129,8 +129,15 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         })
     };
     let asked = Arc::new(AtomicU32::new(0));
-    let request =
-        VideoRequest { source: Source::Display(display.id), quality, resolution, fps, cursor: false, software: false };
+    let request = VideoRequest {
+        source: Source::Display(display.id),
+        quality,
+        resolution,
+        fps,
+        cursor: false,
+        software: false,
+        codec: Default::default(),
+    };
     let config = Config {
         output: output.clone(),
         fps,
@@ -149,6 +156,10 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
                 platform::aac_encoder(bps)
             })
         },
+        separate_audio: false,
+        replay: Duration::ZERO,
+        pointer: None,
+        camera_file: false,
         cancel: Arc::default(),
     };
     let result = Recorder::start(config).map(|r| {
@@ -196,7 +207,7 @@ fn the_resolution_setting_sets_the_size_of_the_picture_and_never_enlarges() {
         [(Resolution::P2160, 2160), (Resolution::P1440, 1440), (Resolution::P1080, 1080), (Resolution::P720, 720)]
     {
         let Some(clip) = record("resolution", Quality::High, resolution, 30, None) else { return };
-        let expected = output_size(source, Quality::High, resolution, false);
+        let expected = output_size(source, Quality::High, resolution, false, VideoCodec::H264);
         assert_eq!(clip.size, expected, "{resolution:?} of {source:?}");
         assert!(
             clip.size.0 <= source.0 && clip.size.1 <= source.1,
@@ -215,10 +226,10 @@ fn the_frame_rate_setting_sets_the_rate_and_the_times_match_the_recording() {
     let mut rates = Vec::new();
     for fps in [24, 30, 60] {
         let Some(clip) = record("fps", Quality::High, Resolution::P720, fps, None) else { return };
-        // Never faster than asked. Reached at opt-level 2 (24.4, 30.4, 60.4); an unoptimised build spends about
-        // 30 ms per camera picture against 2 ms there, so it falls behind and is only held to the ordering below.
+        // Never faster than asked, and nearly reached: 24.4, 30.4 and 60.4, even pinned to one core, with the
+        // engine at the opt-level 2 the dev profile in Cargo.toml gives it. Unoptimised it fell behind (20, 22, 27).
         let target = f64::from(fps);
-        let reached = if cfg!(debug_assertions) { 0.0 } else { 0.9 };
+        let reached = 0.9;
         assert!(clip.fps < target * 1.05 && clip.fps > target * reached, "{fps}: {:.1} frames per second", clip.fps);
         assert!(
             (clip.file_seconds - clip.seconds).abs() < 0.15,

@@ -12,8 +12,8 @@ use opr_engine::{
     camera::CameraLayout,
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
-    session::{Config, Recorder, Recording},
-    video::Camera,
+    session::{Config, PointerUse, Recorder, Recording},
+    video::{Camera, VideoCodec},
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
@@ -37,7 +37,17 @@ fn present(id: &str) -> &str {
 
 /// What the screen is captured with: the settings as the window saved them.
 fn video_request(s: &Settings, source: Source) -> VideoRequest {
-    VideoRequest { source, quality: s.quality, resolution: s.resolution, fps: s.fps, cursor: s.cursor, software: false }
+    // The chosen codec may have gone with a driver or a graphics card; H.264 always works.
+    let codec = if platform::av1_available() { s.codec } else { VideoCodec::H264 };
+    VideoRequest {
+        source,
+        quality: s.quality,
+        codec,
+        resolution: s.resolution,
+        fps: s.fps,
+        cursor: s.cursor,
+        software: false,
+    }
 }
 
 fn config(
@@ -49,6 +59,12 @@ fn config(
     microphone: String,
     cancel: Arc<AtomicBool>,
 ) -> Config {
+    let reduce_echo = s.reduce_echo;
+    let pointer = (s.pointer || s.click_zoom).then(|| PointerUse {
+        source: request.source.clone(),
+        log: s.pointer,
+        zoom: s.click_zoom,
+    });
     Config {
         output,
         fps: s.fps,
@@ -58,14 +74,21 @@ fn config(
         video: Box::new(move || platform::open_video(&request)),
         camera,
         layout: s.layout,
-        microphone: s
-            .microphone_on
-            .then(|| Box::new(move || platform::open_microphone(&microphone)) as opr_engine::session::OpenAudio),
+        microphone: s.microphone_on.then(|| {
+            Box::new(move || platform::open_microphone(&microphone, reduce_echo)) as opr_engine::session::OpenAudio
+        }),
         system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),
+        separate_audio: s.separate_audio,
+        replay: if s.replay { REPLAY } else { Duration::ZERO },
+        pointer,
+        camera_file: s.camera_file,
         cancel,
     }
 }
+
+/// How much of the recording the replay buffer keeps.
+const REPLAY: Duration = Duration::from_secs(30);
 
 /// How often the recorder is asked for its status.
 const POLL: Duration = Duration::from_millis(220);
@@ -170,7 +193,27 @@ impl App {
             Action::Record => self.toggle(),
             Action::Pause => self.dispatch(Event::Pause),
             Action::Camera => self.toggle_camera(),
+            Action::Replay => self.save_replay(),
         }
+    }
+
+    /// Saves the buffered seconds next to the recordings; the recording goes on. The snapshot is taken here,
+    /// the file is written on another thread.
+    fn save_replay(self: &Rc<Self>) {
+        let clip = match self.recording.borrow().recorder.as_ref().map(Recorder::replay_clip) {
+            Some(Ok(clip)) => clip,
+            Some(Err(e)) => return self.toolbar.set_warning(format!("{e}").into()),
+            None => return,
+        };
+        let stem = files::stem(files::now()).replacen("Recording", "Replay", 1);
+        let path = files::unused(&self.folder(), &stem, "mp4");
+        thread::spawn(move || {
+            let text = match clip.save(&path) {
+                Ok(()) => format!("Saved the last {} seconds as {}.", REPLAY.as_secs(), files::short_path(&path)),
+                Err(e) => format!("The replay could not be saved: {e}"),
+            };
+            on_ui(move |app| app.toolbar.set_warning(text.into()));
+        });
     }
 
     pub(super) fn dispatch(self: &Rc<Self>, event: Event) {
@@ -318,8 +361,16 @@ impl App {
                 ))));
             }
         };
-        // Written before the recording starts, so that even a crash leaves a way to repair the file.
-        self.update(|s| s.active = Some(output.clone()));
+        // Written before the recording starts, so that even a crash leaves a way to repair the file. The names
+        // are free (files::new_recording), so the files listed here can only come from this recording.
+        let aux = [
+            (s.pointer, files::pointer_log(&output)),
+            (s.camera_file && camera.is_some(), files::camera_file(&output)),
+        ]
+        .into_iter()
+        .filter_map(|(on, path)| on.then_some(path))
+        .collect();
+        self.update(|s| (s.active, s.active_aux) = (Some(output.clone()), aux));
         self.flush();
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
@@ -367,7 +418,7 @@ impl App {
                 self.dispatch(Event::Started(Ok(())));
             }
             Err(e) => {
-                self.update(|s| s.active = None);
+                self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
                 self.flush();
                 let missing = matches!(e, opr_engine::Error::NoEncoder);
                 self.dispatch(Event::Started(Err(e.to_string())));
@@ -381,13 +432,13 @@ impl App {
     fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
         // A newer recording may have registered its own file by now.
         if self.settings.borrow().active.as_deref() == Some(output) {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
             self.flush();
         }
         if let Ok(recorder) = started {
             thread::spawn(move || {
-                if let Ok(Recording { files, .. }) = recorder.stop() {
-                    for file in files {
+                if let Ok(Recording { files, aux, .. }) = recorder.stop() {
+                    for file in files.into_iter().chain(aux) {
                         let _ = std::fs::remove_file(file);
                     }
                 }
@@ -402,7 +453,9 @@ impl App {
         self.show_time(status.duration);
         self.toolbar.set_paused(status.paused);
         if !status.backend.is_empty() {
-            self.state().set_encoder(status.backend.into());
+            let camera = Some(status.camera_backend).filter(|c| !c.is_empty());
+            let text = camera.map_or(status.backend.clone(), |c| format!("{}; camera file: {c}", status.backend));
+            self.state().set_encoder(text.into());
         }
         self.toolbar.set_level(meter::smooth(self.toolbar.get_level(), status.level));
         let dismissed = self.recording.borrow().dismissed.clone();
@@ -434,13 +487,17 @@ impl App {
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
         // After a failure the file stays registered, so the next start repairs it.
         if stopped.is_ok() {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
             self.flush();
         }
         let result = match stopped {
-            Ok(Recording { files, .. }) if files.is_empty() => Err("Nothing was recorded.".to_string()),
-            Ok(Recording { files, warning }) => {
-                Ok(Done { files, duration: Some(duration), notice: warning, recovered: false })
+            Ok(Recording { files, aux, .. }) if files.is_empty() => {
+                // A pointer log without a video is of no use to anyone.
+                drop(files::delete(&[], &aux));
+                Err("Nothing was recorded.".to_string())
+            }
+            Ok(Recording { files, aux, warning }) => {
+                Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
             }
             Err(e) => Err(format!("The recording could not be saved: {e}")),
         };
@@ -453,7 +510,7 @@ impl App {
         if let Some(recorder) = recorder
             && recorder.stop().is_ok()
         {
-            self.update(|s| s.active = None);
+            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
         }
         self.flush();
     }

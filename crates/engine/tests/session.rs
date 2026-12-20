@@ -6,9 +6,9 @@ use opr_engine::{
     audio::{AacEncoder, AudioInput, CHANNELS, Codec, RATE, opus_config},
     camera::CameraLayout,
     frame::{Layer, PixelFormat},
-    platform::{self, Quality},
-    session::{Config, OpenVideo, Recorder},
-    video::{Camera, CameraFrame, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
+    platform::{self, Quality, Source},
+    session::{Config, OpenVideo, PointerUse, Recorder},
+    video::{Camera, CameraFrame, Change, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
     path::{Path, PathBuf},
@@ -48,11 +48,11 @@ struct Replay {
 }
 
 impl VideoPath for Replay {
-    fn update(&mut self) -> Result<bool> {
+    fn update(&mut self) -> Result<Option<Change>> {
         if self.lost {
             return Err(Error::platform("The graphics driver", "gone"));
         }
-        if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(true) }
+        if self.closes && self.encoded >= 10 { Err(Error::SourceClosed) } else { Ok(Some(Change::WHOLE)) }
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
@@ -176,6 +176,10 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         microphone: None,
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
+        separate_audio: false,
+        replay: Duration::ZERO,
+        pointer: None,
+        camera_file: false,
         cancel: Arc::default(),
     }
 }
@@ -227,6 +231,54 @@ fn a_pause_is_cut_out_of_both_streams() {
         // The virtual Macs of GitHub wake a thread about 30 ms late, so frames are missing there.
         let hosted_mac = cfg!(target_os = "macos") && std::env::var_os("GITHUB_ACTIONS").is_some();
         assert!(close(frames, all, 8.0) || (hosted_mac && frames < all), "{video:?}");
+    }
+}
+
+/// Packet count and default flag of every audio stream; `None` without ffprobe.
+fn audio_streams(file: &Path) -> Option<Vec<(usize, u8)>> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-count_packets", "-of", "csv=p=0"])
+        .args(["-show_entries", "stream=nb_read_packets:stream_disposition=default"])
+        .arg(file)
+        .output()
+        .ok()?;
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    Some(
+        text.lines()
+            .map(|l| {
+                let (a, b) = l.trim_end_matches(',').split_once(',').unwrap();
+                (a.parse().unwrap(), b.parse().unwrap()) // the order of the fields is ffprobe's own
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn separate_tracks_follow_the_mix_and_only_with_both_sources() {
+    for (name, mic, system, separate, tracks) in
+        [("mix", true, true, false, 1), ("three", true, true, true, 3), ("one", true, false, true, 1)]
+    {
+        let path = output(name);
+        let config = Config {
+            microphone: mic.then(|| tone(u32::MAX).unwrap()),
+            system_audio: system.then(|| tone(u32::MAX).unwrap()),
+            separate_audio: separate,
+            replay: Duration::ZERO,
+            pointer: None,
+            ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+        };
+        let recorder = Recorder::start(config).unwrap();
+        sleep(Duration::from_millis(1200));
+        recorder.stop().unwrap();
+        let Some(streams) = audio_streams(&path) else { continue };
+        assert_eq!(streams.len(), tracks, "{name}: {streams:?}");
+        assert_eq!(
+            streams.iter().map(|s| s.1).collect::<Vec<_>>(),
+            (0..tracks).map(|i| u8::from(i == 0)).collect::<Vec<_>>()
+        );
+        let first = streams[0].0 as i64;
+        assert!(first > 30 && streams.iter().all(|s| (s.0 as i64 - first).abs() <= 2), "{name}: {streams:?}");
     }
 }
 
@@ -414,6 +466,37 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
 }
 
 #[test]
+fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
+    let path = output("camera_file");
+    let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
+    camera.0.publish(Arc::new(CameraFrame {
+        format: PixelFormat::Bgra,
+        w: 16,
+        h: 16,
+        stride: 64,
+        data: vec![200; 16 * 64],
+    }));
+    let counter = layers.clone();
+    let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
+    let config = Config { camera: Some(camera.clone()), camera_file: true, ..config(&path, Box::new(video)) };
+    let recorder = Recorder::start(config).unwrap();
+    let camera_file = path.with_extension("camera.mp4");
+    let encodes = platform::camera_encoder((16, 16), 30).is_ok();
+    sleep(Duration::from_millis(300));
+    if encodes {
+        wait_for(|| camera_file.exists());
+    }
+    assert_eq!(layers.load(Relaxed), 0, "the camera is not drawn into the screen recording");
+    recorder.stop().unwrap();
+    if encodes {
+        assert!(camera_file.exists(), "no camera file");
+        if let Some(video) = probe(&camera_file, "v") {
+            assert!(video.0 > 0.0, "{video:?}");
+        }
+    }
+}
+
+#[test]
 fn a_lost_microphone_becomes_silence_and_returns() {
     let path = output("lost");
     let recorder =
@@ -469,6 +552,48 @@ fn devices_that_cannot_open_fail_the_start_without_leaving_a_file() {
     assert!(!path.exists());
 }
 
+/// The pointer log and the camera file of `path`, as the engine names them.
+fn extras(path: &Path) -> [PathBuf; 2] {
+    [path.with_extension("pointer.csv"), path.with_extension("camera.mp4")]
+}
+
+fn with_extras(path: &Path) -> Config {
+    let camera = Arc::new(Webcam(Latest::default()));
+    let pointer = Some(PointerUse { source: Source::Window(0), log: true, zoom: false });
+    Config { camera: Some(camera), camera_file: true, pointer, ..config(path, Box::new(|| Ok(Box::new(replay())))) }
+}
+
+#[test]
+fn a_failed_start_removes_only_what_it_created() {
+    let path = output("failed_extras");
+    for file in extras(&path) {
+        std::fs::write(file, b"someone else's").unwrap();
+    }
+    let microphone: Option<opr_engine::session::OpenAudio> =
+        Some(Box::new(|| Err(Error::PermissionDenied("microphone"))));
+    assert!(Recorder::start(Config { microphone, ..with_extras(&path) }).is_err());
+    for file in extras(&path) {
+        assert_eq!(std::fs::read(&file).unwrap(), b"someone else's", "{file:?} was deleted or changed");
+    }
+}
+
+#[test]
+fn a_recording_names_the_extra_files_it_created_and_leaves_others_alone() {
+    let path = output("owned_extras");
+    let recorder = Recorder::start(with_extras(&path)).unwrap();
+    wait_for(|| extras(&path)[0].exists());
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.aux, [extras(&path)[0].clone()], "the camera sent no picture, so it made no file");
+
+    let path = output("taken_extras");
+    std::fs::write(extras(&path)[0].clone(), b"someone else's").unwrap();
+    let recorder = Recorder::start(with_extras(&path)).unwrap();
+    sleep(Duration::from_millis(300));
+    let recording = recorder.stop().unwrap();
+    assert!(recording.aux.is_empty() && recording.warning.is_some(), "{:?}", recording.warning);
+    assert_eq!(std::fs::read(&extras(&path)[0]).unwrap(), b"someone else's");
+}
+
 #[test]
 fn a_start_can_be_given_up_while_a_device_does_not_answer() {
     let path = output("cancel");
@@ -479,6 +604,7 @@ fn a_start_can_be_given_up_while_a_device_does_not_answer() {
     });
     let config = Config {
         microphone: Some(silent),
+        camera_file: false,
         cancel: cancel.clone(),
         ..config(&path, Box::new(|| Ok(Box::new(replay()))))
     };
@@ -563,8 +689,8 @@ fn a_late_first_packet_costs_no_audio() {
         held: Option<i64>,
     }
     impl VideoPath for Late {
-        fn update(&mut self) -> Result<bool> {
-            Ok(self.replay.encoded == 0 && self.held.is_none()) // one picture, then a static screen
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok((self.replay.encoded == 0 && self.held.is_none()).then_some(Change::WHOLE)) // one picture, then a static screen
         }
         fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
             match self.held.replace(pts) {
@@ -603,4 +729,38 @@ fn a_hanging_driver_cannot_keep_the_file_open() {
     let begin = std::time::Instant::now();
     let _ = recorder.stop(); // nothing was encoded, so there is no video to save
     assert!(begin.elapsed() < Duration::from_secs(8), "{:?}", begin.elapsed());
+}
+
+#[test]
+fn the_replay_saves_the_last_seconds_while_the_recording_goes_on() {
+    let start = |name, seconds| {
+        let path = output(name);
+        let config = Config {
+            microphone: tone(u32::MAX),
+            replay: Duration::from_secs(seconds),
+            pointer: None,
+            ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+        };
+        (path, Recorder::start(config).unwrap())
+    };
+    let (path, off) = start("replay-off", 0);
+    sleep(Duration::from_millis(300));
+    assert!(off.save_replay(&path.with_file_name("none.mp4")).unwrap_err().to_string().contains("off"));
+    off.stop().unwrap();
+
+    let (path, recorder) = start("replay", 1);
+    sleep(Duration::from_millis(1800));
+    let clip = path.with_file_name("clip.mp4");
+    recorder.save_replay(&clip).unwrap();
+    assert!(recorder.save_replay(&clip).is_err(), "an existing file is not overwritten");
+    let before = recorder.status().duration;
+    sleep(Duration::from_millis(300));
+    assert!(recorder.status().duration > before, "the recording goes on");
+    recorder.stop().unwrap();
+    if let (Some(video), Some(audio)) = (probe(&clip, "v"), probe(&clip, "a")) {
+        // The 1 s window plus the group that starts before it (one frame here).
+        // The audio trails the clock by AUDIO_LATENCY (0.2 s) and one packet, so the clip ends without it.
+        assert!(close(video.0, 1.0, 0.15) && close(audio.0, video.0 - 0.25, 0.1), "{video:?} {audio:?}");
+        assert!(close(video.1 as f64, 30.0, 6.0), "{video:?}");
+    }
 }

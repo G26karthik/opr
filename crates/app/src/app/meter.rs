@@ -29,7 +29,9 @@ impl Meter {
         let flag = stop.clone();
         thread::spawn(move || {
             // A microphone that is gone is replaced by the default one, as the recording does.
-            let Ok(mut input) = platform::open_microphone(&device).or_else(|_| platform::open_microphone("")) else {
+            let Ok(mut input) =
+                platform::open_microphone(&device, false).or_else(|_| platform::open_microphone("", false))
+            else {
                 return;
             };
             let mut level = 0.0f32;

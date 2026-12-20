@@ -2,25 +2,33 @@
 
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12, PixelFormat},
+    frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
     platform::{Quality, Resolution},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 /// Output size for a source: never enlarged, capped by the resolution choice (Automatic: by quality),
-/// at most 4096 on the long side, even in both dimensions.
-pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution, software: bool) -> (u32, u32) {
+/// at most [`VideoCodec::max_side`] on the long side, even in both dimensions.
+pub fn output_size(
+    source: (u32, u32),
+    quality: Quality,
+    resolution: Resolution,
+    software: bool,
+    codec: VideoCodec,
+) -> (u32, u32) {
     // Lines, for a landscape picture; the long side may be up to twice that (21:9 and wider fit).
     let cap = match resolution {
         Resolution::Automatic => match quality {
             Quality::Compact => 1080.0,
+            // The software encoder keeps real time at 1080 lines (docs/research/windows.md H); High asks for more.
             Quality::Automatic if software => 1080.0,
-            Quality::Automatic => 1440.0,
-            Quality::High | Quality::Custom(_) => 2160.0,
-            Quality::Maximum => f32::INFINITY,
+            Quality::High | Quality::Custom(_) if software => 2160.0,
+            // Hardware: the screen's own pixels, so 4K and Retina text is not blurred by scaling.
+            Quality::Automatic | Quality::High | Quality::Custom(_) | Quality::Maximum => f32::INFINITY,
         },
         Resolution::Native => f32::INFINITY,
         Resolution::P2160 => 2160.0,
@@ -29,10 +37,29 @@ pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution,
         Resolution::P720 => 720.0,
     };
     let (short, long) = (source.0.min(source.1) as f32, source.0.max(source.1) as f32);
-    // Hardware H.264 encoders stop at 4096 pixels.
-    let scale = (cap / short).min((cap * 2.0).min(4096.0) / long).min(1.0);
+    let scale = (cap / short).min((cap * 2.0).min(codec.max_side()) / long).min(1.0);
     let even = |v: u32| ((v as f32 * scale / 2.0).round() as u32 * 2).max(2);
     (even(source.0), even(source.1))
+}
+
+/// The video format of the recording. H.264 plays everywhere; AV1 makes smaller files and needs a
+/// hardware encoder, and a player that can decode it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Av1,
+}
+
+impl VideoCodec {
+    /// The longest side the encoders take. H.264: 4096 (an AMD encoder refused 5120 x 1440 and took
+    /// 4096 x 2304). AV1: 8192 in the vendors' specifications; 7680 x 2160 was measured on an AMD encoder.
+    pub fn max_side(self) -> f32 {
+        match self {
+            VideoCodec::H264 => 4096.0,
+            VideoCodec::Av1 => 8192.0,
+        }
+    }
 }
 
 /// What the scheduler wants from one encoded frame.
@@ -40,7 +67,7 @@ pub fn output_size(source: (u32, u32), quality: Quality, resolution: Resolution,
 pub struct FrameHint {
     /// Start a new independently decodable group of pictures.
     pub key: bool,
-    /// H.264 quantiser for this frame, 0..=51, lower is better.
+    /// H.264 quantiser for this frame, 0..=51, lower is better. The AV1 encoders take the same number.
     pub qp: u8,
 }
 
@@ -49,11 +76,47 @@ pub struct VideoPacket {
     /// Media time in nanoseconds.
     pub pts: i64,
     pub key: bool,
-    /// H.264 Annex B. Key frames carry SPS and PPS in band.
+    /// H.264: Annex B, key frames carry SPS and PPS in band. AV1: low-overhead OBUs of one temporal unit.
     pub data: Vec<u8>,
 }
 
 pub type PacketSink<'a> = &'a mut dyn FnMut(VideoPacket) -> Result<()>;
+
+/// What a new screen picture changed. A capture that reports no damage changes the whole picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    /// Share of the picture inside the changed rectangles: above 0, at most 1.
+    pub area: f32,
+}
+
+impl Change {
+    pub const WHOLE: Self = Self { area: 1.0 };
+
+    /// The change of a `w` x `h` picture whose `dirty` rectangles changed; none means all of it.
+    pub fn of(w: u32, h: u32, dirty: &[Rect]) -> Self {
+        if dirty.is_empty() {
+            return Self::WHOLE;
+        }
+        let whole = Rect { x: 0, y: 0, w, h };
+        let pixels: u64 =
+            dirty.iter().filter_map(|r| r.intersect(whole)).map(|r| u64::from(r.w) * u64::from(r.h)).sum();
+        Self { area: (pixels as f64 / (f64::from(w) * f64::from(h)).max(1.0)).clamp(1e-9, 1.0) as f32 }
+    }
+}
+
+/// The display's scale for a picture recorded at the source's own pixels, else 1.0: a reduced picture has already
+/// lost the doubled detail that lets a scaled display's picture take a coarser quantiser.
+pub fn seen_scale(source: (u32, u32), output: (u32, u32), scale: f32) -> f32 {
+    if source == output { scale } else { 1.0 }
+}
+
+/// Two changes as one. Overlaps count twice, so the result errs on the large side.
+pub fn merge(a: Option<Change>, b: Option<Change>) -> Option<Change> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Change { area: (a.area + b.area).min(1.0) }),
+        (a, b) => a.or(b),
+    }
+}
 
 /// The complete route from the screen to the bitstream, owned by the video thread.
 ///
@@ -61,9 +124,9 @@ pub type PacketSink<'a> = &'a mut dyn FnMut(VideoPacket) -> Result<()>;
 /// screen does not. Backends keep every resource bounded: when the encoder falls behind,
 /// `encode` blocks and the session skips ticks; nothing queues up.
 pub trait VideoPath {
-    /// Adopts the newest captured picture and says whether there was one. Never blocks.
+    /// Adopts the newest captured picture and says what it changed; `None` when there was none. Never blocks.
     /// `Error::SourceClosed` ends the recording normally.
-    fn update(&mut self) -> Result<bool>;
+    fn update(&mut self) -> Result<Option<Change>>;
 
     /// Composes the retained picture with `layers` and encodes the result at media time `pts`
     /// (nanoseconds, strictly increasing). Finished packets may belong to earlier calls.
@@ -75,8 +138,24 @@ pub trait VideoPath {
     /// Output size in pixels; constant for the lifetime of the path.
     fn size(&self) -> (u32, u32);
 
+    /// What the packets are; a path that fell back to software says H.264 whatever was asked.
+    fn codec(&self) -> VideoCodec {
+        VideoCodec::H264
+    }
+
     /// For diagnostics, e.g. "WGC, D3D11, AMD H.264".
     fn name(&self) -> String;
+
+    /// The display's scale (2.0 for 200 %) when the picture is shown at that size; 1.0 where unknown.
+    fn display_scale(&self) -> f32 {
+        1.0
+    }
+
+    /// Shows only `view` of the screen from the next picture; true if this path can.
+    // shortcut: only the Windows GPU path crops; add a crop to the CPU, Linux and macOS paths when wanted.
+    fn set_view(&mut self, _view: crate::zoom::View) -> bool {
+        false
+    }
 }
 
 /// An open webcam. The preview and the recording share it, so starting a recording does not
@@ -98,6 +177,24 @@ impl CameraFrame {
     pub fn view(&self) -> FrameView<'_> {
         FrameView { format: self.format, w: self.w, h: self.h, stride: self.stride, data: &self.data, dirty: &[] }
     }
+}
+
+/// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
+/// frames, so the pool stays at a handful and a steady stream allocates nothing.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn free_frame(
+    pool: &mut Vec<Arc<CameraFrame>>,
+    format: PixelFormat,
+    w: u32,
+    h: u32,
+    stride: usize,
+) -> &mut Arc<CameraFrame> {
+    pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
+    let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
+        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
+        pool.len() - 1
+    });
+    &mut pool[i]
 }
 
 /// The newest picture of a webcam, shared by its capture thread and every reader.
@@ -149,11 +246,35 @@ pub trait Nv12Encoder {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
     fn name(&self) -> String;
+    /// What the next `encode` shows beyond the picture: how much of the screen changed since the last
+    /// encoded frame, and the rectangle of the camera if it is on. Encoders that use neither ignore it.
+    fn scene(&mut self, _change: Option<Change>, _camera: Option<Rect>) {}
+}
+
+impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        (**self).encode(frame, pts, hint, sink)
+    }
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        (**self).finish(sink)
+    }
+    fn name(&self) -> String {
+        (**self).name()
+    }
+    fn scene(&mut self, change: Option<Change>, camera: Option<Rect>) {
+        (**self).scene(change, camera)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_picture_at_the_sources_pixels_keeps_the_display_scale() {
+        assert_eq!(seen_scale((3840, 2160), (3840, 2160), 2.0), 2.0);
+        assert_eq!(seen_scale((3840, 2160), (1920, 1080), 2.0), 1.0);
+    }
 
     #[test]
     fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {
@@ -171,14 +292,34 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_nobody_holds_is_reused_and_a_new_shape_starts_over() {
+        let mut pool = Vec::new();
+        let first = free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8).clone();
+        let kept = Arc::as_ptr(&first);
+        // A frame a reader still holds is not handed out again.
+        let second = Arc::as_ptr(free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8));
+        assert_eq!((second != kept, pool.len()), (true, 2));
+        drop(first);
+        assert_eq!(Arc::as_ptr(free_frame(&mut pool, PixelFormat::Bgra, 2, 2, 8)), kept);
+        free_frame(&mut pool, PixelFormat::Bgra, 4, 2, 16);
+        assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
     fn output_is_even_capped_and_never_enlarged() {
         use Quality::*;
-        let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft);
+        let size = |s, q, soft| output_size(s, q, Resolution::Automatic, soft, VideoCodec::H264);
         assert_eq!(size((1920, 1080), Automatic, false), (1920, 1080));
         assert_eq!(size((1001, 701), High, false), (1002, 702)); // half rounds away from zero
-        assert_eq!(size((3840, 2160), Automatic, false), (2560, 1440));
+        // Hardware keeps the screen's own pixels (text stays sharp); software stops at 1080 lines.
+        assert_eq!(size((3840, 2160), Automatic, false), (3840, 2160));
+        assert_eq!(size((5120, 2880), Automatic, false), (4096, 2304));
         assert_eq!(size((3840, 2160), Automatic, true), (1920, 1080));
+        // High and Custom are never blurrier than Automatic on a large screen.
         assert_eq!(size((3840, 2160), High, false), (3840, 2160));
+        assert_eq!(size((5120, 2880), High, false), (4096, 2304));
+        assert_eq!(size((3840, 2160), High, true), (3840, 2160));
+        assert_eq!(size((5120, 2880), Custom(50), true), (3840, 2160));
         assert_eq!(size((1080, 1920), Compact, false), (1080, 1920));
         assert_eq!(size((5120, 1440), High, false), (4096, 1152));
         assert_eq!(size((1, 1), High, false), (2, 2));
@@ -186,8 +327,17 @@ mod tests {
     }
 
     #[test]
+    fn av1_keeps_screens_larger_than_the_h264_limit() {
+        let size = |s, c| output_size(s, Quality::High, Resolution::Automatic, false, c);
+        assert_eq!(size((5120, 1440), VideoCodec::Av1), (5120, 1440));
+        assert_eq!(size((7680, 4320), VideoCodec::Av1), (7680, 4320));
+        assert_eq!(size((10240, 4320), VideoCodec::Av1), (8192, 3456));
+        assert_eq!(size((5120, 1440), VideoCodec::H264), (4096, 1152));
+    }
+
+    #[test]
     fn the_resolution_choice_overrides_the_quality_but_never_enlarges() {
-        let size = |s, q, r| output_size(s, q, r, false);
+        let size = |s, q, r| output_size(s, q, r, false, VideoCodec::H264);
         // A fixed choice applies to every quality, Compact and Maximum included.
         assert_eq!(size((3840, 2160), Quality::Compact, Resolution::P2160), (3840, 2160));
         assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::P720), (1280, 720));
@@ -197,9 +347,68 @@ mod tests {
             assert_eq!(size((1280, 720), Quality::Maximum, r), (1280, 720), "{r:?}");
         }
         assert_eq!(size((1920, 1080), Quality::Compact, Resolution::P2160), (1920, 1080));
-        // Maximum is the source's size; only the 4096 limit of the encoders reduces it, keeping the shape.
+        // Maximum is the source's size; only the 4096 limit of the H.264 encoders reduces it, keeping the shape.
         assert_eq!(size((3840, 2160), Quality::Maximum, Resolution::Automatic), (3840, 2160));
         assert_eq!(size((7680, 4320), Quality::Maximum, Resolution::Native), (4096, 2304));
         assert_eq!(size((1080, 1920), Quality::Maximum, Resolution::Native), (1080, 1920));
+    }
+}
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// The change of any picture and up to two rectangles is a number in (0, 1], so the scheduler's
+    /// `area < SMALL` and `merge` never see NaN, zero or more than the whole picture.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn change_area_is_finite_and_within_the_picture() {
+        let any = || Rect { x: kani::any(), y: kani::any(), w: kani::any(), h: kani::any() };
+        let all = [any(), any()];
+        let n: usize = kani::any();
+        kani::assume(n <= 2);
+        let area = Change::of(kani::any(), kani::any(), &all[..n]).area;
+        assert!(area.is_finite() && area > 0.0 && area <= 1.0);
+        kani::cover!(n > 0 && area < 1.0, "a partial change is reachable");
+    }
+
+    #[kani::proof]
+    fn merge_keeps_the_area_in_range() {
+        let valid = || {
+            let area: f32 = kani::any();
+            kani::assume(area.is_finite() && area > 0.0 && area <= 1.0);
+            Change { area }
+        };
+        let both = merge(Some(valid()), Some(valid())).unwrap();
+        assert!(both.area > 0.0 && both.area <= 1.0);
+    }
+
+    /// Both sides even and at least 2 (the encoders refuse odd sizes), never above the source rounded up
+    /// to even (nothing is enlarged), and the long side within the codec's limit.
+    #[kani::proof]
+    fn output_size_is_even_never_enlarged_and_within_the_codec_limit() {
+        let source: (u32, u32) = (kani::any(), kani::any());
+        kani::assume(source.0 >= 1 && source.1 >= 1 && source.0 <= 16384 && source.1 <= 16384);
+        let quality = match kani::any::<u8>() % 5 {
+            0 => Quality::Automatic,
+            1 => Quality::Compact,
+            2 => Quality::High,
+            3 => Quality::Maximum,
+            _ => Quality::Custom(kani::any()),
+        };
+        let resolution = match kani::any::<u8>() % 6 {
+            0 => Resolution::Automatic,
+            1 => Resolution::Native,
+            2 => Resolution::P2160,
+            3 => Resolution::P1440,
+            4 => Resolution::P1080,
+            _ => Resolution::P720,
+        };
+        let codec = if kani::any() { VideoCodec::H264 } else { VideoCodec::Av1 };
+        let (w, h) = output_size(source, quality, resolution, kani::any(), codec);
+        assert!(w % 2 == 0 && h % 2 == 0 && w >= 2 && h >= 2);
+        assert!(w <= (source.0 + 1) & !1 && h <= (source.1 + 1) & !1);
+        assert!(w.max(h) as f32 <= codec.max_side());
     }
 }

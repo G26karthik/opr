@@ -1,18 +1,21 @@
-//! H.264 through Media Foundation: the hardware encoder fed with NV12 textures of the GPU that
+//! H.264 (or AV1) through Media Foundation: the hardware encoder fed with NV12 textures of the GPU that
 //! composes, or the Microsoft software encoder fed from system memory.
 
 use super::{
+    capture::Screen,
     compose::Target,
     device::{Gpu, fail},
+    thumb::Reader,
 };
 use crate::{
     Error, Result,
-    frame::Nv12,
+    frame::{Nv12, Rect},
     platform::{
         setting_for,
         windows::{MediaFoundation, pack},
     },
-    video::{FrameHint, PacketSink, VideoPacket},
+    refs::{Action, KEPT, Refs},
+    video::{Change, FrameHint, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{
     collections::VecDeque,
@@ -22,6 +25,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::{RECT, S_FALSE, S_OK},
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -29,20 +33,36 @@ use windows::{
             Variant::VARIANT,
         },
     },
-    core::{GUID, Interface},
+    core::{GUID, HRESULT, Interface},
 };
 
 /// Textures that can be at the encoder at once, plus the one being drawn.
 const SLOTS: usize = 4;
+/// The quantisers of the self-check in `test`: the scheduler's finest, and one well into its range under load.
+const FINE_QP: u8 = 16;
+const COARSE_QP: u8 = 40;
 /// How long a stalled encoder is waited for.
 const STALL: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_micros(300);
 /// 100 ns units per nanosecond.
 const UNIT: i64 = 100;
 const BT709: u32 = 1;
-/// The pixel rate (1080p60) up to which the encoders were measured to stay real time with the effort below.
+/// The pixel rate (1080p60) up to which the software encoder was measured to stay real time with the
+/// effort below. The hardware encoders were measured to 2160p60 and need no limit (windows.md, G).
 const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
+const NVIDIA: u32 = 0x10DE;
+const AMD: u32 = 0x1002;
+/// The quantiser change over the camera: -6 gave the camera +5.6 dB at +37 % bytes on NVIDIA (noise sprite, compression.md 9.2).
+const CAMERA_DELTA: i32 = -6;
+
+/// Long-term reference frames in use: which pictures to keep and which to predict from (see `refs`).
+pub(super) struct Ltr {
+    refs: Refs,
+    pub(super) reader: Reader,
+    /// What the next frame handed to the encoder does.
+    next: Action,
+}
 
 pub(super) struct Encoder {
     mft: IMFTransform,
@@ -63,16 +83,43 @@ pub(super) struct Encoder {
     drained: bool,
     /// The encoder takes the quantiser per frame; otherwise a quality level stands in for it.
     cqp: bool,
+    pub format: VideoCodec,
     size: (u32, u32),
     duration: i64,
     pub name: String,
+    /// Set where the hardware encoder reported long-term references; cleared for good at the first
+    /// call that fails, which leaves the encoder to code every frame as usual.
+    pub(super) ltr: Option<Ltr>,
+    /// The encoder was told to take a region of interest per sample (hardware H.264 on NVIDIA only: the AMD
+    /// encoder takes it and ignores it, measured; the others are not measured).
+    roi: bool,
+    camera: Option<Rect>,
+    /// The finest quantiser asked for so far; a frame coarser than it is under load.
+    pub(super) base_qp: u8,
+    /// The quantiser change over the camera.
+    pub(super) camera_delta: i32,
     _manager: Option<IMFDXGIDeviceManager>,
     _startup: MediaFoundation,
 }
 
-fn candidates(gpu: Option<&Gpu>) -> Result<Vec<IMFActivate>> {
-    let err = fail("Looking for an H.264 encoder");
-    let h264 = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+/// The area to code finer: the camera clipped to the picture, while `qp` is above the finest seen. At the
+/// finest the whole picture is already as good as it goes, and nothing is spent on it.
+fn camera_area(camera: Option<Rect>, size: (u32, u32), qp: u8, base_qp: u8, delta: i32) -> Option<ROI_AREA> {
+    let r = camera.filter(|_| qp > base_qp)?.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })?;
+    let (right, bottom) = (r.x.saturating_add_unsigned(r.w), r.y.saturating_add_unsigned(r.h));
+    Some(ROI_AREA { rect: RECT { left: r.x, top: r.y, right, bottom }, QPDelta: delta })
+}
+
+fn subtype(format: VideoCodec) -> GUID {
+    match format {
+        VideoCodec::H264 => MFVideoFormat_H264,
+        VideoCodec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+fn candidates(gpu: Option<&Gpu>, format: VideoCodec) -> Result<Vec<IMFActivate>> {
+    let err = fail("Looking for a video encoder");
+    let h264 = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype(format) };
     let (mut found, mut count) = (std::ptr::null_mut(), 0);
     unsafe {
         if let Some(luid) = gpu.and_then(|g| g.luid) {
@@ -95,9 +142,72 @@ fn candidates(gpu: Option<&Gpu>) -> Result<Vec<IMFActivate>> {
     Ok(list)
 }
 
+/// Whether the adapter has a hardware AV1 encoder; without one the AV1 output is not offered.
+/// Known limit: the AMD encoder codes 1920x1080 as 1920x1082 (two black rows below the picture, which
+/// decoders report); the MP4 says 1080. Smaller sizes such as 1280x720 come out exact.
+pub fn has_av1(gpu: &Gpu) -> bool {
+    let Ok(_startup) = MediaFoundation::start(MFSTARTUP_FULL) else { return false };
+    candidates(Some(gpu), VideoCodec::Av1).is_ok_and(|list| !list.is_empty())
+}
+
+/// Turns on the long-term reference buffer of a hardware encoder that reports it can mark and use frames.
+fn long_term(codec: &ICodecAPI, gpu: Option<&Gpu>, format: VideoCodec) -> Option<Ltr> {
+    // AV1 only where measured (AMD 780M: every frame decodes, 13 % smaller); other AV1 encoders are untested.
+    let gpu = gpu.filter(|g| format == VideoCodec::H264 || g.vendor == 0x1002)?;
+    // Slots in the low half, trust mode 1 in the high half (what NVIDIA and AMD accept, measured).
+    set(codec, &CODECAPI_AVEncVideoLTRBufferControl, KEPT | (1 << 16)).ok()?;
+    // The wrapper turns S_FALSE ("not supported") into Ok, so the answers are read raw.
+    let yes = |key| unsafe { (Interface::vtable(codec).IsSupported)(Interface::as_raw(codec), key) } == S_OK;
+    if !(yes(&CODECAPI_AVEncVideoMarkLTRFrame) && yes(&CODECAPI_AVEncVideoUseLTRFrame)) {
+        return None;
+    }
+    // shortcut: the AMD rule (a use drops the slots it does not name) is known for this driver only, and
+    // it is assumed for every AMD GPU; upgrade when another driver is measured.
+    Some(Ltr { refs: Refs::new(KEPT as usize, gpu.vendor == 0x1002), reader: Reader::default(), next: Action::None })
+}
+
 fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) -> windows::core::Result<()> {
     unsafe { codec.SetValue(key, &value.into()) }
 }
+
+/// Low latency mode. On AMD each frame then waits for the one before: under full load about 31 ms at 1080p,
+/// enough for 30 frames a second but not 60, and 4K takes 12-19 ms to encode alone. Off costs about 2.4 times
+/// the video engine's busy time for the same bytes. AV1 was not measured live (docs/research/windows.md).
+fn low_latency(amd: bool, format: VideoCodec, fps: u32, size: (u32, u32)) -> bool {
+    !amd || (format == VideoCodec::H264 && fps <= 30 && size.0 * size.1 <= 2880 * 1800)
+}
+
+/// The encoder may take a quantiser per frame: it supports the property (only S_OK says so) and does not
+/// say it is fixed. E_NOTIMPL from IsModifiable is no answer: the AMD encoder gives it and follows the
+/// quantiser (measured), so only S_FALSE rules it out.
+fn quantiser_usable(supported: HRESULT, modifiable: HRESULT) -> bool {
+    supported == S_OK && modifiable != S_FALSE
+}
+
+/// The quantiser changed the size, as one tells at a glance: the sizes of one picture at a fine, then a
+/// coarse quantiser. An encoder that takes the property and ignores it gives sizes that stay alike.
+fn honours(sizes: &[usize]) -> bool {
+    matches!(sizes, [fine, coarse, ..] if *fine > coarse * 3 / 2)
+}
+
+/// A picture that is expensive to encode where it is noise and nothing elsewhere: it exposes a quantiser
+/// that is ignored, in a corner small enough to keep `test` quick.
+fn busy((w, h): (u32, u32)) -> Nv12 {
+    let mut picture = Nv12::new(w, h);
+    let mut x = 0x9E37_79B9u32;
+    for row in picture.data.chunks_mut(w as usize).take(h.min(256) as usize) {
+        for luma in row.iter_mut().take(256) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *luma = (x >> 24) as u8;
+        }
+    }
+    picture
+}
+
+/// Added to the name when the encoder steers by a quality level because it does not follow the quantiser.
+pub(super) const QUALITY_SCALE: &str = ", quality scale";
 
 fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windows::core::Result<IMFMediaType> {
     unsafe {
@@ -117,7 +227,9 @@ fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windo
         } else {
             // Ignored while the quantiser is fixed; encoders insist on a value.
             t.SetUINT32(&MF_MT_AVG_BITRATE, (w * h / 10 * fps.max(1)).max(100_000))?;
-            t.SetUINT32(&MF_MT_MPEG2_PROFILE, HIGH_PROFILE)?;
+            if subtype == MFVideoFormat_H264 {
+                t.SetUINT32(&MF_MT_MPEG2_PROFILE, HIGH_PROFILE)?;
+            }
         }
         Ok(t)
     }
@@ -125,7 +237,7 @@ fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windo
 
 /// How much work an encoder may spend per frame (AVEncCommonQualityVsSpeed, 0..=100): at the same
 /// quantiser it makes smaller files of the same quality (docs/research/windows.md, section G). Each
-/// value is the cheapest setting of the best band measured; `None` leaves an encoder at its default.
+/// value is the cheapest setting of the best band measured (at 1080p60, and 1440p60 to 2160p60 on AMD and NVIDIA); `None` leaves an encoder at its default.
 fn effort(gpu: Option<&Gpu>) -> Option<u32> {
     match gpu.map(|g| g.vendor) {
         Some(0x1002) => Some(66),  // AMD: -11 % on scrolling
@@ -144,10 +256,22 @@ impl Encoder {
     /// Opens the first encoder that accepts the settings: the hardware encoder of `gpu`, fed with its
     /// textures, or without a GPU the software encoder, fed from memory. `cheaper` leaves the software
     /// encoder at the effort it has by default, which takes less time per frame.
-    pub fn open(gpu: Option<&Gpu>, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
-        let mut last = Error::Unsupported("there is no H.264 encoder".into());
-        for activate in candidates(gpu)? {
-            match Self::configure(gpu, &activate, size, fps, cheaper) {
+    pub fn open(gpu: Option<&Gpu>, format: VideoCodec, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
+        Self::open_with(gpu, format, size, fps, cheaper, &|_| {})
+    }
+
+    /// `open`, where `setup` may set more static properties before the output type is chosen.
+    pub fn open_with(
+        gpu: Option<&Gpu>,
+        format: VideoCodec,
+        size: (u32, u32),
+        fps: u32,
+        cheaper: bool,
+        setup: &dyn Fn(&ICodecAPI),
+    ) -> Result<Self> {
+        let mut last = Error::Unsupported(format!("there is no {format:?} encoder"));
+        for activate in candidates(gpu, format)? {
+            match Self::configure(gpu, format, &activate, size, fps, cheaper, setup) {
                 Ok(encoder) => return Ok(encoder),
                 Err(e) => last = e,
             }
@@ -155,8 +279,16 @@ impl Encoder {
         Err(last)
     }
 
-    fn configure(gpu: Option<&Gpu>, activate: &IMFActivate, size: (u32, u32), fps: u32, cheaper: bool) -> Result<Self> {
-        let err = fail("Starting the H.264 encoder");
+    fn configure(
+        gpu: Option<&Gpu>,
+        format: VideoCodec,
+        activate: &IMFActivate,
+        size: (u32, u32),
+        fps: u32,
+        cheaper: bool,
+        setup: &dyn Fn(&ICodecAPI),
+    ) -> Result<Self> {
+        let err = fail("Starting the video encoder");
         let startup = MediaFoundation::start(MFSTARTUP_FULL).map_err(&err)?;
         let mut name = windows::core::PWSTR::null();
         let mut len = 0;
@@ -166,7 +298,7 @@ impl Encoder {
                 CoTaskMemFree(Some(name.0.cast()));
                 text
             },
-            Err(_) => "H.264".into(),
+            Err(_) => format!("{format:?}"),
         };
         // Creating it from the class id skips the activation object, which costs 140 ms and would hand the
         // same instance, with its settings, to the next session.
@@ -197,18 +329,37 @@ impl Encoder {
             set(&codec, &CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32).is_ok();
         // Best effort: the encoders differ in which of these they know, and all default to something usable.
         let _ = set(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0u32);
-        let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
-        let _ = set(&codec, &CODECAPI_AVEncH264CABACEnable, true);
+        if low_latency(gpu.is_some_and(|g| g.vendor == AMD), format, fps, size) {
+            let _ = set(&codec, &CODECAPI_AVLowLatencyMode, true);
+        }
+        if format == VideoCodec::H264 {
+            let _ = set(&codec, &CODECAPI_AVEncH264CABACEnable, true);
+        }
         // Only the scheduler makes key frames.
         let _ = set(&codec, &CODECAPI_AVEncMPVGOPSize, u32::MAX);
-        if let (Some(effort), true) = (effort(gpu), size.0 * size.1 * fps <= EFFORT_BUDGET && !cheaper) {
+        let real_time = gpu.is_some() || size.0 * size.1 * fps <= EFFORT_BUDGET;
+        if let (Some(effort), true) = (effort(gpu), real_time && !cheaper) {
             let _ = set(&codec, &CODECAPI_AVEncCommonQualityVsSpeed, effort);
         }
+        let ltr = long_term(&codec, gpu, format);
+        // Only before the output type: set later, the encoder accepts the area and ignores it (measured).
+        let roi = cqp
+            && format == VideoCodec::H264
+            && gpu.is_some_and(|g| g.vendor == NVIDIA)
+            && set(&codec, &CODECAPI_AVEncVideoROIEnabled, 1u32).is_ok();
+        setup(&codec);
         unsafe {
-            mft.SetOutputType(0, &media_type(MFVideoFormat_H264, size, fps, false).map_err(&err)?, 0).map_err(&err)?;
+            mft.SetOutputType(0, &media_type(subtype(format), size, fps, false).map_err(&err)?, 0).map_err(&err)?;
             mft.SetInputType(0, &media_type(MFVideoFormat_NV12, size, fps, true).map_err(&err)?, 0).map_err(&err)?;
         }
-        let cqp = cqp && set(&codec, &CODECAPI_AVEncVideoEncodeQP, 26u64).is_ok();
+        let (supported, modifiable) = unsafe {
+            // The wrapper turns S_FALSE ("not supported") into Ok, so the answer is read raw.
+            let supported =
+                (Interface::vtable(&codec).IsSupported)(Interface::as_raw(&codec), &CODECAPI_AVEncVideoEncodeQP);
+            (supported, codec.IsModifiable(&CODECAPI_AVEncVideoEncodeQP))
+        };
+        let cqp =
+            cqp && quantiser_usable(supported, modifiable) && set(&codec, &CODECAPI_AVEncVideoEncodeQP, 26u64).is_ok();
         let info = unsafe { mft.GetOutputStreamInfo(0) }.map_err(&err)?;
         let provided = MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0;
         let out = if info.dwFlags & provided as u32 != 0 {
@@ -226,8 +377,13 @@ impl Encoder {
         let mut targets = Vec::new();
         let mut samples = Vec::new();
         if let Some(gpu) = gpu {
+            // The pictures of `test`, which compares the sizes of two quantisers on them.
+            // Copied from one texture that is then dropped: each texture created with initial data kept
+            // about 1.2 MB of driver memory at 1080p (measured, 5 MB in all).
+            let seed = Target::new(gpu, size, Some(&busy(size).data))?;
             for _ in 0..SLOTS {
-                let target = Target::new(gpu, size)?;
+                let target = Target::new(gpu, size, None)?;
+                unsafe { gpu.ctx.CopyResource(&target.tex, &seed.tex) };
                 let buffer =
                     unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false) }.map_err(&err)?;
                 unsafe { buffer.SetCurrentLength(size.0 * size.1 * 3 / 2) }.map_err(&err)?;
@@ -250,12 +406,28 @@ impl Encoder {
             credits: 0,
             drained: false,
             cqp,
+            format,
             size,
             duration: 10_000_000 / i64::from(fps.max(1)),
             name,
+            ltr,
+            roi,
+            camera: None,
+            base_qp: u8::MAX,
+            camera_delta: CAMERA_DELTA,
             _manager: manager,
             _startup: startup,
         })
+    }
+
+    /// Where the camera is in the next frames; its region is coded finer while the quantiser is raised.
+    pub(super) fn camera(&mut self, camera: Option<Rect>) {
+        self.camera = camera;
+    }
+
+    #[cfg(test)]
+    pub(super) fn codec(&self) -> &ICodecAPI {
+        &self.codec
     }
 
     fn is_hardware(&self) -> bool {
@@ -268,6 +440,14 @@ impl Encoder {
         let slot = self.free.pop().expect("waited for a free slot");
         self.slot = Some(slot);
         Ok(&self.targets[slot])
+    }
+
+    /// Decides what the frame drawn from `screen` does with long-term references. `change` is what the screen
+    /// did since the last frame. Call after drawing and before `submit`.
+    pub fn retain(&mut self, gpu: &Gpu, screen: &Screen, change: Option<Change>, key: bool) {
+        if let Some(Ltr { refs, reader, next }) = &mut self.ltr {
+            *next = refs.step(change, key, &mut || reader.look(gpu, screen).ok());
+        }
     }
 
     /// Encodes what was drawn into the texture from `acquire`.
@@ -306,9 +486,31 @@ impl Encoder {
             set(&self.codec, &CODECAPI_AVEncVideoForceKeyFrame, 1u32).map_err(&err)?;
         }
         if self.cqp {
+            // AV1 takes the same numbers unchanged: on AMD, offline scenes came out 30-60 % smaller than H.264
+            // at the same SSIM (measured, all four quality modes), so no mapping is needed.
             set(&self.codec, &CODECAPI_AVEncVideoEncodeQP, u64::from(hint.qp)).map_err(&err)?;
         } else {
             set(&self.codec, &CODECAPI_AVEncCommonQuality, quality_for(hint.qp)).map_err(&err)?;
+        }
+        if let Some(ltr) = &mut self.ltr {
+            let done = match std::mem::replace(&mut ltr.next, Action::None) {
+                Action::None => Ok(()),
+                Action::Mark(k) => set(&self.codec, &CODECAPI_AVEncVideoMarkLTRFrame, k as u32),
+                // The flag in bit 16 has to be 1: the NVIDIA encoder refuses 0.
+                Action::Use(k) => set(&self.codec, &CODECAPI_AVEncVideoUseLTRFrame, (1u32 << k) | (1 << 16)),
+            };
+            if let Err(e) = done {
+                eprintln!("long-term references are off: {e}");
+                self.ltr = None;
+            }
+        }
+        self.base_qp = self.base_qp.min(hint.qp);
+        if let (true, Some(area)) =
+            (self.roi, camera_area(self.camera, self.size, hint.qp, self.base_qp, self.camera_delta))
+        {
+            // SAFETY: ROI_AREA is plain data.
+            let bytes = unsafe { std::slice::from_raw_parts((&raw const area).cast::<u8>(), size_of::<ROI_AREA>()) };
+            unsafe { sample.SetBlob(&MFSampleExtension_ROIRectangle, bytes) }.map_err(&err)?;
         }
         unsafe {
             sample.SetSampleTime(pts / UNIT).map_err(&err)?;
@@ -407,35 +609,51 @@ impl Encoder {
         Ok(true)
     }
 
-    /// Encodes test frames and checks that packets come out, then returns to the state of a new encoder.
+    /// Encodes test frames and checks that packets come out and that the quantiser changes their size,
+    /// then returns to the state of a new encoder. The first two frames are one picture at a fine and a
+    /// coarse quantiser; an encoder that ignores the quantiser steers by a quality level from here on.
     pub fn test(&mut self) -> Result<()> {
-        let mut packets = 0;
-        let mut sink = |_: VideoPacket| {
-            packets += 1;
+        let mut sizes = Vec::new();
+        let mut sink = |p: VideoPacket| {
+            sizes.push(p.data.len());
             Ok(())
         };
-        let hint = FrameHint { key: true, qp: 30 };
+        let hint = |i: i64| FrameHint { key: true, qp: [FINE_QP, COARSE_QP].get(i as usize).copied().unwrap_or(30) };
         if self.is_hardware() {
             // As many as are ever in flight: an encoder that wants more before it answers would stall.
             for i in 0..SLOTS as i64 {
                 self.acquire(&mut sink)?;
-                self.submit(i * self.duration * UNIT, hint, &mut sink)?;
+                self.submit(i * self.duration * UNIT, hint(i), &mut sink)?;
             }
         } else {
-            self.submit_memory(&Nv12::new(self.size.0, self.size.1), 0, hint, &mut sink)?;
+            let picture = busy(self.size);
+            for i in 0..2 {
+                self.submit_memory(&picture, i * self.duration * UNIT, hint(i), &mut sink)?;
+            }
         }
         self.finish(&mut sink)?;
-        if packets == 0 {
-            return Err(Error::platform("Starting the H.264 encoder", "it accepted a picture and returned nothing"));
+        if sizes.is_empty() {
+            return Err(Error::platform("Starting the video encoder", "it accepted a picture and returned nothing"));
         }
-        let err = fail("Starting the H.264 encoder");
+        if self.cqp && !honours(&sizes) {
+            self.cqp = false;
+        }
+        if !self.cqp {
+            self.name.push_str(QUALITY_SCALE);
+        }
+        self.restart()
+    }
+
+    /// Returns to the state of a new encoder after a drain.
+    fn restart(&mut self) -> Result<()> {
+        let err = fail("Starting the video encoder");
         unsafe {
             self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(&err)?;
             // Requests from before the flush are void.
             while self.events.as_ref().is_some_and(|e| e.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok()) {}
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
-        (self.credits, self.drained) = (0, false);
+        (self.credits, self.drained, self.base_qp) = (0, false, u8::MAX);
         self.flight.clear();
         self.free = (0..self.targets.len()).collect();
         Ok(())
@@ -454,6 +672,53 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_yes_to_the_quantiser_counts() {
+        let (yes, no, unknown) = (HRESULT(0), HRESULT(1), HRESULT(0x80004001u32 as i32));
+        assert!(quantiser_usable(yes, yes));
+        // The AMD encoder answers E_NOTIMPL here and still follows the quantiser (measured).
+        assert!(quantiser_usable(yes, unknown));
+        assert!(!quantiser_usable(yes, no));
+        // S_FALSE and E_NOTIMPL both mean "not supported", and the crate folds S_FALSE into Ok.
+        assert!(!quantiser_usable(no, yes));
+        assert!(!quantiser_usable(unknown, yes));
+    }
+
+    #[test]
+    fn amd_uses_low_latency_only_for_h264_up_to_30_fps_and_2880_x_1800() {
+        use VideoCodec::{Av1, H264};
+        assert!(low_latency(true, H264, 30, (1920, 1080)));
+        assert!(low_latency(true, H264, 30, (2880, 1800)));
+        assert!(!low_latency(true, H264, 31, (1920, 1080)));
+        assert!(!low_latency(true, H264, 60, (1920, 1080)));
+        assert!(!low_latency(true, H264, 30, (2881, 1800)));
+        assert!(!low_latency(true, H264, 30, (3840, 2160)));
+        assert!(!low_latency(true, Av1, 30, (1920, 1080)));
+        // Other vendors always.
+        for (format, fps, size) in [(H264, 60, (3840, 2160)), (Av1, 120, (7680, 2160))] {
+            assert!(low_latency(false, format, fps, size));
+        }
+    }
+
+    #[test]
+    fn a_quantiser_that_is_ignored_leaves_the_sizes_alike() {
+        assert!(honours(&[2000, 500]));
+        assert!(!honours(&[2000, 1900]));
+        assert!(!honours(&[500, 2000]));
+        assert!(!honours(&[2000]));
+    }
+
+    #[test]
+    fn the_camera_is_coded_finer_only_while_the_quantiser_is_raised() {
+        let camera = Some(Rect { x: 1800, y: 900, w: 300, h: 200 });
+        let area = |camera, qp| camera_area(camera, (1920, 1080), qp, 24, -6).map(|a| (a.rect, a.QPDelta));
+        // Clipped to the picture.
+        assert_eq!(area(camera, 30), Some((RECT { left: 1800, top: 900, right: 1920, bottom: 1080 }, -6)));
+        assert_eq!(area(camera, 24), None);
+        assert_eq!(area(None, 30), None);
+        assert_eq!(area(Some(Rect { x: 1920, y: 0, w: 10, h: 10 }), 30), None);
+    }
 
     #[test]
     fn quality_follows_the_measured_quantisers() {

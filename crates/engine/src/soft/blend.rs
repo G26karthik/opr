@@ -1,15 +1,19 @@
 //! Alpha blending of premultiplied BGRA sprites into NV12.
 
 use super::Area;
-use crate::{
-    color::weigh,
-    frame::{Layer, Nv12},
-};
+use crate::{color::weigh, frame::Layer};
 
-/// Blends `layer` into `dst` and returns the even-aligned area it touched, if any is visible.
-pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
+/// Blends `layer` into the planes of a `dw` x `dh` picture (rows `stride` bytes apart) and returns the even-aligned area it touched, if any is visible. Chroma
+/// samples read the column left of their block (see `color::bgra_to_nv12`), so the area reaches one
+/// block past a sprite that ends on an odd column.
+pub fn blend(
+    (dy, ystride): (&mut [u8], usize),
+    (duv, uvstride): (&mut [u8], usize),
+    (dw, dh): (u32, u32),
+    layer: &Layer,
+) -> Option<Area> {
     let img = &layer.image;
-    let (dw, dh) = (dst.w as i64, dst.h as i64);
+    let (dw, dh) = (dw as i64, dh as i64);
     if img.data.len() < img.w as usize * img.h as usize * 4 {
         return None;
     }
@@ -20,13 +24,11 @@ pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
     }
     // Chroma blocks at odd edges also cover pixels outside the sprite; those blend as transparent.
     let even = |r: &std::ops::Range<i64>| (r.start & !1) as usize..((r.end + 1) & !1) as usize;
-    let area = Area { x: even(&vx), y: even(&vy) };
+    let area = Area { x: (vx.start & !1) as usize..(((vx.end + 2) & !1).min(dw)) as usize, y: even(&vy) };
     let n = area.x.len();
-    let stride = dst.w as usize;
-    let luma = stride * dst.h as usize;
-    let (dy, duv) = dst.data.split_at_mut(luma);
-    let mut rows = vec![0u8; 2 * n * 4];
-    let (r0, r1) = rows.split_at_mut(n * 4);
+    // Rows of n + 1 pixels: the first is the column left of the area, which only chroma reads.
+    let mut rows = vec![0u8; 2 * (n + 1) * 4];
+    let (r0, r1) = rows.split_at_mut((n + 1) * 4);
     let copy = (vx.end - vx.start) as usize * 4;
     for top in area.y.clone().step_by(2) {
         for (k, row) in [&mut *r0, &mut *r1].into_iter().enumerate() {
@@ -34,12 +36,16 @@ pub fn blend(dst: &mut Nv12, layer: &Layer) -> Option<Area> {
             let y = (top + k) as i64;
             if vy.contains(&y) {
                 let from = ((y - layer.y as i64) * img.w as i64 + vx.start - layer.x as i64) as usize * 4;
-                row[(vx.start as usize - area.x.start) * 4..][..copy].copy_from_slice(&img.data[from..][..copy]);
+                row[(vx.start as usize - area.x.start + 1) * 4..][..copy].copy_from_slice(&img.data[from..][..copy]);
+            }
+            // Left of the screen the first column repeats.
+            if area.x.start == 0 {
+                row.copy_within(4..8, 0);
             }
         }
-        luma_row(&mut dy[top * stride + area.x.start..][..n], r0);
-        luma_row(&mut dy[(top + 1) * stride + area.x.start..][..n], r1);
-        chroma_row(&mut duv[top / 2 * stride + area.x.start..][..n], r0, r1);
+        luma_row(&mut dy[top * ystride + area.x.start..][..n], &r0[4..]);
+        luma_row(&mut dy[(top + 1) * ystride + area.x.start..][..n], &r1[4..]);
+        chroma_row(&mut duv[top / 2 * uvstride + area.x.start..][..n], r0, r1);
     }
     Some(area)
 }
@@ -57,15 +63,17 @@ fn luma_row(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+/// `r0` and `r1` hold one pixel more than `dst`, on its left: sample k weighs columns 2k-1, 2k and 2k+1 as 1, 2, 1.
 fn chroma_row(dst: &mut [u8], r0: &[u8], r1: &[u8]) {
-    for (d, (a, b)) in
-        dst.as_chunks_mut::<2>().0.iter_mut().zip(r0.as_chunks::<8>().0.iter().zip(r1.as_chunks::<8>().0))
-    {
-        let sum = |c: usize| a[c] as i32 + a[c + 4] as i32 + b[c] as i32 + b[c + 4] as i32;
+    for (k, d) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let sum = |c: usize| {
+            let row = |s: &[u8]| s[k * 8 + c] as i32 + 2 * s[k * 8 + 4 + c] as i32 + s[k * 8 + 8 + c] as i32;
+            row(r0) + row(r1)
+        };
         let bgr = [sum(0), sum(1), sum(2)];
-        let alpha = (sum(3) + 2) >> 2;
-        for (k, v) in d.iter_mut().enumerate() {
-            let l = (weigh(k + 1, bgr) + (1 << 17)) >> 18;
+        let alpha = (sum(3) + 4) >> 3;
+        for (c, v) in d.iter_mut().enumerate() {
+            let l = (weigh(c + 1, bgr) + (1 << 18)) >> 19;
             *v = (128 + l + keep(*v as i32 - 128, alpha)).clamp(0, 255) as u8;
         }
     }

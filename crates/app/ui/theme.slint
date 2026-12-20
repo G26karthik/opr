@@ -2,22 +2,24 @@ import { Palette } from "std-widgets.slint";
 import "../assets/fonts/InstrumentSans-Medium.ttf";
 import "../assets/fonts/InstrumentSans-Semibold.ttf";
 
-// Spruce-tinted neutrals; red belongs to recording alone (docs/DESIGN.md).
+// Darkroom: graphite neutrals, bone ink, one tally red that belongs to recording alone (docs/DESIGN.md).
 export global Theme {
     in property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <length> window-width: 440px;
     out property <length> margin: 20px;
-    out property <color> ground: dark ? #141B18 : #E8EDEA;
-    out property <color> surface: dark ? #1F2824 : #F7FAF8;
-    out property <color> hover: dark ? #2A352F : #DCE4DF;
-    out property <color> ink: dark ? #E8EFEB : #17211D;
-    out property <color> ink-soft: dark ? #9FB0A7 : #52615A;
-    out property <color> line: dark ? #E8EFEB24 : #17211D1F;
-    out property <color> on: dark ? #CBE2D6 : #21443A;
-    out property <color> on-ink: dark ? #14201A : #F2F8F5;
-    out property <color> record: dark ? #E8504F : #D93A3E;
+    /// The picture is a monitor: crisp corners, against the pill shape of every control.
+    out property <length> stage-radius: 6px;
+    out property <color> ground: dark ? #14171C : #E8EBF0;
+    out property <color> surface: dark ? #1C2027 : #F7F8FA;
+    out property <color> hover: dark ? #29303A : #D8DDE5;
+    out property <color> ink: dark ? #EFEBE3 : #15181D;
+    out property <color> ink-soft: dark ? #A1A7B2 : #4C525C;
+    out property <color> line: dark ? #EFEBE324 : #15181D1F;
+    out property <color> on: dark ? #E8E3D8 : #15181D;
+    out property <color> on-ink: dark ? #15181D : #F2EFE8;
+    out property <color> record: dark ? #D92D32 : #D32A30;
     /// Red as text or outline: 4.5:1 on the ground and the surface in both schemes.
-    out property <color> record-ink: dark ? #F2706F : #B3282C;
+    out property <color> record-ink: dark ? #F26B6B : #B3262B;
     out property <color> notice: dark ? #F0C36A : #7A5200;
     out property <color> notice-ground: dark ? #3A3222 : #F3E6C8;
 }

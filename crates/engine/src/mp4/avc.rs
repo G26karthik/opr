@@ -15,12 +15,20 @@ impl Params {
     }
 }
 
-/// Splits an access unit into its parameter sets and the length-prefixed rest. The sample entry carries
-/// the parameter sets, and access unit delimiters carry nothing a player needs.
-pub fn convert(annexb: &[u8]) -> Result<(Params, Vec<u8>)> {
+/// Splits an access unit into its parameter sets and the length-prefixed rest, which is appended to `sample`.
+/// The sample entry carries the parameter sets, and access unit delimiters carry nothing a player needs.
+pub fn convert(annexb: &[u8], sample: &mut Vec<u8>) -> Result<Params> {
     let mut params = Params::default();
-    let mut sample = Vec::with_capacity(annexb.len());
+    let mark = sample.len();
+    sample.reserve(annexb.len());
     for nal in nals(annexb) {
+        let patched;
+        let nal = if nal[0] & 0x1f == 7 {
+            patched = super::sps::bt709(nal);
+            &patched[..]
+        } else {
+            nal
+        };
         let list = match nal[0] & 0x1f {
             9 => continue,
             7 => &mut params.sps,
@@ -35,10 +43,10 @@ pub fn convert(annexb: &[u8]) -> Result<(Params, Vec<u8>)> {
             list.push(nal.to_vec());
         }
     }
-    if sample.is_empty() {
+    if sample.len() == mark {
         return Err(Error::platform("mp4", "access unit without picture data"));
     }
-    Ok((params, sample))
+    Ok(params)
 }
 
 /// The NAL units between start codes, without trailing zero bytes (which belong to the next start code).
@@ -110,9 +118,10 @@ mod tests {
         au.extend([0, 0, 0, 1]);
         au.extend(idr);
         au.extend([0, 0, 0]); // trailing_zero_8bits
-        let (params, sample) = convert(&au).unwrap();
+        let mut sample = vec![7];
+        let params = convert(&au, &mut sample).unwrap();
         assert_eq!((params.sps, params.pps), (vec![sps.to_vec()], vec![pps.to_vec()]));
-        assert_eq!(sample, [0, 0, 0, 3, 0x65, 0x88, 0x84]);
+        assert_eq!(sample, [7, 0, 0, 0, 3, 0x65, 0x88, 0x84]);
     }
 
     #[test]

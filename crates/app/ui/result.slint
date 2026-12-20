@@ -1,11 +1,13 @@
 import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
-import { Button, Field, IconButton, Shutter } from "widgets.slint";
+import { Button, Field, IconButton, Pressable } from "widgets.slint";
 import { Page, State } from "state.slint";
 import { Stage } from "stage.slint";
 
 component Cell inherits Rectangle {
-    width: 76px;
+    // Up to five cells share the 400 px between the margins.
+    min-width: 64px;
+    horizontal-stretch: 1;
     in property <string> glyph;
     in property <string> label;
     in property <bool> danger;
@@ -15,9 +17,9 @@ component Cell inherits Rectangle {
     VerticalLayout {
         spacing: 4px;
         Rectangle {
-            height: 72px;
+            height: 52px;
             IconButton {
-                size: 52px;
+                size: 48px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 glyph: root.glyph;
@@ -35,14 +37,17 @@ export component Result inherits VerticalLayout {
     property <bool> renaming;
     property <bool> confirming;
     property <string> draft;
+    property <bool> trimming;
+    property <string> from;
+    property <string> to;
     padding: Theme.margin;
     spacing: 16px;
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        Text { color: Theme.ink; text: State.recovered ? "Recovered recording" : "Saved"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; horizontal-stretch: 1; }
-        IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 40px; clicked => { State.open-folder(); } }
-        IconButton { glyph: Glyph.gear; label: "Settings"; size: 40px; clicked => { State.page = Page.settings; } }
+        Text { color: Theme.ink; text: State.recovered ? "Recovered recording" : "Saved"; font-size: 22px; font-weight: 650; vertical-alignment: center; accessible-role: text; horizontal-stretch: 1; }
+        IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 44px; clicked => { State.open-folder(); } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.page = Page.settings; } }
     }
     Stage { playable: true; play => { State.play(); } }
     if !root.renaming: Text { color: Theme.ink; text: State.file-name; font-weight: 650; overflow: elide; height: 32px; vertical-alignment: center; accessible-role: text; }
@@ -61,6 +66,22 @@ export component Result inherits VerticalLayout {
         IconButton { glyph: Glyph.close; label: "Cancel renaming"; clicked => { root.renaming = false; } }
     }
     Text { text: State.file-info; color: Theme.ink-soft; accessible-role: text; }
+    if root.trimming: HorizontalLayout {
+        spacing: 8px;
+        Field { horizontal-stretch: 1; label: "From"; placeholder: "0:00"; text <=> root.from; }
+        Field {
+            horizontal-stretch: 1;
+            label: "To";
+            placeholder: "End";
+            text <=> root.to;
+            accepted => {
+                State.trim(root.from, root.to);
+                root.trimming = false;
+            }
+        }
+        Button { text: "Save the cut"; kind: 1; clicked => { State.trim(root.from, root.to); root.trimming = false; } }
+        IconButton { glyph: Glyph.close; label: "Cancel cutting"; clicked => { root.trimming = false; } }
+    }
     if State.result-note != "": Rectangle {
         background: Theme.notice-ground;
         border-radius: 12px;
@@ -76,17 +97,8 @@ export component Result inherits VerticalLayout {
         accessible-role: text;
     }
     if !root.confirming: HorizontalLayout {
-        Cell { glyph: Glyph.copy; label: State.copied ? "Copied" : "Copy file"; on: true; clicked => { State.copy-file(); } }
+        Cell { glyph: Glyph.copy; label: State.copied ? "Copied" : "Copy file"; clicked => { State.copy-file(); } }
         Cell { glyph: Glyph.folder; label: "Show"; clicked => { State.show-in-folder(); } }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 4px;
-            Rectangle {
-                height: 72px;
-                Shutter { x: (parent.width - self.width) / 2; label: "New recording"; clicked => { State.new-recording(); } }
-            }
-            Text { color: Theme.ink; text: "New"; font-size: 12px; font-weight: 650; horizontal-alignment: center; height: 24px; vertical-alignment: center; accessible-role: none; }
-        }
         Cell {
             glyph: Glyph.pencil;
             label: "Rename";
@@ -95,7 +107,26 @@ export component Result inherits VerticalLayout {
                 root.renaming = true;
             }
         }
+        if State.trimmable: Cell {
+            glyph: Glyph.cut;
+            label: "Cut";
+            clicked => {
+                root.from = "";
+                root.to = "";
+                root.trimming = true;
+            }
+        }
         Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }
+    }
+    // The suggested next step, in bone: not red, which is for recording alone.
+    if !root.confirming: Pressable {
+        height: 56px;
+        radius: 28px;
+        background: self.pressed ? Theme.on.darker(0.2) : self.hovered ? Theme.on.darker(0.08) : Theme.on;
+        accessible-role: button;
+        accessible-label: "New recording";
+        clicked => { State.new-recording(); }
+        Text { text: "New recording"; color: Theme.on-ink; font-size: 17px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
     }
     if root.confirming: VerticalLayout {
         spacing: 12px;

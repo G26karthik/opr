@@ -4,12 +4,13 @@ use crate::{
     Error, Result,
     frame::{Image, Rect},
     platform::{Display, Source, Window, locate},
+    pointer::{LEFT, RIGHT},
 };
 use std::{collections::HashMap, mem, ptr, slice};
 use windows::{
     Win32::{
         Devices::Display::*,
-        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::*,
@@ -19,7 +20,11 @@ use windows::{
             GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         },
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::*,
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::*,
+        },
     },
     core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
 };
@@ -40,19 +45,25 @@ impl Drop for Physical {
     }
 }
 
+/// The monitor's scale: its DPI over 96.
+pub(super) fn monitor_scale(monitor: HMONITOR) -> f32 {
+    let _physical = Physical::enter();
+    let (mut dpi, mut _y) = (96, 0);
+    let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
+    dpi as f32 / 96.0
+}
+
 pub fn displays() -> Result<Vec<Display>> {
     let _physical = Physical::enter();
     let names = friendly_names();
     let mut displays = Vec::new();
     for (i, (monitor, info)) in monitors()?.into_iter().enumerate() {
         let id = utf16(&info.szDevice);
-        let (mut dpi, mut _y) = (96, 0);
-        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
         displays.push(Display {
             name: names.get(&id).cloned().unwrap_or_else(|| format!("Display {}", i + 1)),
             id,
             rect: rect(info.monitorInfo.rcMonitor),
-            scale: dpi as f32 / 96.0,
+            scale: monitor_scale(monitor),
             primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         });
     }
@@ -111,6 +122,18 @@ pub fn source_rect(source: &Source) -> Option<Rect> {
         if gone { None } else { frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0) }
     };
     locate(source, display_rect, window)
+}
+
+/// The pointer on the virtual desktop in physical pixels, and the buttons held ([`crate::pointer`]).
+pub fn pointer() -> Option<(i32, i32, u8)> {
+    let _physical = Physical::enter();
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    let held = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0.into()) } < 0;
+    // GetAsyncKeyState reads the physical buttons; the user may have swapped them.
+    let (left, right) = (held(VK_LBUTTON), held(VK_RBUTTON));
+    let (left, right) = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { (right, left) } else { (left, right) };
+    Some((at.x, at.y, if left { LEFT } else { 0 } | if right { RIGHT } else { 0 }))
 }
 
 /// An opaque copy of the display as it looks now.

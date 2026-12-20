@@ -3,7 +3,7 @@
 use super::{init_com, now};
 use crate::{
     Error, Result,
-    audio::{AudioInput, CHANNELS, RATE},
+    audio::{AudioInput, CHANNELS, RATE, block_start},
     platform::Device,
     timeline::SECOND,
 };
@@ -14,7 +14,7 @@ use windows::{
         Media::Audio::*,
         System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ},
     },
-    core::{HRESULT, HSTRING},
+    core::{HRESULT, HSTRING, Interface},
 };
 
 /// Device buffer, in 100 ns units: the reader loses nothing while the other source takes seconds to open again.
@@ -43,13 +43,15 @@ pub fn microphones() -> Result<Vec<Device>> {
 }
 
 /// An empty `id` is the default microphone, which the capture then follows.
-pub fn open_microphone(id: &str) -> Result<Box<dyn AudioInput>> {
-    Capture::open(eCapture, id, "microphone").map(|c| Box::new(c) as _)
+/// `reduce_echo` asks the system for its communications processing (echo cancellation where the
+/// device offers it); a device or Windows version without it records plainly.
+pub fn open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
+    Capture::open(eCapture, id, "microphone", reduce_echo).map(|c| Box::new(c) as _)
 }
 
 /// Everything the default output device plays; follows the default device.
 pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
-    Capture::open(eRender, "", "audio device").map(|c| Box::new(c) as _)
+    Capture::open(eRender, "", "audio device", false).map(|c| Box::new(c) as _)
 }
 
 struct Capture {
@@ -61,13 +63,21 @@ struct Capture {
     /// The default endpoint this capture was opened on, if it has to follow the default.
     follows: Option<String>,
     next_check: i64,
-    /// Host time just after the previous block, the stand-in for an unusable timestamp.
-    end: i64,
+    /// Where the next packet is expected to start, in host time.
+    next: Option<i64>,
     block: Vec<f32>,
 }
 
 impl Capture {
-    fn open(flow: EDataFlow, id: &str, what: &'static str) -> Result<Self> {
+    fn open(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
+        // A stream the communications processing refuses must not cost the recording its microphone.
+        match Self::start(flow, id, what, reduce_echo) {
+            Err(_) if reduce_echo => Self::start(flow, id, what, false),
+            started => started,
+        }
+    }
+
+    fn start(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
         init_com();
         let fail = |e| to_error(e, what, "Opening the audio device");
         let enumerator = enumerator()?;
@@ -81,6 +91,12 @@ impl Capture {
         .map_err(fail)?;
         let follows = if id.is_empty() { Some(id_of(&device).map_err(fail)?) } else { None };
         let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(fail)?;
+        if reduce_echo {
+            // Without IAudioClient2 or the category the stream is a plain one, which is the fallback.
+            if let Ok(client) = client.cast::<IAudioClient2>() {
+                let _ = unsafe { client.SetClientProperties(&communications()) };
+            }
+        }
         // The system converts whatever the device runs at, so the engine needs no resampler.
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
@@ -97,8 +113,11 @@ impl Capture {
         }
         unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER, 0, &format, None) }.map_err(fail)?;
         let reader = unsafe { client.GetService() }.map_err(fail)?;
+        if reduce_echo {
+            point_echo_reference_at_default_output(&client, &enumerator);
+        }
         unsafe { client.Start() }.map_err(fail)?;
-        Ok(Self { enumerator, client, reader, flow, what, follows, next_check: 0, end: 0, block: Vec::new() })
+        Ok(Self { enumerator, client, reader, flow, what, follows, next_check: 0, next: None, block: Vec::new() })
     }
 
     /// Plugging in headphones changes the default endpoint without invalidating the old one,
@@ -141,22 +160,54 @@ impl AudioInput for Capture {
             }
             unsafe { self.reader.ReleaseBuffer(frames) }.map_err(fail)?;
 
-            let length = frames as i64 * SECOND / RATE as i64;
-            // The position is in 100 ns units of the QueryPerformanceCounter clock.
-            let start = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 || qpc == 0 {
-                if self.end > 0 { self.end } else { now() - length }
-            } else {
-                qpc as i64 * 100
-            };
-            self.end = start + length;
+            let start = packet_start(&mut self.next, flags, qpc, now(), frames as usize);
             lend(start, &self.block);
         }
     }
 }
 
+/// Host time of the first sample of a packet, from the `flags` and QueryPerformanceCounter `position`
+/// (100 ns units) that the device reports with it. The position is the engine's wake-up time, which
+/// jitters under load although the samples are contiguous, so it only steers the placement
+/// ([`block_start`]); the device flags lost samples, and then the position is the truth again. Loopback
+/// sends nothing while nothing plays and need not flag it, so a position `LATE` past the expected one is
+/// a gap too: jitter is a few milliseconds either way.
+fn packet_start(next: &mut Option<i64>, flags: u32, position: u64, now: i64, frames: usize) -> i64 {
+    const LATE: i64 = SECOND / 50;
+    let usable = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && position != 0;
+    let measured =
+        if usable { position as i64 * 100 } else { next.unwrap_or(now - frames as i64 * SECOND / RATE as i64) };
+    if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 || next.is_some_and(|e| measured - e > LATE) {
+        *next = None;
+    }
+    block_start(next, measured, frames)
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+/// Stream properties that select the system's communications processing. The options stay empty:
+/// RAW would bypass the very effects asked for.
+fn communications() -> AudioClientProperties {
+    AudioClientProperties {
+        cbSize: size_of::<AudioClientProperties>() as u32,
+        bIsOffload: false.into(),
+        eCategory: AudioCategory_Communications,
+        Options: AUDCLNT_STREAMOPTIONS_NONE,
+    }
+}
+
+/// Windows 11 22H2 and later let the capture name the output the echo comes from. Every failure
+/// is ignored: the service is missing on older systems and on devices whose echo effect has no such control.
+// shortcut: the reference is the default output at open time, not followed when the default changes; upgrade if that is reported.
+fn point_echo_reference_at_default_output(client: &IAudioClient, enumerator: &IMMDeviceEnumerator) {
+    if let Ok(control) = unsafe { client.GetService::<IAcousticEchoCancellationControl>() }
+        && let Ok(output) = default_id(enumerator, eRender)
+    {
+        let _ = unsafe { control.SetEchoCancellationRenderEndpoint(&HSTRING::from(output)) };
     }
 }
 
@@ -217,13 +268,73 @@ mod tests {
         assert!(matches!(to_error(E_ACCESSDENIED.into(), "audio device", "x"), Error::Platform { .. }));
     }
 
+    /// Under load the engine's stamps swing by several milliseconds (measured: up to 7 ms with 480-frame
+    /// packets) while the samples stay contiguous, so the placement moves by at most 1/32 of a stamp swing.
+    #[test]
+    fn packet_stamps_stay_contiguous_while_the_engine_jitters() {
+        let (mut next, mut last, mut worst) = (None, None::<i64>, 0_i64);
+        for k in 0..3000_i64 {
+            let jitter = (k * 7919 % 15 - 7) * 1_000_000; // +-7 ms
+            let position = (k * 10_000_000 + 50_000_000_000 + jitter) as u64 / 100;
+            let start = packet_start(&mut next, 0, position, 0, 480);
+            if let Some(previous) = last {
+                worst = worst.max((start - previous - 10_000_000).abs());
+            }
+            last = Some(start);
+        }
+        assert!(worst <= 14_000_000 / 32, "consecutive packets are {worst} ns off their 10 ms spacing");
+    }
+
+    #[test]
+    fn a_flagged_glitch_or_a_missing_stamp_is_handled_as_before() {
+        let mut next = None;
+        let discontinuity = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32;
+        let error = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32;
+        assert_eq!(packet_start(&mut next, discontinuity, 1_000_000, 0, 480), 100_000_000);
+        // An unusable stamp continues where the previous packet ended.
+        assert_eq!(packet_start(&mut next, error, 7, 0, 480), 110_000_000);
+        // Lost samples: the device's stamp is the truth again, however far it is off.
+        assert_eq!(packet_start(&mut next, discontinuity, 2_000_000, 0, 480), 200_000_000);
+        // A stamp 15 ms late without a flag is engine jitter and only followed slowly.
+        let start = packet_start(&mut next, 0, 2_000_000 + 100_000 + 150_000, 0, 480);
+        assert!(start > 210_000_000 && start < 211_000_000, "{start}");
+    }
+
+    /// Loopback delivers no packets while nothing plays, and the device need not flag that, so a
+    /// stamp well past where the previous packet ended is a real gap: the sound after it keeps its time.
+    #[test]
+    fn a_stamp_well_after_the_previous_packet_starts_a_new_run() {
+        let mut next = None;
+        packet_start(&mut next, 0, 2_000_000, 0, 480);
+        assert_eq!(packet_start(&mut next, 0, 2_000_000 + 100_000 + 2_000_000, 0, 480), 410_000_000);
+        assert_eq!(packet_start(&mut next, 0, 4_100_000 + 100_000, 0, 480), 420_000_000);
+    }
+
+    #[test]
+    fn echo_reduction_asks_for_the_communications_category_without_raw_mode() {
+        let p = communications();
+        assert_eq!(p.cbSize as usize, size_of::<AudioClientProperties>());
+        assert_eq!(p.eCategory, AudioCategory_Communications);
+        assert_eq!(p.Options, AUDCLNT_STREAMOPTIONS_NONE, "RAW would skip the echo effect");
+        assert!(!p.bIsOffload.as_bool());
+    }
+
     #[test]
     fn default_microphone_delivers_contiguous_blocks_on_the_host_clock() {
+        contiguous_blocks(false);
+    }
+
+    #[test]
+    fn default_microphone_with_echo_reduction_delivers_contiguous_blocks_at_the_same_rate() {
+        contiguous_blocks(true);
+    }
+
+    fn contiguous_blocks(reduce_echo: bool) {
         let Some(default) = microphones().unwrap().into_iter().next() else {
             eprintln!("skipped: no microphone");
             return;
         };
-        let mut mic = match open_microphone("") {
+        let mut mic = match open_microphone("", reduce_echo) {
             Err(Error::PermissionDenied(_) | Error::DeviceLost(_)) => {
                 return eprintln!("skipped: microphone is not available");
             }
@@ -238,13 +349,18 @@ mod tests {
             let end = w[0].0 + w[0].1 as i64 * SECOND / RATE as i64;
             assert!((w[1].0 - end).abs() < 5_000_000, "gap of {} ns", w[1].0 - end);
         }
-        assert!(open_microphone(&default.id).is_ok(), "the listed id opens");
+        assert!(open_microphone(&default.id, reduce_echo).is_ok(), "the listed id opens");
     }
 
     #[test]
     fn unknown_microphone_is_a_lost_device() {
         assert!(matches!(
-            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}"),
+            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", false),
+            Err(Error::DeviceLost(_))
+        ));
+        // The echo-reduction retry must not turn a missing device into something else.
+        assert!(matches!(
+            open_microphone("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", true),
             Err(Error::DeviceLost(_))
         ));
     }

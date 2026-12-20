@@ -32,13 +32,12 @@ impl App {
         });
         let app = self.clone();
         st.on_copy_file(move || {
-            if app.on_file(platform::copy_file) {
-                app.state().set_copied(true);
-                slint::Timer::single_shot(Duration::from_secs(2), || with_app(|app| app.state().set_copied(false)));
-            }
+            app.copy();
         });
         let app = self.clone();
         st.on_rename(move |name| app.rename(&name));
+        let app = self.clone();
+        st.on_trim(move |from, to| app.trim(&from, &to));
         let app = self.clone();
         st.on_delete_file(move || app.delete());
         let app = self.clone();
@@ -52,6 +51,24 @@ impl App {
         let st = self.state();
         st.set_toast(text.into());
         st.set_toast_bad(bad);
+    }
+
+    /// Puts every part of the recording on the clipboard, never the pointer log or camera file.
+    fn copy(&self) {
+        let files = self.result.borrow().as_ref().map(|d| d.files.clone()).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        match platform::copy_file(&files) {
+            Ok(()) => {
+                self.state().set_copied(true);
+                slint::Timer::single_shot(Duration::from_secs(2), || with_app(|app| app.state().set_copied(false)));
+                if files.len() > 1 {
+                    self.toast(&format!("Copied {} files.", files.len()), false);
+                }
+            }
+            Err(e) => self.toast(&e.to_string(), true),
+        }
     }
 
     fn shown_file(&self) -> Option<PathBuf> {
@@ -85,6 +102,7 @@ impl App {
         notes.extend(done.notice.clone());
         st.set_result_note(notes.join(" ").into());
         st.set_recovered(done.recovered);
+        st.set_trimmable(done.files.len() == 1);
         self.toast("", false);
         *self.result.borrow_mut() = Some(done);
         st.set_page(Page::Result);
@@ -93,12 +111,14 @@ impl App {
     }
 
     fn rename(&self, name: &str) {
-        let Some(path) = self.shown_file() else { return };
-        match files::rename(&path, name) {
-            Ok(renamed) => {
-                self.state().set_file_name(file_name(&renamed).into());
+        let Some((files, aux)) = self.result.borrow().as_ref().map(|d| (d.files.clone(), d.aux.clone())) else {
+            return;
+        };
+        match files::rename(&files, &aux, name) {
+            Ok((files, aux)) => {
+                self.state().set_file_name(files.first().map(|p| file_name(p)).unwrap_or_default().into());
                 if let Some(done) = &mut *self.result.borrow_mut() {
-                    done.files[0] = renamed;
+                    (done.files, done.aux) = (files, aux);
                 }
                 self.toast("", false);
             }
@@ -106,9 +126,45 @@ impl App {
         }
     }
 
+    /// Saves the part between two times as a new file next to the recording, which stays as it is.
+    fn trim(&self, from: &str, to: &str) {
+        let (Some(t0), Some(t1)) = (seconds(from, 0), seconds(to, i64::MAX / 2)) else {
+            return self.toast("Write the times as minutes and seconds, for example 1:30.", true);
+        };
+        let Some(src) = self.shown_file() else { return };
+        let length = self.result.borrow().as_ref().and_then(|d| d.duration);
+        // Only this recording's own pointer log goes with the cut, not one that merely has a matching name.
+        let has_log = self.result.borrow().as_ref().is_some_and(|d| d.aux.contains(&files::pointer_log(&src)));
+        let out = files::unused(src.parent().unwrap_or(Path::new(".")), &format!("{} (cut)", file_name(&src)), "mp4");
+        self.toast("Cutting…", false);
+        thread::spawn(move || {
+            let cut = mp4::trim(&src, &out, t0, t1);
+            // The pointer log follows the start the video really has.
+            let mut aux = Vec::new();
+            if let (Ok((from, to)), true) = (&cut, has_log) {
+                let log = files::pointer_log(&out);
+                // Made with create_new, so a log written here is the cut's; on failure the cut video stands without one.
+                if opr_engine::pointer::trim(&files::pointer_log(&src), &log, from / 1_000_000, to / 1_000_000).is_ok()
+                {
+                    aux.push(log);
+                }
+            }
+            on_ui(move |app| match cut {
+                Ok((from, to)) => {
+                    let duration = length.map(|_| Duration::from_nanos(u64::try_from(to - from).unwrap_or(0)));
+                    let notice = (clock(from) != clock(t0)).then(|| {
+                        format!("The cut starts at {}, the first clean point after {}.", clock(from), clock(t0))
+                    });
+                    app.show_result(Done { files: vec![out], aux, duration, notice, recovered: false });
+                }
+                Err(e) => app.toast(&e.to_string(), true),
+            });
+        });
+    }
+
     fn delete(self: &Rc<Self>) {
         let Some(done) = self.result.take() else { return };
-        if let Err(e) = files::delete(&done.files) {
+        if let Err(e) = files::delete(&done.files, &done.aux) {
             *self.result.borrow_mut() = Some(done);
             return self.toast(&format!("The file could not be deleted: {e}"), true);
         }
@@ -127,16 +183,20 @@ impl App {
     /// At start: finishes the recording that was running when the application died, with the files that
     /// continue it. The marker stays while another attempt may help, for example once the disk has room.
     pub(super) fn recover(self: &Rc<Self>) {
-        let Some(path) = self.settings.borrow().active.clone() else { return };
+        let (Some(path), listed) =
+            ({ self.settings.borrow().active.clone() }, self.settings.borrow().active_aux.clone())
+        else {
+            return;
+        };
         thread::spawn(move || {
-            let Repaired { files, fixed, problem, again } = repair(files::parts(&path), mp4::recover);
+            let Repaired { files, aux, fixed, problem, again } = repair_recording(&path, &listed, mp4::recover);
             on_ui(move |app| {
                 if !again {
-                    app.update(|s| s.active = None);
+                    app.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
                 }
                 // A file that was complete needed nothing, and then there is nothing to announce.
                 if fixed {
-                    app.show_result(Done { files, duration: None, notice: problem, recovered: true });
+                    app.show_result(Done { files, aux, duration: None, notice: problem, recovered: true });
                 } else if let Some(problem) = problem {
                     app.notice(&problem);
                 }
@@ -145,10 +205,58 @@ impl App {
     }
 }
 
+/// Nanoseconds as "1:30" or "1:01:30", to the nearest second.
+fn clock(ns: i64) -> String {
+    let s = (ns.max(0) + 500_000_000) / 1_000_000_000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// "90", "1:30" or "1:01:30.5" in nanoseconds; empty gives `empty`.
+fn seconds(text: &str, empty: i64) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(empty);
+    }
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    let mut total = 0.0;
+    for part in parts {
+        let v: f64 = part.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.0)?;
+        total = total * 60.0 + v;
+    }
+    Some((total * 1e9).round() as i64)
+}
+
+/// Repairs the parts of a recording and its separate camera file, which is written the same way but is not a part.
+/// Its pointer log and camera file count as its own only if `listed` at the start: a file of the same name
+/// that is not listed belongs to someone else and stays untouched.
+fn repair_recording(path: &Path, listed: &[PathBuf], recover: impl Fn(&Path) -> EngineResult<bool>) -> Repaired {
+    let own = |p: PathBuf| (listed.contains(&p) && p.exists()).then_some(p);
+    let mut done = repair(files::parts(path), &recover);
+    if let Some(camera) = own(files::camera_file(path)) {
+        let c = repair(vec![camera], &recover);
+        done.fixed |= c.fixed;
+        done.again |= c.again;
+        done.problem = done.problem.or(c.problem);
+    }
+    if done.files.first().map(PathBuf::as_path) == Some(path) {
+        done.aux = [files::pointer_log(path), files::camera_file(path)].into_iter().filter_map(own).collect();
+    }
+    done
+}
+
 #[derive(Debug, PartialEq)]
 struct Repaired {
     /// The files that can be played.
     files: Vec<PathBuf>,
+    /// The pointer log and camera file that belong to them.
+    aux: Vec<PathBuf>,
     fixed: bool,
     problem: Option<String>,
     again: bool,
@@ -156,7 +264,7 @@ struct Repaired {
 
 /// One damaged file does not keep the others from being repaired.
 fn repair(files: Vec<PathBuf>, recover: impl Fn(&Path) -> EngineResult<bool>) -> Repaired {
-    let mut done = Repaired { files: Vec::new(), fixed: false, problem: None, again: false };
+    let mut done = Repaired { files: Vec::new(), aux: Vec::new(), fixed: false, problem: None, again: false };
     for file in files {
         match recover(&file) {
             Ok(fixed) => {
@@ -179,6 +287,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cut_times_are_read_as_seconds_minutes_or_hours() {
+        let s = 1_000_000_000;
+        assert_eq!(seconds("90", 0), Some(90 * s));
+        assert_eq!(seconds(" 1:30 ", 0), Some(90 * s));
+        assert_eq!(seconds("1:01:30.5", 0), Some(3690 * s + s / 2));
+        assert_eq!(seconds("", 7), Some(7));
+        for bad in ["1:2:3:4", "-5", "a", "1:", "inf"] {
+            assert_eq!(seconds(bad, 0), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn one_damaged_file_does_not_keep_the_others_from_being_repaired() {
         let empty = std::env::temp_dir().join(format!("opr-repair-{}.mp4", std::process::id()));
         fs::write(&empty, []).unwrap();
@@ -195,5 +315,49 @@ mod tests {
         // A full disk may have room next time.
         let full = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
         assert!(repair(vec!["good.mp4".into()], full).again);
+    }
+    #[test]
+    fn the_separate_camera_file_is_repaired_with_the_recording_but_is_not_one_of_its_parts() {
+        let dir = std::env::temp_dir().join(format!("opr-repair-camera-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.mp4");
+        let camera = files::camera_file(&path);
+        fs::write(&path, b"x").unwrap();
+        fs::write(&camera, b"x").unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let done = repair_recording(&path, std::slice::from_ref(&camera), |f: &Path| {
+            seen.borrow_mut().push(f.to_path_buf());
+            Ok(f == camera)
+        });
+        assert_eq!(done.files, std::slice::from_ref(&path));
+        assert!(done.fixed, "a repaired camera file counts as a repair");
+        assert_eq!(*seen.borrow(), [path.clone(), camera.clone()]);
+        assert_eq!(done.aux, [camera]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_leaves_alone_the_files_the_recording_did_not_list() {
+        let dir = std::env::temp_dir().join(format!("opr-repair-decoy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.mp4");
+        let (log, camera, other) = (files::pointer_log(&path), files::camera_file(&path), dir.join("b.pointer.csv"));
+        for f in [&path, &log, &camera, &other] {
+            fs::write(f, b"x").unwrap();
+        }
+        let run = |listed: &[PathBuf]| {
+            let seen = std::cell::RefCell::new(Vec::new());
+            let done = repair_recording(&path, listed, |f: &Path| {
+                seen.borrow_mut().push(f.to_path_buf());
+                Ok(true)
+            });
+            (seen.into_inner(), done.aux)
+        };
+        // Another program's files, or a marker written by an older version, which lists nothing.
+        assert_eq!(run(&[]), (vec![path.clone()], vec![]));
+        // A stale list from another recording.
+        assert_eq!(run(std::slice::from_ref(&other)), (vec![path.clone()], vec![]));
+        assert_eq!(run(std::slice::from_ref(&log)), (vec![path.clone()], vec![log.clone()]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

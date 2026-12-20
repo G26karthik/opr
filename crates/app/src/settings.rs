@@ -5,6 +5,7 @@ use opr_engine::{
     camera::{Border, CameraLayout},
     frame::Rect,
     platform::{Quality, Resolution, Source},
+    video::VideoCodec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,11 +51,17 @@ pub struct Shortcuts {
     pub record: String,
     pub pause: String,
     pub camera: String,
+    pub replay: String,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        Self { record: "Ctrl+Alt+R".into(), pause: "Ctrl+Alt+P".into(), camera: "Ctrl+Alt+C".into() }
+        Self {
+            record: "Ctrl+Alt+R".into(),
+            pause: "Ctrl+Alt+P".into(),
+            camera: "Ctrl+Alt+C".into(),
+            replay: "Ctrl+Alt+S".into(),
+        }
     }
 }
 
@@ -72,12 +79,29 @@ pub struct Settings {
     pub microphone: String,
     pub system_audio: bool,
     pub quality: Quality,
+    /// H.264 shares anywhere; AV1 makes smaller files where the graphics chip encodes it.
+    pub codec: VideoCodec,
     /// Never larger than the source; see `Resolution`.
     pub resolution: Resolution,
     /// One of `FRAME_RATES`.
     pub fps: u32,
     /// Bits per second of the sound; `None` follows the quality.
     pub audio_bitrate: Option<u32>,
+    /// Besides the mixed sound, a track each for the microphone and the system sound.
+    pub separate_audio: bool,
+    /// Ask Windows to cancel the speaker sound out of the microphone. Ignored on other systems.
+    pub reduce_echo: bool,
+    /// Write `<recording>.pointer.csv` beside the recording: pointer movement and button presses. Off unless asked.
+    pub pointer: bool,
+    /// Zoom the recording in where the left button is pressed, following the pointer. Off unless asked.
+    pub click_zoom: bool,
+    /// Write the camera to `<recording>.camera.mp4` at its own size instead of into the picture. Off unless asked.
+    pub camera_file: bool,
+    /// Wayland: ask the desktop's portal for the start, pause and camera shortcuts. Off unless asked,
+    /// as the desktop may show a dialog.
+    pub desktop_shortcuts: bool,
+    /// Keep the last 30 seconds of the recording, to save on a shortcut.
+    pub replay: bool,
     pub folder: Option<PathBuf>,
     pub cursor: bool,
     pub countdown: bool,
@@ -89,6 +113,9 @@ pub struct Settings {
     pub shortcuts: Shortcuts,
     /// The file being recorded, so that a crash can be repaired at the next start.
     pub active: Option<PathBuf>,
+    /// The pointer log and camera file that recording creates. Only these count as its own when it is
+    /// repaired; a marker from an older version lists none.
+    pub active_aux: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -103,9 +130,17 @@ impl Default for Settings {
             microphone: String::new(),
             system_audio: true,
             quality: Quality::Automatic,
+            codec: VideoCodec::H264,
             resolution: Resolution::Automatic,
             fps: 30,
             audio_bitrate: None,
+            separate_audio: false,
+            reduce_echo: false,
+            pointer: false,
+            click_zoom: false,
+            camera_file: false,
+            desktop_shortcuts: false,
+            replay: false,
             folder: None,
             cursor: true,
             countdown: true,
@@ -114,6 +149,7 @@ impl Default for Settings {
             presets: Vec::new(),
             shortcuts: Shortcuts::default(),
             active: None,
+            active_aux: Vec::new(),
         }
     }
 }
@@ -163,8 +199,8 @@ impl Settings {
     /// Puts quality, size, frame rate and sound back to their defaults and leaves the rest alone.
     pub fn restore_recording_defaults(&mut self) {
         let d = Self::default();
-        (self.quality, self.resolution, self.fps, self.audio_bitrate) =
-            (d.quality, d.resolution, d.fps, d.audio_bitrate);
+        (self.quality, self.codec, self.resolution, self.fps, self.audio_bitrate) =
+            (d.quality, d.codec, d.resolution, d.fps, d.audio_bitrate);
     }
 
     pub fn border(&mut self, on: bool) {
@@ -258,6 +294,25 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"fps": 60, "quality": "High"}"#).unwrap();
         let old = Settings::load(&dir);
         assert_eq!((old.resolution, old.audio_bitrate, old.quality), (Resolution::Automatic, None, Quality::High));
+        assert!(!old.separate_audio, "separate audio tracks are opt-in");
+        fs::write(dir.join("settings.json"), r#"{"separate_audio": true}"#).unwrap();
+        assert!(Settings::load(&dir).separate_audio);
+        assert!(!old.reduce_echo, "echo reduction is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"reduce_echo": true}"#).unwrap();
+        assert!(Settings::load(&dir).reduce_echo);
+        assert!(!old.pointer, "the pointer log is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"pointer": true}"#).unwrap();
+        assert!(Settings::load(&dir).pointer);
+        assert!(!old.click_zoom, "click zoom is opt-in");
+        assert!(!old.camera_file, "the separate camera file is opt-in");
+        assert!(!old.desktop_shortcuts, "asking the desktop for shortcuts is opt-in");
+        assert_eq!(old.codec, VideoCodec::H264, "AV1 is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"codec": "Av1"}"#).unwrap();
+        assert_eq!(Settings::load(&dir).codec, VideoCodec::Av1);
+        assert!(!old.replay, "the replay buffer is opt-in");
+        fs::write(dir.join("settings.json"), r#"{"shortcuts": {"record": "Ctrl+Alt+K"}}"#).unwrap();
+        let kept = Settings::load(&dir).shortcuts;
+        assert_eq!((kept.record.as_str(), kept.replay.as_str()), ("Ctrl+Alt+K", "Ctrl+Alt+S"));
         let mut s = Settings { microphone: "usb".into(), ..chosen };
         s.restore_recording_defaults();
         assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });

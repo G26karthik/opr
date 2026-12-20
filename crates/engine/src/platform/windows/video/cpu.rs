@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     frame::{FrameView, Nv12, PixelFormat, Rect},
-    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink},
+    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec},
 };
 use std::time::{Duration, Instant};
 use windows::{
@@ -32,7 +32,7 @@ impl WgcCpu {
 
 impl CpuCapture for WgcCpu {
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
-        if !self.capture.update(&self.gpu)? {
+        if self.capture.update(&self.gpu)?.is_none() {
             return Ok(false);
         }
         let screen = &self.capture.screen;
@@ -43,7 +43,7 @@ impl CpuCapture for WgcCpu {
         let stride = mapped.RowPitch as usize;
         // SAFETY: the mapping holds `h` rows of `stride` bytes until `Unmap`.
         let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * h as usize) };
-        lend(FrameView { format: PixelFormat::Bgra, w, h, stride, data, dirty: &[] });
+        lend(FrameView { format: PixelFormat::Bgra, w, h, stride, data, dirty: &self.capture.dirty });
         unsafe { ctx.Unmap(&screen.tex, 0) };
         Ok(true)
     }
@@ -73,7 +73,7 @@ fn is_slow(spent: Duration, frames: u32, fps: u32) -> bool {
 }
 
 fn start(size: (u32, u32), fps: u32, cheaper: bool) -> Result<Encoder> {
-    let mut encoder = Encoder::open(None, size, fps, cheaper)?;
+    let mut encoder = Encoder::open(None, VideoCodec::H264, size, fps, cheaper)?;
     encoder.test()?;
     Ok(encoder)
 }
@@ -145,7 +145,7 @@ mod tests {
         let mut encoder = SoftMft::open((w, h), 30).unwrap();
         let file = std::env::temp_dir().join(format!("opr-replace-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h }, None).unwrap();
+        let mut writer = Mp4Writer::create(&file, VideoTrack { w, h, codec: Default::default() }, Vec::new()).unwrap();
         let mut keys = Vec::new();
         let mut sink = |p: VideoPacket| {
             keys.push(p.key);

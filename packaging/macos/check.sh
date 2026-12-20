@@ -52,6 +52,8 @@ record display 70 0 0 "$plain"
 record software 70 0 0 "$plain" --software
 record high60 70 0 0 "$plain" --quality high --fps 60
 record region 70 640 360 "$plain" --region "$display,200,150,640,360"
+# 99x41 rounds to 100x42, more than 1 % off in shape: the BGRA path, which converts only the listed changed rectangles.
+record region-bgra 70 100 42 "$plain" --region "$display,300,300,99,41"
 record pause 50 0 0 'echo go; sleep 4; echo pause; sleep 5; echo resume; sleep 4; echo stop'
 if [ -n "$window" ]; then record window 70 0 0 "$plain" --window "$window"; else verdict window 1 "the test window is not listed"; fi
 if grep -q ^microphone "$out/devices.txt"; then record microphone 70 0 0 "$plain" --microphone ""; else echo "skipped microphone: none" | tee -a "$out/summary.txt"; fi

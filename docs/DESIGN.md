@@ -12,16 +12,16 @@ Requirements, in priority order when they conflict:
 6. **Camera that is easy to place and style.** Drag, resize and reshape during recording; new shapes and filters plug into the camera compositor.
 7. **Small download, few runtime dependencies,** compact code a single maintainer can keep correct.
 8. **Recordings survive crashes.** A killed app leaves a playable file.
-9. **Honest numbers.** Every published claim names the machine and the measurement; limits are listed in the README.
+9. **Honest numbers.** Every published claim names the machine and the measurement; limits are listed in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md).
 
 Codec licensing can override 3 on Linux: see PUBLISHING.md.
 
 ## Interface
 
 ### Idea: a camera app for your screen
-Everyone already knows how to use a phone camera: a picture of what you will get, and a round shutter
-button below it. OPR uses that layout instead of a settings form. The same two parts, **stage** and **dock**,
-carry every state of the product, so there is one layout to learn:
+Everyone already knows how to use a phone camera: a picture of what you will get, and one big button below it. OPR uses
+that layout instead of a settings form. The same two parts, **stage** and **controls**, carry every state of the product,
+so there is one layout to learn:
 
 ```text
  ready                                     recording (floating)            saved
@@ -33,8 +33,8 @@ carry every state of the product, so there is one layout to learn:
 | +----------------------------------+ |                                  | +----------------------------------+ |
 | Built-in display v       1920 x 1080 |                                  | Recording 2026-12-13 14.05    edit   |
 |                                      |                                  | 12 min 30 s, 184 MB                  |
-|  [cam]  [mic]   (( O ))  [snd] [qual]|                                  |  [Copy file] [Show]  (( O ))  [Delete]|
-|  Camera v Mic v  Record  Sound Auto v|                                  |                      New             |
+| [Camera v] [Mic v]                   |                                  |  (copy) (show) (rename) (delete)     |
+| [Sound] [Quality: Auto v]            |                                  | [ New recording ]                    |
 +--------------------------------------+                                  +--------------------------------------+
 ```
 
@@ -42,37 +42,41 @@ carry every state of the product, so there is one layout to learn:
   choice changes. The camera bubble sits on it at its true place and size: drag it, scroll to resize, click it to
   open the shape strip (shapes, border, custom, frame) directly below the stage. This replaces size sliders and
   corner buttons. The bubble shows the live camera.
-- **Dock.** Icon button = on/off. The label under it with a small chevron opens the choice of device. The active
-  microphone button fills from the bottom with the live level. The shutter is the only red and only round thing.
-- **Shutter.** 60 px red disc inside a ring. When recording starts the disc becomes a rounded square (stop). The
-  countdown number appears inside the ring. This is the one deliberate animation (160 ms); everything else
-  changes instantly or within 100 ms as the answer to an action.
+- **Chips.** 44 px pills, icon and label. A toggle chip is on when filled bone. Camera and Mic have a separate chevron pill
+  for the device menu; Quality is a chip with a chevron that opens its menu. The active microphone chip fills from the
+  bottom with the live level.
+- **Record bar.** A full-width 56 px red pill: white disc, "Record", the shortcut as a chip inside it. The floating bar
+  keeps the round **shutter**: a 60 px red disc inside a ring that becomes a rounded square (stop) while recording; the
+  countdown number appears inside the ring. That is the one deliberate animation (160 ms); everything else changes
+  instantly or within 100 ms as the answer to an action.
 
 ## Colour
-Spruce-tinted neutrals. Red is the complement of green, so the shutter is the loudest element without being large.
-"On" is shown by inverting the tone, never by a coloured outline. No blue accent, no gradients, no card shadows.
+Darkroom: graphite neutrals, bone ink and one tally red. Red belongs to recording alone, so the record bar is the loudest
+thing without hiding the stage. "On" is shown by inverting the tone (a bone fill), never by a coloured outline. No blue accent, no gradients, no card shadows.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| ground | #E8EDEA | #141B18 | window |
-| surface | #F7FAF8 | #1F2824 | resting buttons, menus, fields |
-| hover | #DCE4DF | #2A352F | hover and pressed |
-| ink | #17211D | #E8EFEB | text, icons |
-| ink-soft | #52615A | #9FB0A7 | secondary text; contrast on ground at least 4.5:1 |
+| ground | #E8EBF0 | #14171C | window |
+| surface | #F7F8FA | #1C2027 | resting chips, menus, fields |
+| hover | #D8DDE5 | #29303A | hover and pressed |
+| ink | #15181D | #EFEBE3 | text, icons |
+| ink-soft | #4C525C | #A1A7B2 | secondary text; contrast on ground at least 4.5:1 |
 | line | ink at 12% | ink at 14% | the few separators there are |
-| on | #21443A | #CBE2D6 | selected tab, active toggle |
-| on-ink | #F2F8F5 | #14201A | content on it |
-| record | #D93A3E | #E8504F | shutter, recording dot, destructive text. Nothing else |
+| on | #15181D | #E8E3D8 | selected tab, active chip, New recording |
+| on-ink | #F2EFE8 | #15181D | content on it |
+| record | #D32A30 | #D92D32 | record bar, recording dot. White text on it |
+| record-ink | #B3262B | #F26B6B | red text and outlines on the ground (destructive text) |
 | notice | #7A5200 on #F3E6C8 | #F0C36A on #3A3222 | warnings |
 
 ## Type
 Instrument Sans (SIL OFL), bundled as two subset static weights, 500 and 650; other scripts fall back to the system
-font. Sizes 12 (dock labels), 14 (everything), 20 (page titles, timer). Figures are tabular wherever they change.
+font. Sizes 12 (result labels), 13 (chips), 14 (everything), 17 (record bar), 18 (settings headings), 22 (page titles, timer). Figures are tabular wherever they change.
 Sentence case. No all-caps labels, no middle dots between facts, no arrows in buttons.
 
 ## Form
 - 8 px grid, 20 px window margin, window 440 px wide. Space groups things; boxes only where something can be pressed.
-- Radii follow meaning: stage 12, buttons 14 (a "squircle" feel at 48 px), menus 12, shutter and bubble round.
+- Radii follow meaning: everything you press is a pill (radius half its height: tabs, chips, the record bar, icon buttons, fields, the source picker); the stage keeps a crisp 6 px corner, like a monitor; menus 16.
+- Viewfinder marks: four corner brackets in the margin around the stage, the one memorable element. They are decoration and hidden from screen readers.
 - Icons: one set, 1.75 px stroke on a 24 px grid, drawn for this product, off = same glyph with a slash.
 - Settings are plain rows (label left, control right, one line of help only where the label is not enough) in one
   scrolling page with four headings; a choice of two or three is a segmented control, not radio cards.
@@ -99,13 +103,13 @@ Competitor capabilities, gaps and a ranked list of what to build next: [research
 - The stage shows the camera inside the application; the floating bubble (`Preview`) exists only from the countdown to the end of a recording, because then the application window is hidden.
 - The 3 s countdown number sits in the shutter ring of the floating bar, not in the main window, which is already hidden.
 - Timer digits sit in fixed-width cells, because Slint cannot switch on tabular figures.
-- The dock labels are `Camera`, `Mic`, `Record`, `Sound`, quality; "Microphone" with its chevron did not fit a 76 px cell. The shortcut hint sits on its own line under `Record`, because beside it the two labels collided.
+- The chips are two rows of two (Camera and Mic with a separate chevron pill, then Sound and Quality): four icon-and-label chips with chevrons did not fit 400 px without cutting the labels to "Ca...". The shortcut hint sits inside the red bar, as a chip.
 - In the countdown the shutter ring holds the red number only; the red disc would hide it.
-- The result dock is Copy file, Show, New, Rename, Delete. Play lives on the stage only. Copy file wears the "on" fill as the suggested next step, and its label reads "Copied" for two seconds after the click.
+- The result page has Copy file, Show, Rename, Cut, Delete in a row of round icon cells, then a full-width bone "New recording" bar, so that the red record bar is never repeated for a calm action. Play lives on the stage only. Copy file's label reads "Copied" for two seconds after the click.
 - The shape strip groups the fixed shapes, then the shapes of your own (draw, import an SVG, import a PNG frame), then the border. `</>` read as code, so the SVG import uses an arrow into a tray.
-- The shutter keeps 4 px of ground between disc and ring at every size, the disc shrinks to 92% while pressed, and its focus ring sits 4 px outside the ring in the "on" tone, so that it cannot be mistaken for the ring.
+- The shutter (floating bar only) keeps 4 px of ground between disc and ring at every size, the disc shrinks to 92% while pressed, and its focus ring sits 4 px outside the ring in the "on" tone, so that it cannot be mistaken for the ring.
 - The microphone level is a band that rises inside the filled button (lighter at the top edge), so that the button reads as "on" at silence.
-- Measured contrast: `ink-soft` is 5.0 to 7.7:1 on ground, surface and hover in both schemes. `record` on the ground is 3.8:1 in light, too little for 12 px text, so text and outlines in red use `record-ink` (5.3:1 and better); the red disc itself is a graphic.
+- Measured contrast (Darkroom): `ink-soft` is 5.5 to 7.4:1 on ground, surface and hover in both schemes; white on the record bar is 4.8:1 (dark) and 5.1:1 (light); `record` on the ground is 3.7:1 dark, a graphic only, so text and outlines in red use `record-ink` (5.4:1 and better).
 - The save folder is shown as its last two names (`Videos\OPR`); the full path is the accessible value.
 - The toolbar's tool-window style is applied again at every status poll, because winit rewrites the window style when its flags change (seen: the style was lost within a second of the first show).
 - Slint's `Text` is black unless told otherwise, so every text names its colour from `Theme`.

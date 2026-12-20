@@ -6,7 +6,7 @@ Workstream: encoders. Machine: Ryzen 9 8945HS, Radeon 780M (AMF), RTX 4060 Lapto
 
 1. **Rate control: constant QP / constant quality per tier. No CBR, VBR-peak, QVBR.** AMF vbr_peak/cbr needed 2-3.5x the bytes of x264 for the same text quality and collapse under VFR; NVENC cbr loses 0.08 SSIM-edge under VFR. A max-bitrate cap is an engine-side safety net (section 4), not the control loop.
 2. **Variable frame rate (skip unchanged frames, true timestamps): ship it.** Static/typing content: 0.2-0.5x the bytes of 30 fps CFR at the same QP with HW encoders, same text quality (section 3a). Moving content: no gain, no loss. Never combine with CBR/VBR.
-3. **GOP: max keyframe interval 10 s (Auto), 20 s (Compact), 5 s (High).** On screen content almost all bytes are the keyframes: 2 s GOP costs 1.5-2.0x the bytes of 5 s; 20 s saves 24-42 % vs 5 s; text quality moves by <0.002 SSIM-edge (section 3c). Keep scene-cut keyframes.
+3. **GOP: max keyframe interval 10 s (Auto), 20 s (Compact), 5 s (High, Maximum, Custom), counted in frames; at most 30 s apart in time, so a still screen (one repeat about every 1.03 s) gets one about every 31 s (`schedule.rs` test).** On screen content almost all bytes are the keyframes: 2 s GOP costs 1.5-2.0x the bytes of 5 s; 20 s saves 24-42 % vs 5 s; text quality moves by <0.002 SSIM-edge (section 3c). Keep scene-cut keyframes.
 4. **Encoder preference at equal text quality (edge-SSIM); bytes relative to x264 veryfast `-threads 1` (<1 = smaller)**, on codetyping+browserscroll (S2) and the four text scenes (S4): SVT-AV1 0.71x (S2, but 2-4x the CPU of x264 veryfast); NVENC p7 0.92x (S2); openh264 screen usage 0.97x (S2) but 1.34x (S4); NVENC p5 1.36x (S2), 1.18x (S4); AMF quality preset 1.39x (S2), AMF balanced 1.58x (S4); MF software 1.80x (S4); openh264 camera usage 1.86x (S4). **openh264 must use SCREEN_CONTENT_REAL_TIME.** NVENC wants the slowest preset: p7 halves the bytes of p5 on scrolling at the same QP (492 vs 913 kbps at QP 32). x264 is GPL: reference only, not shippable.
 5. **Static refinement (high QP in motion, re-encode sharp after 200 ms): do not ship in v1.** (Measured again on the real hardware encoder in section 8: a refinement below the base quantiser after a hard cut gives 0.001-0.002 at rest for 4-12 % on slides and scrolling; not adopted. Automatic's quantiser is 24 now, section 8.3.) Helps hard-cut content (slides: 15-24 % fewer bytes at equal text quality, x264 and openh264), ~0 on local edits, negative or zero on scrolling (openh264 -23 %, x264 -3 %). Not testable on HW encoders through ffmpeg (no per-frame QP).
 6. **Limited range (16-235) stays the default.** Full range costs +3-13 % bytes at the same QP and does not improve text metrics. 4:2:0 is the dominant text-quality loss (section 3d); nothing in H.264 High 4:2:0 fixes it.
@@ -264,7 +264,7 @@ Proposed defaults (H.264, 4:2:0 limited BT.709, CQP, VFR, scene-cut keyframes on
 | openh264 | screen usage, QP 32 | QP 28 | QP 24 | RC-off / quality mode with min = max QP; encoder is effectively single-threaded |
 | MF software | quality 49 | quality 62 | quality 75 | last resort, +80 % bytes |
 | x264 (reference only, GPL) | veryfast CRF 30 | CRF 26 | CRF 22 | -threads 1 |
-| GOP (all) | 20 s | 10 s | 5 s | |
+| GOP (all) | 20 s | 10 s | 5 s | counted in frames; at most 30 s apart, about 31 s on a still screen |
 | mean-bitrate cap at 1080p30 (scale with pixels x fps) | 3 Mbit/s | 6 Mbit/s | 12 Mbit/s | about 2x the measured means of the noisy video-like scenes at that tier (AMF/openh264: Compact 1.3-2.7, Auto 2.3-3.3, High 4.1-5.7 Mbit/s); peaks not measured, unverified |
 
 How to enforce the cap: raise QP by 2 when a 1-s window exceeds the cap (engine-side), because AMF/NVENC rate-control modes cost more bytes at equal quality (vbr -cq about +10-15 % on NVENC, AMF vbr_peak 3.5x).
@@ -468,3 +468,272 @@ python offline.py table
 ```
 
 `--encoder nvidia` needs a test executable that exports the symbol: `set RUSTFLAGS=-C link-arg=/EXPORT:NvOptimusEnablement,DATA`, `cargo test -p opr-engine --no-run --target x86_64-pc-windows-msvc`, then `set OFFLINE_EXE=...\opr_engine-<hash>.exe`. `--encoder soft` uses the Microsoft encoder. Eight scenes take about 80 s on a hardware encoder. A run is deterministic: Compact and High gave the same sizes and sharpness before and after the change.
+
+## 9. Camera layer: temporal noise reduction, and region QP per backend
+
+### 9.1 Temporal noise reduction of the camera sprite
+
+`crates/engine/src/camera/denoise.rs`, called from `CameraRenderer::render` after the sprite is sampled and before the shape mask. Per byte (B, G, R; alpha stays 255): the new value is blended with the previous filtered sprite, weight of the old value `192/256` where the two differ by 0, falling linearly to 0 at a difference of 16 or more (integer maths, vectorises). A moving edge or face differs by far more than 16, so those pixels are the camera's own picture, not blended: the unit test `a_moving_edge_is_not_smeared` (60-level step moving 4 px per picture) checks the filtered output equals the camera picture exactly. `static_noisy_input_converges_toward_the_clean_picture` checks the error against the clean picture falls below 0.6 of the raw error (3.17 to 1.96 with the first, per-pixel-maximum version, which is why it was replaced).
+
+**Cost** (real laptop CPU, 16 cores, shared with other jobs, median of alternating frames with the filter off and on, 3 runs): +0.21 to +0.27 ms per frame at 640x360, +0.72 to +0.87 ms at 1280x720, +0.13 to +0.15 ms at 576x324 (a 1280x720 camera drawn at size 0.3 on 1080p). The rest of `render` costs about 3 ms at 360p and 12-15 ms at 720p (before this change).
+
+**Quality and bytes** (synthetic content, software OpenH264 through `opr-bench oh264 ... --plan` with every frame pinned to one QP, camera sprite only as the whole video, 30 fps, 2 s (720p: 1 s); PSNR is luma against the noise-free source, measured with ffmpeg `psnr` on the decoded stream; scene: face-like gradient plus Gaussian noise sigma 3 (chroma sigma/2), still or a disc crossing at 4 px/frame; `crates/engine/examples/denoise.rs` makes the clips). Pre-encode luma PSNR, raw to denoised: 360p still 38.55 to 42.14 dB, 360p moving 38.56 to 41.99, bubble still 46.49 to 50.76, bubble moving 46.50 to 49.67 (sigma 3); sigma 2 and 4 in the same direction.
+
+| case | scene | QP | clean B/s | raw B/s | denoised B/s | change | luma PSNR vs clean raw / denoised dB |
+|---|---|---|---|---|---|---|---|
+| 360p | moving | 16 | 18 991 | 1 648 954 | 227 118 | -86 % | 37.0 / 38.2 |
+| 360p | moving | 22 | 11 828 | 491 528 | 34 239 | -93 % | 37.8 / 39.2 |
+| 360p | moving | 26 | 7 296 | 12 097 | 7 780 | -36 % | 40.1 / 39.9 |
+| 360p | moving | 30 | 5 641 | 4 986 | 4 784 | -4 % | 40.4 / 40.3 |
+| 360p | still | 16 | 6 875 | 1 554 223 | 112 742 | -93 % | 37.0 / 38.1 |
+| 360p | still | 22 | 2 912 | 459 219 | 20 001 | -96 % | 37.8 / 39.0 |
+| 360p | still | 26 | 1 358 | 6 042 | 2 876 | -52 % | 40.4 / 40.2 |
+| 360p | still | 30 | 1 243 | 1 364 | 1 287 | -6 % | 41.0 / 40.9 |
+| 720p | moving | 16 | 66 654 | 6 865 630 | 1 657 072 | -76 % | 37.0 / 38.3 |
+| 720p | moving | 22 | 32 592 | 2 245 137 | 219 195 | -90 % | 37.8 / 39.4 |
+| 720p | moving | 26 | 24 252 | 55 650 | 33 642 | -40 % | 40.4 / 40.2 |
+| 720p | moving | 30 | 19 847 | 17 710 | 17 151 | -3 % | 40.7 / 40.6 |
+| 720p | still | 16 | 32 636 | 6 677 854 | 1 242 908 | -81 % | 37.0 / 38.2 |
+| 720p | still | 22 | 8 402 | 2 181 269 | 162 513 | -93 % | 37.8 / 39.4 |
+| 720p | still | 26 | 5 302 | 31 805 | 16 970 | -47 % | 40.5 / 40.4 |
+| 720p | still | 30 | 4 784 | 5 177 | 4 915 | -5 % | 41.0 / 41.0 |
+| bubble 576x324 | moving | 16 | 20 678 | 64 909 | 27 991 | -57 % | 40.0 / 39.9 |
+| bubble 576x324 | moving | 22 | 11 757 | 9 604 | 9 949 | 4 % | 40.1 / 39.9 |
+| bubble 576x324 | moving | 26 | 7 396 | 6 478 | 6 605 | 2 % | 40.1 / 39.9 |
+| bubble 576x324 | moving | 30 | 5 442 | 4 769 | 4 988 | 5 % | 40.5 / 40.2 |
+| bubble 576x324 | still | 16 | 5 733 | 35 265 | 6 861 | -81 % | 40.1 / 40.0 |
+| bubble 576x324 | still | 22 | 2 662 | 1 679 | 1 701 | 1 % | 40.2 / 40.2 |
+| bubble 576x324 | still | 26 | 1 251 | 1 263 | 1 265 | 0 % | 40.3 / 40.3 |
+| bubble 576x324 | still | 30 | 1 135 | 1 155 | 1 152 | -0 % | 40.9 / 40.9 |
+
+Realistic bubble (576x324 sprite), sigma 2 and 4:
+
+| scene | sigma | QP | raw B/s | denoised B/s | change |
+|---|---|---|---|---|---|
+| moving | 2 | 22 | 9 607 | 10 377 | 8 % |
+| moving | 2 | 26 | 6 532 | 6 972 | 7 % |
+| moving | 4 | 22 | 11 073 | 10 212 | -8 % |
+| moving | 4 | 26 | 6 461 | 6 606 | 2 % |
+| still | 2 | 22 | 1 612 | 1 789 | 11 % |
+| still | 2 | 26 | 1 260 | 1 265 | 0 % |
+| still | 4 | 22 | 2 549 | 2 045 | -20 % |
+| still | 4 | 26 | 1 273 | 1 268 | -0 % |
+
+What this shows, and what it does not:
+
+- Where the sprite is near the camera's resolution (360p, 720p) and the noise is sigma 3 or more, the filter cuts the bitrate 36-96 % at QP 16-26 and raises PSNR vs the clean picture by 1.2-1.4 dB at QP 16-22. At QP 30 it saves 3-6 %.
+- At the size the bubble really has (the camera is scaled down by 2-4 times, which already averages the noise), the denoised stream is within about +-8 % of the raw one at QP 22-30, mostly slightly larger and 0.2-0.3 dB lower in PSNR vs clean in the moving scene. The saving appears only at QP 16 (-57 % to -95 %) and at sigma 4, QP 22 (-8 % to -20 %). QP 16 is the "settled" re-encode of a screen at rest; whether a live camera frame ever reaches it was not measured.
+- Because of that the filter is **off by default** (`CameraRenderer::set_denoise(true)` turns it on); the numbers did not show a clear saving at the usual size and QP 26. Nothing in the app calls `set_denoise`; no setting was added.
+- Not measured: a real webcam (its noise is not white Gaussian: it is spatially correlated and varies with brightness), the Media Foundation or a hardware encoder (a rate-controlled encoder at a target bit rate turns bytes into QP, not into fewer bytes), the screen and the camera in one picture, ghosting by eye on a real face (only the moving-edge test and the moving-band PSNR: 360p moving, sigma 2/3/4: 42.67 to 43.84, 39.26 to 40.63, 36.82 to 37.92 dB near the moving disc; bubble: 49.48 to 49.16 and 46.72 to 47.32). A re-render of the same camera frame (a drag of the bubble) advances the filter state once more toward the same noisy frame, so the reduction is a little weaker while dragging.
+
+Rerun: `cargo build --release --example denoise -p opr-engine`, then `denoise <outdir> 60` writes the NV12 clips; encode with `opr-bench oh264 staticdoc W H 30 SECS --ref clip.nv12 --rc off --plan plan.txt --usage camera --out x.h264` (plan.txt: lines `i I|P qp`; `--qp-min/--qp-max` do nothing with `--rc off`, which is why the first run of this experiment gave identical sizes for every QP). The ffmpeg check: `ffmpeg -i x.h264 -f rawvideo -pix_fmt nv12 -s WxH -i clean.nv12 -lavfi "[0:v]format=nv12[a];[1:v]format=nv12[b];[a][b]psnr" -f null -`.
+
+### 9.2 Region QP (ROI) for the camera rectangle, per backend
+
+Question: can the camera's rectangle get its own QP (the layout knows the rectangle each frame: `CameraLayout`, size and position, in output pixels)? The camera could then take a coarser QP (to save the bits sensor noise costs) or a finer one, without changing the screen's QP. The table is from headers and documentation, except the Media Foundation row, which was exercised on the AMD 780M (below).
+
+| backend | mechanism | needs | camera region own QP? |
+|---|---|---|---|
+| Media Foundation (Windows) | `CODECAPI_AVEncVideoROIEnabled` (VT_UI4, default 0) set through `ICodecAPI`; then `MFSampleExtension_ROIRectangle`, a BLOB holding `ROI_AREA { RECT rect; INT QPDelta }`, on each input sample | Windows 8.1 or later. `QPDelta` is relative to the rest of the frame, positive means lower quality; H.264: -25 to +25; the rectangle need not be macroblock aligned; applies to that input sample only, so it is set on every sample. The attribute is ignored unless the property was accepted. | Yes in principle, one `ROI_AREA` per sample (the docs name one rectangle; whether a BLOB of several is honoured was not found). `docs/research/windows.md` section A: `ICodecAPI::IsSupported(ROIEnabled)` returns yes on the AMD and NVIDIA encoder MFTs, not exercised; the row for the Microsoft software encoder lists only DirtyRectEnabled. **Measured on the AMD 780M MFT: the property is accepted, the delta changes nothing. Measured on the NVIDIA 4060 MFT: honoured, if set before the output type (both below); implemented for NVIDIA H.264.** |
+| VA-API (Linux) | `VAEncMiscParameterTypeROI` buffer holding `VAEncMiscParameterBufferROI { num_roi; max_delta_qp; min_delta_qp; VAEncROI *roi; roi_value_is_qp_delta }`, each `VAEncROI { VARectangle roi_rectangle; int8_t roi_value }` | Query `VAConfigAttribEncROI` (`num_roi_regions`, `roi_rc_priority_support`, `roi_rc_qp_delta_support`) with `vaGetConfigAttributes`; the buffer applies to the current frame only, so it is sent every frame. In `VA_RC_CQP` `roi_value` is always a delta QP and the delta is always supported; in other rate controls it is a delta QP or a priority, depending on the two support bits. The driver maps the rectangle to macroblocks. | Yes where the driver reports `num_roi_regions > 0`: the camera rectangle as one `VAEncROI` with a delta QP, in CQP, which is what the VA-API path in `linux/vaapi.rs` uses (slice QP is set per slice there). Whether the Intel or Mesa drivers report it was not checked (WSL has no /dev/dri). From /usr/include/va/va.h, libva 1.20.0. **Implemented in `linux/vaapi.rs` (one rectangle, delta -6, sent only when the driver reports `num_roi_regions > 0` and the frame QP is above the base QP); compiled and layout-tested only, never run against a driver.** |
+| NVENC (Windows MFT or Linux direct) | `NV_ENC_RC_PARAMS::qpMapMode` = `NV_ENC_QP_MAP_DELTA` and `NV_ENC_PIC_PARAMS::qpDeltaMap` (int8 per macroblock for H.264, per CTB HEVC, per SB AV1, raster order) with `qpDeltaMapSize` = macroblocks wide x high; or `NV_ENC_QP_MAP_EMPHASIS` with levels 0-5 (H.264 only; capability `NV_ENC_CAPS_SUPPORT_EMPHASIS_LEVEL_MAP`) | Direct NVENC API (the Linux path, `platform/linux/nvenc.rs`, already declares `qp_map_mode` and `qp_delta_map` in its structures; the Windows path goes through the MFT, and no such map was found in its documentation). The delta is applied on top of the QP rate control chose and overrides it, so it may break the bitrate or VBV limits; emphasis maps are not supported with spatial or temporal AQ. | Yes on the direct API: the map is 0 outside the rectangle and the delta inside, rebuilt per frame (1920x1080 is 8160 macroblocks, 8 KB). Not found on the Windows MFT path. Header read: nv-codec-headers, NVENC API 13.1; whether the engine's 11.1 structures and the drivers in use accept it was not tested at the time of writing. **Implemented in `linux/nvenc.rs` and measured on the RTX 4060 through WSL (section 10.1).** |
+| VideoToolbox (macOS) | none found. The `VTCompressionProperties.h` and `VTCompressionSession.h` of the 11.3 SDK contain no region, ROI, quantisation-map or QP key | - | No, from the 11.3 headers only; newer SDKs and any private or undocumented keys were not checked. Only the whole-frame quality and bit-rate properties exist there. |
+| OpenH264 (software, Linux and the bench) | none: `codec_app_def.h` and `codec_api.h` of openh264 2.7 (the vendored `openh264-sys2` 0.9.10) have no ROI or QP-map field, only frame-wide `iMinQp`/`iMaxQp` and `bEnableAdaptiveQuant` (internal, not steerable) | - | No. Without a ROI interface the camera region cannot get its own QP; the alternative is x264's `AVRegionOfInterest`-style offsets, which would need another encoder, which the project does not ship. |
+
+#### Measured: Media Foundation ROI on the AMD 780M (physical hardware, AMD Radeon 780M, H.264 MFT)
+
+The engine's Windows pipeline was extended for one run: `CODECAPI_AVEncVideoROIEnabled` = 1 set before `SetOutputType` (right after the rate-control mode, `S_OK`), then a `ROI_AREA { RECT, QPDelta }` written with `IMFSample::SetBlob(MFSampleExtension_ROIRectangle, ..)` on every input sample (`SetBlob` returned `S_OK`; the rectangle was the camera sprite, 1400,700 to 1880,970 in a 1920x1080 frame, inside the picture). Input: 8 frames of textured moving content with a textured 480x270 sprite pasted in, one key frame then P frames, per-frame `AVEncVideoEncodeQP` = 34 (CQP). Decoded with ffmpeg, luma PSNR against the BT.709 limited-range Y of the source, split into the sprite rectangle and the rest.
+
+| QPDelta in the rectangle | bytes | rect PSNR | rest PSNR |
+|---|---|---|---|
+| ROI not set | 49 286 | 28.97 dB | 30.65 dB |
+| -4 | 49 286 | 28.97 dB | 30.65 dB |
+| -8 | 49 286 | 28.97 dB | 30.65 dB |
+| -12 | 49 286 | 28.97 dB | 30.65 dB |
+| -25 | 49 286 | 28.97 dB | 30.65 dB |
+| +25 | 49 286 | 28.97 dB | 30.65 dB |
+| QP 42, ROI not set / -8 | 16 048 / 16 048 | 27.98 / 27.98 dB | 29.96 / 29.96 dB |
+
+The QP itself is followed (QP 26, 30, 34, 42 without ROI: 448 295, 216 333, 49 286, 16 048 bytes). With ROI, every stream was byte-identical in size and PSNR to the one without, even at the extremes of the H.264 range (-25, +25): the encoder accepts the property and the attribute and does nothing with them in CQP. A second run with the rate-control mode left at its default (no CQP, the engine's fallback `CommonQuality` path, 611 651 bytes at the same setting) was also identical for -25 and +25. So on this encoder there is no ROI route to a better camera region; it was **not implemented** in the engine.
+
+Not measured: the NVIDIA and Intel MFTs (no such hardware here), other AMD drivers or generations, other rate-control modes (CBR, VBR), the asynchronous event path with a different sample type, and several rectangles in one BLOB. A test of `IsSupported` alone, as in `windows.md` section A, does not show that the encoder honours the delta. The measuring code was a temporary ignored test (a noisy scene, a sprite, a PSNR split by rectangle, not kept in the tree); to repeat it, set the property and the blob as above and compare sizes first: if they are equal to the byte, the delta is ignored.
+
+#### Measured: Media Foundation ROI on the NVIDIA RTX 4060 Laptop (physical hardware, synthetic content, 2026-12-18)
+
+Same method as the AMD run (8 frames, key frame then P frames, 1920x1080 textured moving background, 480x270 noise sprite at 1400,700, fixed `AVEncVideoEncodeQP`, ffmpeg decode, luma PSNR inside and outside the sprite), encoder "NVIDIA H.264 Encoder MFT". `IsSupported`: ROIEnabled S_OK (0x0), DirtyRectEnabled E_NOTIMPL (0x80004001, not supported). The content differs from the AMD run (more bytes per frame), so compare the columns inside one table, not across the two GPUs.
+
+**NVIDIA honours the delta, but only if `ROIEnabled` is set before `SetOutputType`.** Set after the stream started, `SetValue` returns S_OK and the output is byte-identical to no ROI for every delta. ROI enabled with no rectangle on the samples, and a rectangle with delta 0, are byte-identical to ROI never enabled, and the time per frame did not change (0.8-0.9 ms in every case).
+
+| QP | delta | bytes | inside dB | outside dB |
+|---|---|---|---|---|
+| 34 | none or 0 | 538 164 | 28.06 | 35.20 |
+| 34 | -4 | 668 202 | 31.79 | 35.24 |
+| 34 | -6 | 734 808 | 33.69 | 35.26 |
+| 34 | -8 | 808 765 | 35.49 | 35.27 |
+| 34 | -12 | 969 589 | 39.07 | 35.29 |
+| 34 | -25 | 1 898 764 | 48.41 | 35.30 |
+| 34 | +4 | 405 010 | 24.07 | 35.18 |
+| 34 | +8 | 276 806 | 19.85 | 35.17 |
+| 34 | +25 | 73 001 | 14.57 | 35.15 |
+| 42 | none | 243 249 | 19.86 | 33.79 |
+| 42 | -4 | 372 326 | 24.07 | 33.79 |
+| 42 | -8 | 506 230 | 28.02 | 33.82 |
+| 42 | -12 | 634 225 | 31.66 | 33.84 |
+| 42 | -25 | 1 157 946 | 42.58 | 33.87 |
+| 42 | +4 | 76 461 | 15.02 | 33.79 |
+| 42 | +25 | 43 971 | 14.58 | 33.77 |
+| 30 | none / -6 | 760 707 / 975 245 | 31.80 / 37.08 | 37.49 / 37.54 |
+
+The sprite is noise, the worst case for bytes, so the inside PSNR and the byte cost of a real camera frame will differ; the direction (finer inside, outside unchanged to 0.1 dB) is the result. Delta -6, the Linux value, gives +5.6 dB inside for +37 % bytes at QP 34 on this content.
+
+Implemented (`windows/video/encode.rs`): for the hardware H.264 encoder on an NVIDIA adapter only, `ROIEnabled` is set before the output type; the camera rectangle (`soft::camera_rect`, passed by `Pipeline::encode`) goes on each sample as one `ROI_AREA` with delta -6, only while the frame's quantiser is above the finest seen (the Linux rule), clipped to the picture; `base_qp` is reset in `restart()`. AMD is skipped (ignores it), AV1 and Intel were not measured and are left alone. Through the product path (`roi_probe` at QP 34: none 538 164 bytes, -6 734 808, -12 969 589) the numbers equal the table. Caveats: the product does not export `NvOptimusEnablement`, so on this hybrid laptop it records through the AMD MFT and this path acts only where the NVIDIA MFT starts (NVIDIA-driven machines); a recording whose quantiser never rises above its finest never sends a rectangle, so it costs nothing and gains nothing; the probe is `roi_probe` in `crates/engine/src/platform/windows/video/offline/roi.rs` (ignored; build as in section 10).
+
+Reading: a per-region QP for the camera is possible on Media Foundation (where the encoder honours it), on VA-API (driver-dependent) and on the direct NVENC API; not on VideoToolbox (as far as the 11.3 headers show) and not on OpenH264. It would be three backend-specific paths for one rectangle, each needing a hardware test first; the temporal filter above works on every backend and needs none. Unknown for all three: the effect on the screen content next to the camera rectangle (macroblock edges at the boundary), and whether the saving is worth it, since at the usual bubble size the filter itself saved nothing at QP 26.
+
+Sources: Microsoft Learn, "MFSampleExtension_ROIRectangle attribute" and "CODECAPI_AVEncVideoROIEnabled property" (learn.microsoft.com/en-us/windows/win32/medfound/, updated 2021-01-07); `ROI_AREA`, `CODECAPI_AVEncVideoROIEnabled`, `MFSampleExtension_ROIRectangle` in the `windows` crate 0.62.2 `Win32/Media/MediaFoundation/mod.rs`; /usr/include/va/va.h (libva 1.20.0); nvEncodeAPI.h from FFmpeg/nv-codec-headers (API 13.1); VideoToolbox headers of MacOSX11.3.sdk (phracker/MacOSX-SDKs); `codec_app_def.h` and `codec_api.h` in `openh264-sys2` 0.9.10 (openh264 2.7).
+
+## 10. Long-term reference frames on the Windows H.264 MFTs (physical hardware, 2026-12-18)
+
+Question: when the screen returns to a picture seen before (alt-tab back, a slide deck going back), can the encoder predict from a kept reference instead of coding a near-intra frame? Probed with `ltr_probe` and `ltr_end_to_end` in `crates/engine/src/platform/windows/video/offline/ltr.rs` (both `#[ignore]`, need OPR_LTR_DIR; OPR_LTR_GPU=AMD or NVIDIA). Scene: two synthetic text-like 1080p pictures A and B, 30 frames each, A B A B A B, a 64x64 random block changing on every frame, 180 frames; the streams decode in ffmpeg (180/180, no errors) in every run below. Synthetic content: real screens will differ.
+
+Properties (`ICodecAPI`): `CODECAPI_AVEncVideoLTRBufferControl` (static, set before the output type; value = slots | trust << 16, trust 1), `MarkLTRFrame` (the slot for the next frame), `UseLTRFrame` (bitmap | flag << 16; the flag must be 1, NVIDIA returns E_INVALIDARG for 0).
+
+| GPU, encoder | LTR support | Baseline bytes | Same scene, kept picture used on each return |
+|---|---|---|---|
+| AMD Radeon 780M, "AMDh264Encoder" | IsSupported S_OK for all three; the range query gave 4294967295..15 for Mark and 0..65535 for Use | 6 431 091 | 5 411 318 when the returns ask for the slot holding the picture; 4 380 280 when both slots are allowed |
+| NVIDIA RTX 4060 Laptop, "NVIDIA H.264 Encoder MFT" | IsSupported S_OK for all three, no ranges | 6 405 700 | 2 504 463 (-61 %); the four return frames cost 3 124 / 3 141 / 3 127 / 3 131 bytes against 918 027 / 994 695 / 917 835 / 994 756 |
+
+Findings:
+* NVIDIA keeps both slots and uses the one in the bitmap. A mark with no use changes nothing (bytes equal the baseline on both GPUs).
+* AMD: a `UseLTRFrame` drops every long-term frame not in its bitmap (a bitmap naming an empty slot drops all). After using A the slot of B is gone, so the next return to B costs a full frame again (987 102 bytes against the baseline 945 602); marking again after the return changed nothing (5 411 326 bytes). Bitmap of every slot: one picture is found, the other is not. 4 slots behaved like 2; 8 was worse.
+* A key frame forgets the references: forcing one between the marks and the returns gave 7 367 057 bytes on AMD (no saving) and 5 392 589 on NVIDIA (slot 0 lost, slot 1 still used, which was not explained). The engine treats a key frame as clearing every slot; a wrong belief costs bytes, never stream validity.
+* The NVIDIA MFT does not start (0x8000FFFF) in a process that does not export `NvOptimusEnablement` while the AMD GPU drives the display (windows.md section 1). The product does not export it, so on this laptop the product records through the AMD MFT; the NVIDIA numbers come from a test executable linked with `-C link-arg=/EXPORT:NvOptimusEnablement,DATA` (`cargo rustc -p opr-engine --lib --profile test -- ...`).
+
+End to end (`ltr_end_to_end`: real `Scheduler` at Automatic, the product's `Refs` in `crates/engine/src/refs.rs`, thumbnails read from the screen texture, 1 key frame each):
+
+| GPU | Without long-term references | With | Return frames A, B, A, B without, with |
+|---|---|---|---|
+| AMD 780M | 5 699 660 bytes, PSNR 34.33 dB | 4 189 863 bytes (-26 %), PSNR 37.06 dB | [815 630, 788 571, 776 760, 756 997], [2 796, 852 436, 2 761, 852 445] |
+| NVIDIA 4060 | 5 728 230 bytes, PSNR 35.79 dB | 2 513 347 bytes (-56 %), PSNR 38.16 dB | [828 976, 840 362, 758 090, 805 190], [2 834, 6 650, 2 962, 6 665] |
+
+The scheduler picks the quantiser, so the two runs are not at one quality; the run with references is also the higher PSNR one. AMD saves on every second return only (the rule above). Thumbnail cost (64x18 luma, 18 one-row copies into a staging texture and a map): 1.4 ms per look on the AMD device and 2.9 ms on NVIDIA in a debug build, so a look is made only on a big change (more than 1/64 of the picture) and once when a picture has been stable for 5 frames, and at most 4 times in a row during continuous motion.
+
+Not measured: Intel (no hardware here), real screen content, the CPU (software) MFT, more than 2 slots in the product, the effect on a recording of a normal Automatic session on the AMD MFT with video playing.
+
+### 10.1 Linux NVENC: long-term references and the camera's quantiser delta (RTX 4060 through WSL, 2026-12-18)
+
+Label: NVENC in WSL is physical NVIDIA hardware (RTX 4060 Laptop) through the WSL driver, not a native Linux desktop. Debug build, Ubuntu in WSL, `libnvidia-encode.so.1` from `/usr/lib/wsl/lib`, direct NVENC API (`crates/engine/src/platform/linux/nvenc.rs`) with the same `refs.rs` as Windows. Both tests are `#[ignore]` (`OPR_NVENC_DIR=<dir> cargo test -p opr-engine --lib -- nvenc --include-ignored --nocapture --test-threads=1`); every stream was decoded with ffmpeg (no errors, every frame decoded). The slot count is asked of the driver first (`NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`), 2 slots are used, `enableLTR` and `ltrNumFrames` go in the H.264 config, Mark and Use go in the picture parameters; the 64x18 mean-luma thumbnail is taken from the NV12 frame on the CPU. A failing long-term call turns long-term references off for the recording with one message, as on Windows.
+
+Long-term references, `long_term_references_save_bytes_on_returns`: the scene of section 10 (two 1080p text-like pictures A B A B A B, 30 frames each, a 64x64 block changing every frame, 180 frames, QP 26, one key frame).
+
+| run | bytes | return frames A, B, A, B | decoded | PSNR min / mean |
+|---|---|---|---|---|
+| without | 6 092 324 | 951 288, 879 782, 951 155, 880 053 | 180/180 | 35.02 / 37.48 dB |
+| with | 2 342 858 (-61.5 %) | 2 581, 2 557, 2 564, 2 556 | 180/180 | 35.10 / 37.62 dB |
+| with, QP 26 and 30 alternating every 3 frames (a reconfigure each time) | 2 307 316 (-62 %) | 2 594, 2 555, 2 571, 2 552 | 180/180 | 35.10 / 37.61 dB |
+
+Both slots are used (the kept pictures survive a QP change by reconfigure); unlike the AMD MFT, nothing is dropped by a use. Synthetic content, one run each.
+
+Quantiser delta over the camera, `the_camera_keeps_quality_at_a_raised_qp`: 1080p scrolling text, the camera rectangle 384x208 at 1472,768 and an equal control region at 64,768, both a gradient with fresh noise every frame (video-like); frames 0-9 at QP 24, frames 10-39 at QP 36 (the raise). With the map, the camera's macroblocks get -6 (`qpMapMode` = delta, switched on by a reconfigure with the first raised frame; one signed byte per 16x16 macroblock). Luma PSNR against the source over frames 10-39:
+
+| run | bytes (40 frames) | camera region | control region |
+|---|---|---|---|
+| no map | 82 635 | 26.62 dB | 26.61 dB |
+| map, -6 on the camera | 444 616 | 31.73 dB (+5.1) | 26.61 dB (+0.0) |
+
+The delta does what it says (the quantiser follows inside the rectangle only, 40/40 frames decode, including the frame where the map is switched on), and it is not cheap: this camera is noise, which costs bits at any quantiser, so the file grew 5.4 times here. The size of the effect on a real camera and real screen is not known; `CAMERA_DELTA` (-6) was not tuned. An earlier scene with a well-predicted camera (static, scrolling text) changed only +0.4 dB and 1 100 bytes, so the delta matters where the camera region is expensive anyway.
+
+Not measured: native Linux NVENC (a desktop with the Linux driver), other GPUs and driver versions, HEVC or AV1, the VA-API region (no /dev/dri in WSL: its structures are pinned by a unit test against the C layout, the driver's response is untested), real screen and camera content, the effect on the scheduler's bit-rate decisions. Base QP is learned (the lowest QP the encoder has been given), so a recording that starts at a raised QP gives the camera nothing until the scheduler first reaches its base.
+
+### 10.2 AV1, and asking for the slots after the self-test (Windows, AMD 780M, 2026-12-20)
+
+Physical hardware, AMD Radeon 780M (its hardware AV1 and H.264 MFTs, driver 32.0.22042.8003), debug build, synthetic scenes. AV1 had been left out of long-term references by an H.264-only check since they were added, never measured.
+
+AV1, `ltr_end_to_end` with `OPR_LTR_CODEC=av1` (the scene of section 10, real `Scheduler` at Automatic, ffmpeg `-f obu`, cropped to 1080 rows because this encoder codes 1082):
+
+| run | bytes | return frames A, B, A, B | decoded | PSNR mean |
+|---|---|---|---|---|
+| without | 1 632 432 | 124 246, 257 924, 124 225, 257 990 | 180/180, no errors | 52.60 dB |
+| with | 1 411 565 (-13.5 %) | 2 556, 268 029, 2 594, 268 034 | 180/180, no errors | 52.62 dB |
+
+The AMD rule of section 10 holds for AV1 too (a use drops the other slot, so every second return is full). Long-term references are now on for AV1 on AMD only; NVIDIA and Intel AV1 through Media Foundation are not measured, so they stay off there.
+
+Memory and the late request (scratch probe, 6 frames at 1080p: a busy picture marked, 3 flat, the busy picture again with a use; one adapter per process; private bytes after the run, 3 runs):
+
+| run | private MB | the returning frame |
+|---|---|---|
+| H.264 without | 83-85 | 40 502 bytes |
+| H.264, slots asked before the output type (the product) | 94-96 | 93 bytes |
+| H.264, slots asked after the self-test | 88-92 | 93 bytes |
+| AV1 without | 84-86 | 35 949 bytes |
+| AV1, slots before the output type | 96 | 127 bytes |
+| AV1, slots after the self-test | crash (0xC0000005 in the driver during the next encode) | - |
+
+Not used: asking after the self-test saved about 4 MB with H.264 on this driver, but Media Foundation documents the buffer control as set before the output type, and the same request crashes the process with AV1 on the same driver. A crash loses the recording; 4 MB does not justify that. Try again only with a driver vendor that documents it.
+
+## 11. Quantiser and bytes at 2160p against 1080p (physical hardware, synthetic scenes, 2026-12-19)
+
+Question: does Automatic spend too many bytes at native 4K or high DPI (base QP 24 at every size, cap linear in pixels)? Method: the offline MFT test (`OPR_OFFLINE_SIZE`, `crates/bench/scripts/offline.py`) with the real scheduler, Automatic, 30 fps, 8 s clips; scenes scale with `sc(h) = h/1080`, so a 2160 render is a high-DPI screen. AMD Radeon 780M and NVIDIA RTX 4060 Laptop (test exe exporting `NvOptimusEnablement`). kbit/s, edge-SSIM of the decoded stream, one run per cell:
+
+| scene | AMD 1080 | AMD 2160 | NVIDIA 1080 | NVIDIA 2160 |
+|---|---|---|---|---|
+| staticdoc | 60.0, .99736 | 128.4, .99805 | 59.8, .99745 | 127.9, .99802 |
+| codetyping | 68.7, .99356 | 155.0, .99685 | 69.0, .99389 | 153.7, .99688 |
+| slides | 63.9, .99420 | 163.0, .99482 | 65.3, .99484 | 166.0, .99540 |
+| browserscroll | 1079.5, .99580 | 3491.2, .99467 | 339.3, .99645 | 2186.9, .99465 |
+| rapidmotion | 2202.9, .96974 | 8259.3, .96890 | 1953.3, .97122 | 7190.2, .97217 |
+
+2160 costs 2.1 to 2.5 times the bytes on still content and 3.2 to 6.4 times on moving content, for the same or a slightly higher edge-SSIM on still scenes and a slightly lower one on scrolling. The caps are not reached: the highest rate seen is 14.0 Mbit/s (rapidmotion, 2160p60) against 49.8 at 0.1 bit per pixel, so a sublinear cap changes nothing on these scenes; no heavy-motion scene at 4K was measured, so the cap itself is untested.
+
+Variant tried: base QP raised at 2160 (a temporary switch in `Scheduler::new`, removed again), QP +2 / +4 / +6, bytes against base 24:
+
+| scene | AMD +2 | AMD +4 | AMD +6 | NVIDIA +2 | NVIDIA +4 |
+|---|---|---|---|---|---|
+| codetyping | -11 %, -.0014 | -20 %, -.0033 | -29 %, -.0065 | -13 %, -.0011 | -24 %, -.0035 |
+| browserscroll | -17 %, -.0018 | -30 %, -.0034 | -39 %, -.0057 | -17 %, -.0016 | -29 %, -.0033 |
+| rapidmotion | -8 %, -.0052 | -18 %, -.0116 | -23 %, -.0197 | -7 %, -.0040 | -15 %, -.0090 |
+
+(change in bytes, change in edge-SSIM.) The variant only moves along one rate-quality curve: every 2 QP buys 10 to 17 % of bytes and costs 0.001 to 0.005 SSIM, and no single offset equals the 1080 quality on every scene (+4 matches it on codetyping, .99352 against .99356, but leaves browserscroll at .99081 against .99613 on AMD and staticdoc at .99602 against .99736). That is a choice of quality when the 2160 picture is seen at its own pixels, so that comparison alone left Automatic unchanged. Not measured: real screen content, HEVC. The next two subsections compare at the size the picture is viewed at and re-check the encoders' own adaptive quantisation.
+
+
+### 11.1 Compared at the viewed size (physical hardware, synthetic scenes, 2026-12-19)
+
+A 2160 recording of a 200 % screen is looked at at half its size, so the fair comparison is a 2160 encode at base QP +k scored after a 2x2 box downsize to 1080, against the 1080 encode the recorder would make instead (the 2160 scene area-downscaled to 1080, encoded at base QP 24). Scoring against the 1080 scene render is not valid: it is a different render (even a lossless 2160 stream downscaled scores edge-SSIM 0.567 against it). So `opr-bench metric --view` box-downsizes the 2160 reference and the decode identically (control: lossless 2160 gives edge-SSIM 1.00000), and `--view half` scores the 1080 alternative against that same view. Automatic, 30 fps, 8 s, AMD Radeon 780M and NVIDIA RTX 4060 Laptop (test exe exporting `NvOptimusEnablement`), debug build, one run per cell. Cells are kbit/s, viewed-size edge-SSIM (the 1080 column also edge-PSNR in dB):
+
+| scene | AMD 1080 | AMD 2160 +0 | +4 | +6 | +8 |
+|---|---|---|---|---|---|
+| staticdoc | 59.3, .9974, 39.85 | 128.4, .99964 | 107.2, .99922 | 93.9, .99879 | 84.3, .99821 |
+| codetyping | 67.2, .99345, 41.14 | 155.0, .99881 | 123.8, .99774 | 109.7, .99653 | 95.9, .99479 |
+| slides | 49.2, .99673, 40.58 | 163.0, .99899 | 86.2, .99849 | 71.6, .99803 | 63.6, .99738 |
+| browserscroll | 1615, .99547, 38.14 | 3491, .99896 | 2445, .99832 | 2113, .99779 | 1853, .99695 |
+| rapidmotion | 2695, .98102, 38.17 | 8259, .99206 | 6784, .98870 | 6369, .98618 | 5745, .98255 |
+
+| scene | NVIDIA 1080 | NVIDIA 2160 +0 | +4 | +6 | +8 |
+|---|---|---|---|---|---|
+| staticdoc | 59.3, .99747, 39.72 | 127.9, .99967 | 104.6, .99928 | 92.7, .99895 | 84.0, .99844 |
+| codetyping | 67.4, .99394, 41.15 | 153.7, .99897 | 117.4, .99760 | 102.3, .99623 | 88.8, .99421 |
+| slides | 48.9, .99695, 41.23 | 166.0, .99921 | 87.5, .99868 | 73.2, .99831 | 64.3, .99779 |
+| browserscroll | 1000, .99558, 38.19 | 2187, .99906 | 1563, .99843 | 1386, .99799 | 1218, .99730 |
+| rapidmotion | 2234, .98306, 38.93 | 7190, .99285 | 6083, .99041 | 5712, .98819 | 5222, .98503 |
+
+At the viewed size 2160 at +6 scores at or above the 1080 encode on every scene on both GPUs, in edge-SSIM and in edge-PSNR (+6 AMD codetyping .99653 against .99345, 43.16 dB against 41.14 dB; +8 passes too but its margin is thin: AMD codetyping 41.29 against 41.14 dB, NVIDIA codetyping .99421 against .99394). +6 saves against +0: AMD -27 / -29 / -56 / -39 / -23 %, NVIDIA -28 / -33 / -56 / -37 / -21 % (staticdoc / codetyping / slides / browserscroll / rapidmotion). It still spends more than the 1080 alternative (AMD staticdoc 93.9 against 59.3 kbit/s, rapidmotion 6369 against 2695), because it keeps the detail a 200 % screen has.
+
+Cost if that 2160 picture is seen at its own pixels (a 4K display at 100 %): the +6 rows of the table above, AMD edge-SSIM down up to .0065 (codetyping), .0057 (browserscroll), .0197 (rapidmotion); +4 on NVIDIA down .0035 and .0090. The display's scale is the only thing the recorder knows about that, so the rule is applied only when it reads 2x or more.
+
+**Applied:** `Scheduler::viewed_at(scale)` adds 6 to Automatic's base QP when the display scale is at least 2.0. Windows hardware H.264 only, when the recording is at the screen's own size (a capped picture is not seen at half size); the scale comes from `GetDpiForMonitor` through `VideoPath::display_scale` (default 1.0: software, AV1, Linux and macOS are unchanged). High, Compact and Maximum are unchanged (not measured). A window source on a 200 % monitor with an output at the window's size is treated like the screen. Not measured: a live capture on a real 200 % display, release-build numbers, Intel.
+
+### 11.2 The encoders' own adaptive quantisation at 2160 (physical hardware, synthetic scenes, 2026-12-19)
+
+`IsSupported` through the MFT's ICodecAPI: AMD answers yes to AVEncAdaptiveMode, AVEncVideoROIEnabled and AVEncVideoContentType's neighbour AVScenarioInfo, no to content type, display content type, dirty rect, mean absolute difference and film content. NVIDIA answers yes to ROIEnabled, MeanAbsoluteDifference and ScenarioInfo; AdaptiveMode is rejected (0x80070057 on set). Set before the first frame, Automatic at 2160, kbit/s (edge-SSIM of the whole stream), one run per cell:
+
+| GPU | setting | codetyping | rapidmotion |
+|---|---|---|---|
+| AMD | off | 155.0, .99685 | 8259, .9689 |
+| AMD | AdaptiveMode 1 | 155.0, .99685 | 8259.3, .9689 |
+| AMD | AdaptiveMode 2 | 155.0, .99685 | 8292.0, .96888 |
+| AMD | ScenarioInfo 1 | 155.0, .99685 | 8292.0, .96888 |
+| AMD | ROIEnabled 1, no rectangles | 155.0, .99685 | 8259.3, .9689 |
+| NVIDIA | off (= ROIEnabled 1) | 153.7, .99688 | 7190.2, .97217 |
+| NVIDIA | ScenarioInfo 1 | 155.5, .99661 | 7339.9, .97173 |
+
+No setting moves bytes or quality in a useful direction (identical, +0.4 %, or +1.2 / +2.1 % bytes with slightly lower SSIM on NVIDIA's scenario). This agrees with windows.md section G (1080): the engine encodes in CQP with an explicit QP per frame, so the encoder has no rate decision left to adapt. **No change.** The one open path is ROIEnabled with our own rectangles (a QP map that lowers QP on text regions); it is supported on both GPUs but was not tried here.

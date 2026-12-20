@@ -12,9 +12,10 @@ pub enum Action {
     Record,
     Pause,
     Camera,
+    Replay,
 }
 
-pub const ACTIONS: [Action; 3] = [Action::Record, Action::Pause, Action::Camera];
+pub const ACTIONS: [Action; 4] = [Action::Record, Action::Pause, Action::Camera, Action::Replay];
 
 impl Shortcuts {
     pub fn get(&self, action: Action) -> &str {
@@ -22,6 +23,7 @@ impl Shortcuts {
             Action::Record => &self.record,
             Action::Pause => &self.pause,
             Action::Camera => &self.camera,
+            Action::Replay => &self.replay,
         }
     }
 
@@ -30,6 +32,7 @@ impl Shortcuts {
             Action::Record => self.record = text,
             Action::Pause => self.pause = text,
             Action::Camera => self.camera = text,
+            Action::Replay => self.replay = text,
         }
     }
 }
@@ -54,6 +57,34 @@ pub fn chord(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Optio
     }
     let text = held.into_iter().chain([key.as_str()]).collect::<Vec<_>>().join("+");
     text.parse::<HotKey>().is_ok().then_some(text)
+}
+
+/// The shortcut in the notation of the desktop portal, such as `CTRL+ALT+r` for `Ctrl+Alt+R`;
+/// `None` for a key it has no name for here.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn xdg_trigger(text: &str) -> Option<String> {
+    let mut words = text.split('+').map(str::trim).peekable();
+    let mut parts = Vec::new();
+    while let Some(word) = words.next() {
+        let last = words.peek().is_none();
+        let word = word.to_ascii_lowercase();
+        let part = match word.as_str() {
+            "ctrl" | "control" if !last => "CTRL".into(),
+            "alt" | "option" if !last => "ALT".into(),
+            "shift" if !last => "SHIFT".into(),
+            "super" | "meta" | "cmd" | "command" if !last => "LOGO".into(),
+            "space" if last => word,
+            k if last && k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => word,
+            k if last
+                && k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n)) =>
+            {
+                word.to_ascii_uppercase()
+            }
+            _ => return None,
+        };
+        parts.push(part);
+    }
+    Some(parts.join("+"))
 }
 
 /// The shortcut as the system's own menus write it.
@@ -160,6 +191,18 @@ mod tests {
         assert_eq!(chord(false, true, true, false, "7").as_deref(), Some("Alt+Shift+7"));
         assert_eq!(chord(false, false, false, false, "\u{f704}").as_deref(), Some("F1"));
         assert_eq!(chord(true, false, false, false, " ").as_deref(), Some("Ctrl+Space"));
+    }
+
+    #[test]
+    fn shortcuts_are_written_for_the_desktop_portal() {
+        assert_eq!(xdg_trigger("Ctrl+Alt+R").as_deref(), Some("CTRL+ALT+r"));
+        assert_eq!(xdg_trigger("control+shift+7").as_deref(), Some("CTRL+SHIFT+7"));
+        assert_eq!(xdg_trigger("Super+F12").as_deref(), Some("LOGO+F12"));
+        assert_eq!(xdg_trigger("Ctrl+Space").as_deref(), Some("CTRL+space"));
+        assert_eq!(xdg_trigger("Ctrl+Escape"), None);
+        assert_eq!(xdg_trigger("Ctrl+F25"), None);
+        assert_eq!(xdg_trigger("R+Ctrl"), None);
+        assert_eq!(xdg_trigger(""), None);
     }
 
     #[test]

@@ -8,13 +8,15 @@
 //! cameras() -> Result<Vec<Device>>
 //! microphones() -> Result<Vec<Device>>                     default first
 //! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised, gone or not known
+//! pointer() -> Option<(i32, i32, u8)>                      pointer on the desktop in physical pixels and the buttons held (bit 0 left, bit 1 right); None on Wayland
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
-//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopens itself when the device returns
+//! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopened when the device returns
 //! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;
 //!                                                          `area` is polled for the recorded region, `changed` gets each new layout;
 //!                                                          on macOS opened and `set_layout` on the main thread (the UI thread), dropped on any
-//! open_microphone(id: &str) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes
+//! open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> empty id: default microphone, followed when it changes;
+//!                                                          reduce_echo: echo cancellation of speaker sound, Windows only (ignored elsewhere)
 //! open_system_audio() -> Result<Box<dyn AudioInput>>
 //! aac_encoder(Quality) -> Result<Box<dyn AacEncoder>>      AAC-LC, 48 kHz stereo (Linux: Opus, from the system libopus)
 //! prioritize_thread()                                      best effort: this thread handles live media
@@ -22,16 +24,17 @@
 //! on_quit(f)                                               `f` runs when the system ends the application without returning from its event loop
 //! free_space(&Path) -> Option<u64>                         bytes left on the volume
 //! open(&Path) / reveal(&Path)                              the default program / the file in a file manager
-//! copy_file(&Path) -> Result<()>                           the file itself on the clipboard
+//! copy_file(&[PathBuf]) -> Result<()>                      the files themselves on the clipboard
 //! float_window(native handle) -> Result<()>                tool window: not recorded, not in the taskbar, never active
 //! set_capturable(native handle, bool) -> Result<()>        whether screen capture may contain this window
 //! can_hide_windows() -> bool                               false: nothing keeps our windows out of the recording, so the application
 //!                                                          keeps them away from the recorded area (X11, Wayland)
+//! av1_available() -> bool                                  a hardware AV1 encoder exists on the adapter that records (Windows only); the AV1 output is offered then
 //! check_media() -> Result<()>                              the system libraries the media path loads on demand exist
 //! single_instance(window title) -> bool                    false if the application runs already, after bringing its window to the front
 //! ```
 
-use crate::frame::Rect;
+use crate::{frame::Rect, video::VideoCodec};
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
@@ -130,7 +133,7 @@ pub enum Quality {
     Automatic,
     Compact,
     High,
-    /// A fixed low quantiser at the source's size (up to 4096 pixels). No bitrate cap and no quality
+    /// A fixed low quantiser at the source's size (up to 4096 pixels in H.264, 8192 in AV1). No bitrate cap and no quality
     /// drop in heavy motion; unchanged frames are still not encoded. Lossy, not lossless.
     Maximum,
     /// A fixed quantiser from a compression strength in percent, see [`Quality::custom_qp`]; no caps either.
@@ -163,7 +166,7 @@ impl Quality {
 }
 
 /// How large the picture is recorded. A choice larger than the source records at the source's size:
-/// nothing is ever enlarged. Above 4096 pixels on the long side hardware H.264 encoders stop, so the
+/// nothing is ever enlarged. Above 4096 pixels on the long side (8192 in AV1) the encoders stop, so the
 /// picture is reduced to fit, keeping its shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
@@ -186,6 +189,8 @@ pub struct VideoRequest {
     pub cursor: bool,
     /// Skips the GPU, for diagnosis and for drivers that misbehave.
     pub software: bool,
+    /// AV1 needs a hardware encoder; without one the recording is H.264 and the path says so.
+    pub codec: VideoCodec,
 }
 
 /// The nearest directory of `path` that exists: the output file is not there yet.

@@ -11,6 +11,32 @@ pub fn capture_size(source: (u32, u32), output: (u32, u32)) -> (u32, u32) {
     if a.abs_diff(b) * 100 <= a { output } else { source }
 }
 
+/// Whether ScreenCaptureKit can deliver the encoder's own picture: NV12 (420v, BT.709, the format the compression
+/// session is created for) at exactly the output size, so that no pass is left to convert or scale. Anything else
+/// (the compositor's letterbox, odd sizes that 4:2:0 cannot hold) keeps the BGRA path.
+pub fn surface_capture(capture: (u32, u32), output: (u32, u32)) -> bool {
+    capture == output && output.0.is_multiple_of(2) && output.1.is_multiple_of(2)
+}
+
+/// Frames ScreenCaptureKit may keep for us in surface mode: the ones the encoder holds, the newest picture kept for
+/// repeats and overlays, one being filled and one of slack; its limits are 3 and 8.
+pub fn queue_depth(in_flight: usize) -> isize {
+    (in_flight as isize + 3).clamp(3, 8)
+}
+
+/// What a frame needs on its way to the encoder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The capture surface goes to the encoder as it is.
+    Direct,
+    /// The surface is copied into the canvas, layers are blended and the canvas is encoded.
+    Overlay,
+}
+
+pub fn route(has_layers: bool) -> Route {
+    if has_layers { Route::Overlay } else { Route::Direct }
+}
+
 /// A region in physical pixels as ScreenCaptureKit wants it: points, relative to the display.
 pub fn region_points(r: Rect, scale: f64) -> (f64, f64, f64, f64) {
     (r.x as f64 / scale, r.y as f64 / scale, r.w as f64 / scale, r.h as f64 / scale)
@@ -20,6 +46,30 @@ pub fn region_points(r: Rect, scale: f64) -> (f64, f64, f64, f64) {
 pub fn pixels(points: (f64, f64), scale: f64) -> (u32, u32) {
     let px = |p: f64| ((p * scale).round() as u32).max(2);
     (px(points.0), px(points.1))
+}
+
+/// Most changed rectangles kept between two reads; more count as the whole picture, as on Windows.
+const MAX_DAMAGE: usize = 64;
+
+/// A rectangle (x, y, w, h) that ScreenCaptureKit lists as changed, rounded outwards and cut to the picture. They are
+/// in the picture's pixels, measured on a hosted Mac. `None` when nothing of it lies inside, or it is not a number.
+pub fn damage_rect((x, y, w, h): (f64, f64, f64, f64), size: (u32, u32)) -> Option<Rect> {
+    let edge = |p: f64, max: u32| p.clamp(0.0, max as f64);
+    let (x0, x1) = (edge(x, size.0).floor(), edge(x + w, size.0).ceil());
+    let (y0, y1) = (edge(y, size.1).floor(), edge(y + h, size.1).ceil());
+    (x1 > x0 && y1 > y0).then_some(Rect { x: x0 as i32, y: y0 as i32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+}
+
+/// Adds one frame's changed rectangles to those that built up since the last read, so that frames which
+/// ScreenCaptureKit coalesced lose none. No rectangles (a frame that lists none, or none that is readable) or more
+/// than `MAX_DAMAGE` in all make the whole picture count as changed; empty `rects` then means all of it.
+pub fn add_damage(rects: &mut Vec<Rect>, whole: &mut bool, new: &[Rect]) {
+    *whole |= new.is_empty() || rects.len() + new.len() > MAX_DAMAGE;
+    if *whole {
+        rects.clear();
+    } else {
+        rects.extend_from_slice(new);
+    }
 }
 
 /// What the floating camera bubble needs to place itself: the scale of the display that holds the middle of the
@@ -117,6 +167,27 @@ mod tests {
     }
 
     #[test]
+    fn surfaces_need_the_exact_even_output_size() {
+        assert!(surface_capture((1920, 1080), (1920, 1080)));
+        assert!(!surface_capture((2560, 1440), (1920, 1080)), "scaling stays with the BGRA path");
+        assert!(!surface_capture((1921, 1080), (1921, 1080)), "4:2:0 cannot hold an odd width");
+        assert!(!surface_capture((1920, 1079), (1920, 1079)));
+    }
+
+    #[test]
+    fn queue_depth_covers_the_encoder_and_stays_in_the_stream_limits() {
+        assert_eq!(queue_depth(3), 6);
+        assert_eq!(queue_depth(0), 3);
+        assert_eq!(queue_depth(100), 8);
+    }
+
+    #[test]
+    fn only_layerless_frames_are_zero_copy() {
+        assert_eq!(route(false), Route::Direct);
+        assert_eq!(route(true), Route::Overlay);
+    }
+
+    #[test]
     fn capture_scales_to_the_output_only_when_the_aspect_holds() {
         assert_eq!(capture_size((3024, 1964), (1512, 982)), (1512, 982));
         assert_eq!(capture_size((1001, 701), (1002, 702)), (1002, 702));
@@ -129,6 +200,37 @@ mod tests {
         assert_eq!(region_points(rect(200, 100, 1000, 600), 2.0), (100.0, 50.0, 500.0, 300.0));
         assert_eq!(pixels((800.5, 600.0), 2.0), (1601, 1200));
         assert_eq!(pixels((0.0, 1.0), 1.0), (2, 2));
+    }
+
+    #[test]
+    fn damage_is_rounded_outwards_and_cut_to_the_picture() {
+        assert_eq!(damage_rect((10.4, 20.5, 5.0, 2.0), (100, 50)), Some(rect(10, 20, 6, 3)));
+        assert_eq!(damage_rect((-5.0, -5.0, 10.0, 10.0), (100, 50)), Some(rect(0, 0, 5, 5)));
+        assert_eq!(damage_rect((90.0, 40.0, 50.0, 50.0), (100, 50)), Some(rect(90, 40, 10, 10)));
+        assert_eq!(damage_rect((100.0, 0.0, 5.0, 5.0), (100, 50)), None, "outside");
+        assert_eq!(damage_rect((1.0, 1.0, 0.0, 4.0), (100, 50)), None, "empty");
+        assert_eq!(damage_rect((f64::NAN, 0.0, 5.0, 5.0), (100, 50)), None);
+        // As listed on a hosted Mac: a window in a picture scaled to half, and the empty rectangle of the first frame.
+        assert_eq!(damage_rect((16.0, 48.5, 480.0, 270.0), (512, 384)), Some(rect(16, 48, 480, 271)));
+        assert_eq!(damage_rect((0.0, 0.0, 0.0, 0.0), (512, 384)), None);
+    }
+
+    #[test]
+    fn damage_adds_up_between_reads_and_gives_way_to_the_whole_picture() {
+        let (mut rects, mut whole) = (vec![], false);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        add_damage(&mut rects, &mut whole, &[rect(5, 5, 1, 1), rect(7, 7, 1, 1)]);
+        assert_eq!((rects.len(), whole), (3, false));
+        // A frame without rectangles: all of it, and later frames do not narrow that again.
+        add_damage(&mut rects, &mut whole, &[]);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        assert_eq!((rects.len(), whole), (0, true));
+        // The limit: 64 are kept, one more is all of it.
+        let (mut rects, mut whole) = (vec![], false);
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1); 64]);
+        assert_eq!((rects.len(), whole), (64, false));
+        add_damage(&mut rects, &mut whole, &[rect(0, 0, 1, 1)]);
+        assert_eq!((rects.len(), whole), (0, true));
     }
 
     #[test]

@@ -10,13 +10,20 @@
 //! there is time to read it. After light change this would only cost bytes (measured:
 //! docs/research/compression.md), so it does not happen.
 //!
+//! A small change (typing, a caret, a cursor) is encoded at the normal quality even during heavy change:
+//! it costs little, and the text being typed stays readable. The rest of the picture keeps its blur
+//! until the sharp pass at rest.
+//!
 //! Maximum and Custom do none of this: their quantiser is fixed (`Quality::fixed_qp`), so neither the cap nor
 //! motion lowers the quality. They still skip unchanged frames, which loses nothing.
 //!
 //! The quantiser is chosen here rather than by the encoder: hardware encoders differ widely in
 //! how they treat bitrate targets, but all of them honour a QP per frame.
 
-use crate::{platform::Quality, video::FrameHint};
+use crate::{
+    platform::Quality,
+    video::{Change, FrameHint},
+};
 
 const MS: i64 = 1_000_000;
 /// Quiet time after which the picture counts as settled.
@@ -32,6 +39,8 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
+/// A change below this share of the picture counts as small; above it, a new picture (see `refs`).
+pub(crate) const SMALL: f32 = 1.0 / 64.0;
 
 pub struct Scheduler {
     /// Shortest average distance between two frames.
@@ -39,10 +48,12 @@ pub struct Scheduler {
     /// When the next frame is due at the full frame rate.
     next: i64,
     base_qp: u8,
+    /// Steps added to changing frames of a screen viewed below its size (`viewed_at`).
+    view_steps: f64,
     /// Whether sustained heavy change may raise the quantiser; false for a fixed quantiser.
     adaptive: bool,
-    /// QP of the newest frame.
-    last_qp: u8,
+    /// Whether raised quantisers left blur that no frame at the base quantiser has replaced yet.
+    blurred: bool,
     /// Bits per second that may be exceeded only briefly.
     cap: f64,
     /// Bits spent above the cap so far, drained at the rate of the cap.
@@ -53,6 +64,8 @@ pub struct Scheduler {
     easy_steps: f64,
     now: i64,
     last_change: i64,
+    /// Whether the newest frame's bits count toward the debts.
+    counted: bool,
     last_frame: Option<i64>,
     last_key: i64,
     /// Frames since the last key frame, and how many there may be: seeking decodes all of them, so
@@ -77,19 +90,40 @@ impl Scheduler {
             step: 1000 * MS / fps as i64,
             next: 0,
             base_qp,
+            view_steps: 0.0,
             adaptive: quality.fixed_qp().is_none(),
-            last_qp: base_qp,
+            blurred: false,
             cap,
             debt: 0.0,
             easy_debt: 0.0,
             easy_steps,
             now: 0,
             last_change: 0,
+            counted: true,
             last_frame: None,
             last_key: 0,
             gop: 0,
             max_gop: gop_seconds * fps,
         }
+    }
+
+    /// The scheduler of the separate camera file. Its cap is a webcam's, whatever the recording rate: at 60 the
+    /// cap doubled while the camera still delivers 30 a second, which kept the quantiser low and the file twice
+    /// as big (synthetic, docs/PROGRESS.md).
+    // shortcut: a 60 fps camera is thinned to 30 in its own file, give the camera's rate to the scheduler if that matters.
+    pub fn camera_file(quality: Quality, size: (u32, u32), fps: u32) -> Self {
+        Self::new(quality, size, fps.min(30))
+    }
+
+    /// For a screen viewed at `scale` (the display's, 2.0 for 200 %): from 2x up the video is looked at
+    /// at half its size, where QP +6 on Automatic costs no sharpness against a 1080p encode of the same
+    /// screen (docs/research/compression.md section 11). Measured on Automatic at 2160 only. Only frames
+    /// in change get it: the picture at rest is refined at the base quantiser, for playback at full size.
+    pub fn viewed_at(mut self, scale: f32) -> Self {
+        if self.adaptive && self.easy_steps > 0.0 && scale >= 2.0 {
+            self.view_steps = 6.0;
+        }
+        self
     }
 
     /// How long from `now` no new frame is needed. A frame may come up to half a step early: content
@@ -100,19 +134,20 @@ impl Scheduler {
     }
 
     /// `now` is media time. Returns `None` when the tick needs no frame.
-    pub fn tick(&mut self, now: i64, changed: bool) -> Option<FrameHint> {
+    pub fn tick(&mut self, now: i64, screen: Option<Change>, camera: bool) -> Option<FrameHint> {
         let seconds = (now - self.now) as f64 / 1e9;
         self.debt = (self.debt - self.cap * seconds).max(0.0);
         self.easy_debt = (self.easy_debt - self.cap * EASY * seconds).max(0.0);
         self.now = now;
-        if changed {
+        if screen.is_some() {
             self.last_change = now;
         }
+        let small = screen.is_some_and(|c| c.area < SMALL);
         let key = self.last_frame.is_none() || self.gop >= self.max_gop || now - self.last_key >= MAX_GOP;
         let settled = now - self.last_change >= SETTLE;
-        let refine = settled && self.last_qp > self.base_qp;
+        let refine = settled && self.blurred;
         let due = self.last_frame.is_none_or(|t| now - t >= MAX_GAP);
-        if !(changed || refine || due) {
+        if !(screen.is_some() || camera || refine || due) {
             return None;
         }
         self.last_frame = Some(now);
@@ -124,17 +159,30 @@ impl Scheduler {
         }
         // Every further third of a second at a limit costs one step.
         let steps = |debt: f64, limit: f64| (debt / limit - BURST).max(0.0) * 3.0;
-        let penalty = if settled || !self.adaptive {
+        let penalty = if settled || small || !self.adaptive {
             0.0
         } else {
-            steps(self.debt, self.cap).min(MAX_PENALTY) + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
+            self.view_steps
+                + steps(self.debt, self.cap).min(MAX_PENALTY)
+                + steps(self.easy_debt, self.cap * EASY).min(self.easy_steps)
         };
-        self.last_qp = self.base_qp + penalty as u8;
-        Some(FrameHint { key, qp: self.last_qp })
+        // H.264 ends at 51.
+        let qp = (self.base_qp + penalty as u8).min(51);
+        if qp > self.base_qp {
+            self.blurred = true;
+        } else if !small {
+            self.blurred = false;
+        }
+        // A camera-only frame is the camera's cost, not a sign of heavy screen change.
+        self.counted = screen.is_some() || !camera;
+        Some(FrameHint { key, qp })
     }
 
     /// Reports the size of every encoded packet.
     pub fn spent(&mut self, bytes: usize) {
+        if !self.counted {
+            return;
+        }
         // A debt beyond the last step would only keep the quality down long after the heavy change has ended.
         let most = |limit: f64, steps: f64| limit * (BURST + (steps + 1.0) / 3.0);
         let (bits, easy) = (bytes as f64 * 8.0, self.cap * EASY);
@@ -158,13 +206,89 @@ mod tests {
         let mut frames = Vec::new();
         for i in 0..seconds * 30 {
             let now = i * 33_333_333;
-            if let Some(hint) = s.tick(now, changed(now)) {
+            if let Some(hint) = s.tick(now, changed(now).then_some(Change::WHOLE), false) {
                 let bits = size(&s, hint);
                 s.spent((bits / 8.0) as usize);
                 frames.push((now / MS, hint, bits / s.cap));
             }
         }
         frames
+    }
+
+    #[test]
+    fn the_camera_file_is_budgeted_for_a_webcam_not_for_the_screen_rate() {
+        // Webcam pictures at 30 a second, each 1.5 times the share of the cap a frame has at 30 fps. At the
+        // recording rate of 60 the cap doubles, and the quantiser would stay low: 3.3 KB a frame instead of 1.6
+        // at 720p (synthetic, docs/PROGRESS.md).
+        let mean = |mut s: Scheduler| {
+            let mut qps = Vec::new();
+            for i in 0..300 {
+                if let Some(hint) = s.tick(i * 33_333_333, Some(Change::WHOLE), false) {
+                    s.spent((1280.0 * 720.0 * 0.1 * 1.5 / 8.0) as usize);
+                    qps.push(hint.qp as f64);
+                }
+            }
+            qps.iter().sum::<f64>() / qps.len() as f64
+        };
+        let size = (1280, 720);
+        let (at_60, at_30) =
+            (mean(Scheduler::new(Quality::Automatic, size, 60)), mean(Scheduler::new(Quality::Automatic, size, 30)));
+        assert!(at_60 < at_30, "{at_60} {at_30}");
+        assert_eq!(mean(Scheduler::camera_file(Quality::Automatic, size, 60)), at_30);
+    }
+
+    #[test]
+    fn a_camera_neither_holds_back_the_sharp_pass_nor_lowers_the_screen_quality() {
+        // Heavy screen change for 2 s raises the QP; then only the camera changes, at every tick,
+        // with big frames. The screen must still settle and be refined at the base QP, and stay there.
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+        let mut after = Vec::new();
+        for i in 0..150 {
+            let now = i * 33_333_333;
+            let screen = i < 60;
+            if let Some(hint) = s.tick(now, screen.then_some(Change::WHOLE), !screen) {
+                s.spent((s.cap / 30.0 * 4.0 / 8.0) as usize);
+                if !screen {
+                    after.push((now / MS - 2000, hint.qp));
+                }
+            }
+        }
+        assert!(after.iter().any(|&(_, qp)| qp > s.base_qp), "the heavy change raised the QP first");
+        assert!(after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp == s.base_qp), "{after:?}");
+    }
+
+    #[test]
+    fn typing_during_heavy_change_is_sharp_at_once_and_the_rest_is_refined_at_rest() {
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+        let typing = Change::of(1920, 1080, &[crate::frame::Rect { x: 100, y: 100, w: 40, h: 30 }]);
+        let mut qps = Vec::new();
+        for i in 0..150 {
+            let screen = if i < 90 {
+                Some(Change::WHOLE)
+            } else if i < 120 {
+                Some(typing)
+            } else {
+                None
+            };
+            if let Some(hint) = s.tick(i * 33_333_333, screen, false) {
+                s.spent((if i < 90 { s.cap / 30.0 * 4.0 } else { s.cap / 300.0 } / 8.0) as usize);
+                qps.push((i, hint.qp));
+            }
+        }
+        assert!(qps.iter().any(|&(i, qp)| i < 90 && qp > 24), "{qps:?}");
+        assert!(qps.iter().filter(|(i, _)| (90..120).contains(i)).all(|&(_, qp)| qp == 24), "{qps:?}");
+        assert!(qps.iter().any(|&(i, qp)| (120..130).contains(&i) && qp == 24), "refined at rest: {qps:?}");
+    }
+
+    #[test]
+    fn change_area_counts_the_clipped_rectangles() {
+        use crate::frame::Rect;
+        assert_eq!(Change::of(100, 100, &[]), Change::WHOLE);
+        assert_eq!(Change::of(100, 100, &[Rect { x: 90, y: 90, w: 20, h: 20 }]).area, 0.01);
+        assert!(Change::of(100, 100, &[Rect { x: 200, y: 0, w: 5, h: 5 }]).area > 0.0);
+        let half = Some(Change { area: 0.6 });
+        assert_eq!(crate::video::merge(half, half), Some(Change::WHOLE));
+        assert_eq!(crate::video::merge(None, half), half);
     }
 
     #[test]
@@ -177,7 +301,7 @@ mod tests {
                 let arrival = (i * distance + (i * 7919) % jitter) * 1000;
                 if arrival >= now + s.rest(now) {
                     now = arrival;
-                    s.tick(now, true).unwrap();
+                    s.tick(now, Some(Change::WHOLE), false).unwrap();
                     recorded.push(now / 1000);
                 }
             }
@@ -195,6 +319,25 @@ mod tests {
         assert!(frames.iter().all(|f| f.1.qp == 24));
         let keys: Vec<_> = frames.iter().filter(|f| f.1.key).map(|f| f.0 / 1000).collect();
         assert!(keys.len() == 2 && keys[0] == 0 && (30..32).contains(&keys[1]), "{keys:?}");
+    }
+
+    #[test]
+    fn key_frames_are_5_10_or_20_s_apart_in_change_and_31_s_apart_on_a_static_screen() {
+        let keys = |quality: Quality, changed: fn(i64) -> bool| -> Vec<i64> {
+            run(quality, 61, changed, |_, _| 1000.0).iter().filter(|f| f.1.key).map(|f| (f.0 + 500) / 1000).collect()
+        };
+        for (quality, gop) in [
+            (Quality::Compact, 20),
+            (Quality::Automatic, 10),
+            (Quality::High, 5),
+            (Quality::Maximum, 5),
+            (Quality::Custom(50), 5),
+        ] {
+            assert_eq!(keys(quality, |_| true), (0..=60).step_by(gop).collect::<Vec<_>>(), "{quality:?}");
+            // One repeat every 31 ticks (1.03 s) would need minutes to count up a key frame distance; the 30 s
+            // cap comes first.
+            assert_eq!(keys(quality, |now| now == 0), [0, 31], "{quality:?}");
+        }
     }
 
     #[test]
@@ -274,6 +417,39 @@ mod tests {
     }
 
     #[test]
+    fn a_high_dpi_screen_never_exceeds_qp_51_and_is_sharp_at_full_size_at_rest() {
+        // Far over the cap for 20 s on a 200 % 4K screen, then still: H.264 has no QP above 51, and the
+        // picture at rest is the one played back at full size, so it gets the base quantiser.
+        let mut s = Scheduler::new(Quality::Automatic, (3840, 2160), 30).viewed_at(2.0);
+        let mut frames = Vec::new();
+        for i in 0..22 * 30 {
+            let now = i * 33_333_333;
+            if let Some(hint) = s.tick(now, (i < 20 * 30).then_some(Change::WHOLE), false) {
+                s.spent((s.cap / 30.0 * 64.0 / 8.0) as usize);
+                frames.push((now / MS, hint.qp));
+            }
+        }
+        assert_eq!(frames.iter().map(|f| f.1).max(), Some(51), "{frames:?}");
+        let rest = frames.iter().find(|f| f.0 >= 20_000).unwrap();
+        assert!(rest.0 < 20_240 && rest.1 == 24, "{rest:?}");
+    }
+
+    #[test]
+    fn automatic_on_a_screen_viewed_at_half_size_spends_six_steps_less() {
+        let first = |quality, scale| {
+            let mut s = Scheduler::new(quality, (3840, 2160), 30).viewed_at(scale);
+            s.tick(0, Some(Change::WHOLE), false).unwrap().qp
+        };
+        assert_eq!((first(Quality::Automatic, 1.0), first(Quality::Automatic, 1.5)), (24, 24));
+        assert_eq!((first(Quality::Automatic, 2.0), first(Quality::Automatic, 3.0)), (30, 30));
+        // Only Automatic was measured; the others keep their quantiser.
+        assert_eq!(
+            (first(Quality::High, 2.0), first(Quality::Compact, 2.0), first(Quality::Custom(50), 2.0)),
+            (24, 32, 28)
+        );
+    }
+
+    #[test]
     fn custom_strength_maps_linearly_onto_the_quantiser_range() {
         let qps: Vec<_> = (0..=100).map(Quality::custom_qp).collect();
         assert_eq!((qps[0], qps[50], qps[100]), (16, 28, 40));
@@ -281,5 +457,32 @@ mod tests {
         assert_eq!(Quality::custom_qp(255), 40, "clamped");
         assert_eq!(Quality::Maximum.fixed_qp(), Some(16));
         assert_eq!(Quality::High.fixed_qp(), None);
+    }
+}
+
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Whatever debts have built up, the quantiser handed to the encoder is at most 51, where H.264 ends.
+    #[kani::proof]
+    fn quantiser_never_exceeds_51() {
+        let quality = match kani::any::<u8>() % 5 {
+            0 => Quality::Automatic,
+            1 => Quality::Compact,
+            2 => Quality::High,
+            3 => Quality::Maximum,
+            _ => Quality::Custom(kani::any()),
+        };
+        let mut s = Scheduler::new(quality, (1920, 1080), 30).viewed_at(if kani::any() { 2.0 } else { 1.0 });
+        (s.debt, s.easy_debt) = (kani::any(), kani::any());
+        let now: i64 = kani::any();
+        kani::assume((0..1 << 40).contains(&now));
+        let screen = kani::any::<bool>().then(|| Change { area: kani::any() });
+        if let Some(hint) = s.tick(now, screen, kani::any()) {
+            assert!(hint.qp <= 51);
+            kani::cover!(hint.qp > s.base_qp, "a raised quantiser is reachable");
+        }
     }
 }

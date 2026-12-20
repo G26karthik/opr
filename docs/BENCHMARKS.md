@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 13 December 2026 on one Windows laptop. They say nothing about other graphics cards, macOS or
+Measured on 13 December 2026 on one Windows laptop (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
 Linux. All 158 runs are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
 
@@ -95,9 +95,98 @@ larger and applies only when the processor cannot keep up. A real old computer w
 - The software path loses pictures under fast motion (43 of 446) and uses more than one whole thread there.
 - ffmpeg catches more of the pictures than OPR does.
 
+## The development version against v0.1.2
+
+Measured on 19 December 2026 on the same laptop. The development branch `dev` (commit `8ec6c7f`, a build from before 0.1.3, not released) against
+the v0.1.2 release, both as the engine's `session` example without the toolbar, so the missing pictures are not comparable
+with the tables above. Synthetic scenes from `opr-bench play`, recorded from the real display (physical capture), three
+runs of 15 seconds at 1920x1080 and 30 frames per second each. A heavy program of another project ran at the same time,
+so processor numbers are higher than on an idle computer and compare only with each other. One run (software, fast motion,
+`dev`) is left out: the process tree of the measurement caught an unrelated process through a reused process id
+(fixed in `liveproc.py`, `a55e535`).
+
+Recording the display. Bit rate in kbit/s, processor in % of one thread, median of three runs, `dev` / v0.1.2:
+
+| Scene | Hardware kbit/s | Hardware processor | Software kbit/s | Software processor |
+|---|---|---|---|---|
+| Still document | 47 / 47 | 2.9 / 2.5 | 49 / 50 | 5.3 / 8.1 |
+| Typing code | 59 / 59 | 2.7 / 3.0 | 65 / 65 | 15.6 / 15.2 |
+| Slides | 258 / 258 | 2.5 / 2.4 | 278 / 278 | 14.2 / 11.1 |
+| Scrolling a page | 1467 / 1469 | 3.4 / 3.4 | 458 / 522 | 24.2 / 24.6 |
+| Desktop work | 158 / 157 | 4.9 / 3.6 | 184 / 185 | 38.5 / 44.6 |
+| Fast motion | 2165 / 2181 | 6.4 / 5.5 | 2709 / 2727 | 151.7 / 136.4 |
+
+- Sharpness of edges is the same to four decimals in every scene. No picture was missing in any run of either version.
+- Memory (peak, private): hardware 145 to 148 MB against 116 to 118 MB; software 163 to 166 MB in both. Of the 30 MB,
+  about 21 MB are the long-term references (measured with them switched off) and about 5 MB were textures created with
+  initial data; `5e8af37` fills them by a copy from one texture and brings `dev` to 142 MB (desktop, 10 s, three runs,
+  v0.1.2 116 MB). The rest is not explained yet.
+- Start, command to first picture: hardware 0.17 s in both (desktop work); software 0.14 s against 0.37 s, but the
+  three v0.1.2 runs ranged from 0.14 to 0.37 s, so this is not a proven gain. Finishing the file: 0.02 to 0.05 s in both.
+
+The encoder alone, on the same pictures (offline, `cargo test offline`, synthetic; "camera" is a moving camera picture
+drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev` / v0.1.2, sharpness equal unless noted:
+
+| Scene | AMD hardware | Software |
+|---|---|---|
+| Still document | 25.9 / 25.9 | 28.9 / 28.9 |
+| Typing code | 42.6 / 39.5 | 45.4 / 45.5 |
+| Slides | 187.0 / 187.3 | 204.1 / 204.1 |
+| Scrolling a page | 1437 / 1440 | 514 / 515 |
+| Desktop work | 160.9 / 163.3 | 191.4 / 191.5 |
+| Fast motion | 2114 / 2133 | 2665 / 2687 |
+| Camera over the screen | 2609 / 2609 | 2791 / 2791 |
+| Flash and beep | 41.0 / 32.0 | 85.6 / 82.2 |
+
+- Flash and beep +28 % on AMD: `dev` places the colour samples where H.264 expects them by default (`20939f8`, a
+  correctness fix). The decoded brightness is identical; only colour differs. Unchanged with long-term references off.
+- Typing code +8 % on AMD at equal sharpness: the cost of long-term references (39.4 with them off). They are kept because
+  they cut switching between two slides by 26 % (AMD) and 56 % (NVIDIA), see [compression.md](research/compression.md) section 10.
+- At 3840x2160 (`dev` only; v0.1.2 cannot encode this size offline), AMD / software: still document 54 / 60, desktop work
+  347 / 440, fast motion 7854 / 10101, camera over the screen 10215 / 10637 kbit/s. Encoder time per picture 4.7 to
+  17.0 ms (AMD) and 15.4 to 19.6 ms (software, under the other program's load); at 1080p 2.3 to 6.8 and 4.9 to 7.4 ms.
+- 60 frames per second on AMD (Radeon 780M, 1280x720, the engine's frame-rate test, a synthetic scene, debug build): with
+  the encoder's low-latency mode, as in v0.1.2 and in `dev` before `7ac3f9c`, the test held 60 on an idle computer but
+  fell to 32.8 under heavy load, and to 39.2 and 38.8 in 2 of 9 runs with all 16 threads busy, because the encoder then
+  returned one picture every 23 to 27 ms. Without it, 60 held in 9 of 9 such runs, and the offline sizes above moved by
+  at most +0.7 %. Its cost is in the next section.
+- Since 21 December 2026 AMD keeps low-latency mode for H.264 at 30 frames per second or less up to 2880x1800, and drops
+  it at 60, above that size and for AV1. Release build, 1080p, 16 busy threads on a shared machine: at 30 with it, 30
+  held in 11 of 11 runs and the video engine was busy 7.2 to 9.8 % against 16.1 to 22.4 % without it; at 60 with it,
+  1 of 6 runs fell to 31.9, without it 6 of 6 held 59.7 to 60.1. Details: [windows.md](research/windows.md).
+
+## 60 frames per second, `dev` against v0.1.2
+
+Measured on 20 December 2026, same laptop and method as the section above, at 60 frames per second: `dev` (`795dbc6`)
+against v0.1.2, Automatic quality on the hardware path, three runs of 15 seconds per scene, the other project's program
+running again. The reports name `795dbc6` for both; the v0.1.2 runs used binaries built from its tag. Pictures are the
+scene's distinct pictures present / missing / repeated; "video engine" is the time the GPU's video encoder was busy.
+Medians, `dev` / v0.1.2:
+
+| Scene | kbit/s | Pictures | Processor, % of one thread | Memory MB | Video engine % |
+|---|---|---|---|---|---|
+| Still document | 46 / 46 | 29/0/0 in both | 4.8 / 2.4 | 148 / 123 | 0.9 / 0.5 |
+| Typing code | 59 / 59 | 87/0/0 in both | 5.0 / 3.4 | 149 / 117 | 3.6 / 1.5 |
+| Slides | 347 / 347 | 52/0/13 in both | 3.5 / 3.0 | 146 / 116 | 2.7 / 1.2 |
+| Scrolling a page | 786 / 790 | 194/0/10 in both | 5.4 / 3.1 | 148 / 117 | 9.6 / 3.9 |
+| Desktop work | 212 / 208 | 466/4/4 in both | 8.5 / 6.7 | 147 / 118 | 20.1 / 7.8 |
+| Fast motion | 3422 / 3461 | 885/6/3 / 887/4/0 | 14.0 / 12.2 | 149 / 117 | 39.3 / 15.3 |
+
+- Sharpness of edges is the same in every scene. Start 0.17 s against 0.15 to 0.16 s; finishing 0.04 to 0.06 s in both.
+- High quality, fast motion / desktop work: 6405 / 6489 and 267 / 264 kbit/s, processor 13.2 / 10.3 and 9.4 / 6.0,
+  video engine 39.1 / 15.5 and 20.7 / 7.8, sharpness equal. In fast motion `dev` missed 12 of 900 pictures in the
+  median run against 4; in the interleaved runs below it missed 3 to 4, the same as with low-latency mode on.
+- Where the extra cost comes from: `dev` with and without `7ac3f9c`, interleaved (two rounds of two runs, fast motion,
+  desktop work and still document at 30, fast motion at high quality at 60). Bit rate, pictures and sharpness were
+  identical. Without low-latency mode the processor rose by 1.5 to 3 % of one thread (fast motion 8.5 to 9.1 against
+  5.8 to 7.2 at 30, 13.8 to 14.8 against 11.2 to 12.1 at 60), memory by about 7 MB (148 to 150 against 140 to 143) and
+  video engine time 2.5 times (fast motion 20 against 7.7 % at 30, 39 against 15.5 % at 60). So most of the processor
+  gap and all of the video engine gap to v0.1.2 are this setting, kept for the frame rate under load above; about
+  21 MB of the memory are the long-term references. Battery use was not measured.
+
 ## Not measured
 
-Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second, 4K, battery use, long
+Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
 recordings of the competitors, and any recorder on macOS. On Linux there is only a check that recording keeps up:
 see [PROGRESS](PROGRESS.md).
 

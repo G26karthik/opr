@@ -3,6 +3,7 @@
 
 mod audio;
 mod camera;
+mod dmabuf;
 mod nvenc;
 mod opus;
 mod portal;
@@ -12,6 +13,7 @@ mod x11;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
 pub use opus::aac_encoder;
+pub use portal::{bind_shortcuts, keep_portal_choice};
 pub use x11::copy_file;
 
 use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};
@@ -19,7 +21,7 @@ use crate::{
     Error, Result,
     frame::{FrameView, Image, Nv12, Rect},
     soft::SoftwarePath,
-    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size},
+    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size, seen_scale},
 };
 use ashpd::zbus;
 use std::{
@@ -75,14 +77,21 @@ fn wayland() -> bool {
 pub fn displays() -> Result<Vec<Display>> {
     if wayland() {
         // The portal's dialog is where the user picks a display or a window.
-        let name = "Choose in the system dialog".to_owned();
-        return Ok(vec![Display {
-            id: portal::DISPLAY.into(),
-            name,
+        let entry = |id: &str, name: &str, primary| Display {
+            id: id.into(),
+            name: name.into(),
             rect: Rect { x: 0, y: 0, w: 0, h: 0 },
             scale: 1.0,
-            primary: true,
-        }]);
+            primary,
+        };
+        return Ok(if portal::has_choice() {
+            vec![
+                entry(portal::DISPLAY, "What you shared last time", true),
+                entry(portal::CHOOSE, "Choose again in the system dialog", false),
+            ]
+        } else {
+            vec![entry(portal::DISPLAY, "Choose in the system dialog", true)]
+        });
     }
     x11::displays()
 }
@@ -94,6 +103,11 @@ pub fn windows() -> Result<Vec<Window>> {
 /// `None` on Wayland, where the application cannot know where anything is.
 pub fn source_rect(source: &Source) -> Option<Rect> {
     if wayland() { None } else { x11::source_rect(source) }
+}
+
+/// `None` on Wayland, which tells a recorder nothing about the pointer.
+pub fn pointer() -> Option<(i32, i32, u8)> {
+    if wayland() { None } else { x11::pointer() }
 }
 
 pub fn screenshot(display: &str) -> Result<Image> {
@@ -146,8 +160,10 @@ fn blank_key_frame_is_valid(encoder: &mut impl Nv12Encoder, w: u32, h: u32) -> R
 /// Capture and conversion on the video thread; encoding on the hardware through VA-API, then NVENC,
 /// when one proves itself in its `new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
-    let (capture, size) = if wayland() {
-        let c = portal::Capture::open(request)?;
+    // DMA-BUF only when VA-API can import it; a software request keeps every picture in memory.
+    let modifiers = if request.software { Vec::new() } else { vaapi::VaApi::dmabuf_modifiers() };
+    let (mut capture, size) = if wayland() {
+        let c = portal::Capture::open(request, &modifiers)?;
         let size = c.size();
         (Screen::Portal(c), size)
     } else {
@@ -156,21 +172,45 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         (Screen::X11(Box::new(c)), size)
     };
     let mut why = Vec::new();
+    // X11 has one scale for the whole screen (Xft.dpi); Wayland's portal gives none.
+    let scale = if wayland() { 1.0 } else { displays().ok().and_then(|d| d.first().map(|d| d.scale)).unwrap_or(1.0) };
     if !request.software {
-        let (w, h) = output_size(size, request.quality, request.resolution, false);
+        let (w, h) = output_size(size, request.quality, request.resolution, false, crate::video::VideoCodec::H264);
+        let scale = seen_scale(size, (w, h), scale);
         match vaapi::VaApi::new(w, h, request.fps) {
-            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Ok(encoder) => {
+                return Ok(match capture {
+                    Screen::Portal(c) if c.dmabuf() => dmabuf::open(c, encoder, w, h),
+                    capture => Box::new(SoftwarePath::new(capture, encoder, w, h).viewed_at(scale)),
+                });
+            }
             Err(e) => why.push(format!("VA-API: {e}")),
         }
+        // The other encoders read memory.
+        if let Screen::Portal(c) = &mut capture {
+            c.use_shm();
+        }
         match nvenc::Nvenc::new(w, h, request.fps) {
-            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h))),
+            Ok(encoder) => return Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).viewed_at(scale))),
             Err(e) => why.push(format!("NVENC: {e}")),
         }
     }
-    let (w, h) = output_size(size, request.quality, request.resolution, true);
+    let (w, h) = output_size(size, request.quality, request.resolution, true, crate::video::VideoCodec::H264);
     // Without the library this is `NoEncoder`, which the application answers with an offer to download it.
     let encoder = OpenH264::new(w, h, request.fps)?;
-    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; "))))
+    let scale = seen_scale(size, (w, h), scale);
+    Ok(Box::new(SoftwarePath::new(capture, encoder, w, h).because(why.join("; ")).viewed_at(scale)))
+}
+
+/// An encoder for the camera's own file, in the same order as the screen's.
+pub fn camera_encoder((w, h): (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    if let Ok(e) = vaapi::VaApi::new(w, h, fps) {
+        return Ok(Box::new(e));
+    }
+    if let Ok(e) = nvenc::Nvenc::new(w, h, fps) {
+        return Ok(Box::new(e));
+    }
+    Ok(Box::new(OpenH264::new(w, h, fps)?))
 }
 
 #[cfg(test)]
@@ -215,13 +255,16 @@ mod tests {
             fps: 30,
             cursor: false,
             software: true,
+            codec: Default::default(),
         };
         let mut path = open_video(&request).unwrap();
         assert_eq!(path.size(), SIZE);
 
         let file = std::env::temp_dir().join(format!("opr-x11-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut writer = Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1 }, None).unwrap();
+        let mut writer =
+            Mp4Writer::create(&file, VideoTrack { w: SIZE.0, h: SIZE.1, codec: Default::default() }, Vec::new())
+                .unwrap();
         let half = Rect { x: 0, y: 0, w: SIZE.0 / 2, h: SIZE.1 };
         let whole = Rect { x: 0, y: 0, w: SIZE.0, h: SIZE.1 };
         let mut sent = Vec::new();
@@ -234,7 +277,7 @@ mod tests {
             // Events cross the socket asynchronously, so a change may take a few polls to show.
             let mut changed = false;
             for _ in 0..20 {
-                changed = path.update().unwrap();
+                changed = path.update().unwrap().is_some();
                 if changed || !matches!(tick, 10 | 25) {
                     break;
                 }

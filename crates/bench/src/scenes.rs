@@ -300,7 +300,7 @@ impl StaticDoc {
 }
 impl StaticDoc {
     fn on(&self, f: u64, fps: f64) -> bool {
-        ((f as f64 / fps / self.blink) as u64) % 2 == 0
+        ((f as f64 / fps / self.blink) as u64).is_multiple_of(2)
     }
 }
 impl SceneImpl for StaticDoc {
@@ -401,8 +401,8 @@ impl Editor {
         let mut t = 0.8;
         let mut units = 0usize;
         let mut since_think = 0;
-        for li in pre..lines.len() {
-            let content: String = lines[li].iter().map(|c| c.0).collect::<String>();
+        for line in &lines[pre..] {
+            let content: String = line.iter().map(|c| c.0).collect::<String>();
             let content_len = content.trim_start().chars().count();
             for _ in 0..content_len + 1 {
                 // fast typist ~8 cps with jitter
@@ -632,7 +632,7 @@ impl Slides {
                         (["Case", "Windows", "macOS", "Linux"][c as usize].to_string(), rgb(255, 255, 255))
                     } else if c == 0 {
                         (format!("Scenario {r}"), rgb(32, 33, 36))
-                    } else if hash2(seed, (r * 4 + c) as u64) % 5 == 0 {
+                    } else if hash2(seed, (r * 4 + c) as u64).is_multiple_of(5) {
                         ("FAIL".to_string(), rgb(197, 34, 31))
                     } else {
                         ("OK".to_string(), rgb(13, 128, 56))
@@ -743,7 +743,7 @@ impl Browser {
             let mut sec = 0u64;
             while y < ph - p(500.0) {
                 sec += 1;
-                cv.text(&h1, left, y + p(30.0), &sentence(&mut r, 3, 6).trim_end_matches('.').to_string(), rgb(24, 32, 48));
+                cv.text(&h1, left, y + p(30.0), sentence(&mut r, 3, 6).trim_end_matches('.'), rgb(24, 32, 48));
                 y += p(90.0);
                 for _ in 0..2 + r.range(2) {
                     let ns = 3 + r.range(3);
@@ -1003,6 +1003,7 @@ impl Desktop {
                         }
                     }
                 }
+                #[allow(clippy::manual_checked_ops)] // same integer math as before; cov is used again below
                 if cov > 0 {
                     let o = ((y * cw + x) * 4) as usize;
                     // outline black (outside), inner fill white
@@ -1216,6 +1217,7 @@ impl SceneImpl for Rapid {
         let s = sc(self.h);
         let cols = [rgb(255, 80, 60), rgb(250, 230, 60), rgb(60, 230, 255), rgb(255, 255, 255), rgb(80, 255, 120)];
         for i in 0..5u64 {
+            #[allow(clippy::approx_constant)] // 6.28 not TAU: scenes must stay bit-identical to earlier runs
             let ph = hf(self.seed, i) as f64 * 6.28;
             let (fx, fy) = (0.7 + 0.5 * i as f64, 0.9 + 0.3 * i as f64);
             let (cx, cy) = (self.w as f64 * (0.5 + 0.4 * (t * fx + ph).sin()), self.h as f64 * (0.5 + 0.38 * (t * fy + ph * 1.7).cos()));
@@ -1356,7 +1358,7 @@ mod tests {
             for f in 0..n {
                 cur.fill(0);
                 sc.render(f, fps, &mut cur, (w * 4) as usize);
-                assert!(cur.chunks_exact(4).all(|p| p[3] == 255), "{kind:?} alpha");
+                assert!(cur.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "{kind:?} alpha");
                 if f > 0 {
                     let rects = sc.dirty(f, fps);
                     let mut any = false;

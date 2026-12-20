@@ -13,7 +13,7 @@ export component Stage inherits Rectangle {
             (State.bubble-y + State.bubble-h / 2 + dy * (far ? 24px : 8px)) / 1px);
     }
     height: 225px;
-    border-radius: 12px;
+    border-radius: Theme.stage-radius;
     background: Theme.surface;
     clip: true;
     Image { x: State.pic-x; y: State.pic-y; width: State.pic-w; height: State.pic-h; source: State.stage; image-fit: fill; accessible-role: none; }
@@ -89,5 +89,5 @@ export component Stage inherits Rectangle {
         clicked => { root.play(); }
         Icon { glyph: Glyph.play; solid: true; size: 26px; color: Theme.on-ink; x: (parent.width - self.width) / 2 + 2px; y: (parent.height - self.height) / 2; }
     }
-    Rectangle { border-width: 1px; border-color: Theme.line; border-radius: 12px; background: transparent; }
+    Rectangle { border-width: 1px; border-color: Theme.line; border-radius: Theme.stage-radius; background: transparent; }
 }

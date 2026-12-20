@@ -1,10 +1,11 @@
-//! Windows.Graphics.Capture of a monitor or a window, kept as the newest picture in an own texture.
+//! Windows.Graphics.Capture of a monitor or a window. The newest picture is the pool surface of the
+//! newest frame, read in place, or where that cannot be sampled a copy in an own texture.
 
 use super::{
     compose::texture,
     device::{Gpu, fail},
 };
-use crate::{Error, Result, frame::Rect};
+use crate::{Error, Result, frame::Rect, platform, timeline::SECOND, video::Change};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering::Relaxed},
@@ -12,7 +13,10 @@ use std::sync::{
 use windows::{
     Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
     Graphics::{
-        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        Capture::{
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem,
+            GraphicsCaptureSession,
+        },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
@@ -35,8 +39,11 @@ use windows::{
     core::{HSTRING, Interface, factory},
 };
 
-/// Frames the pool holds. More than the callers need, so that a late tick still finds the newest.
-const BUFFERS: i32 = 3;
+/// Frames the pool holds. More than the callers need, so that a late tick still finds the newest, and one
+/// more than that for the frame that is kept while the screen is read in place.
+const BUFFERS: i32 = 4;
+/// How often the copy path copies the whole picture whatever the regions say.
+const REFRESH: i64 = 5 * SECOND;
 
 #[derive(Clone, Copy)]
 pub(super) enum Item {
@@ -64,10 +71,14 @@ impl Item {
 }
 
 /// The newest screen picture: a texture the compositor reads, or for the CPU path one that can be mapped.
+/// The GPU path reads a WGC pool surface in place, so the picture is the part of `tex` from `origin` to `last`.
 pub(super) struct Screen {
     pub tex: ID3D11Texture2D,
     pub(super) srv: Option<ID3D11ShaderResourceView>,
     pub size: (u32, u32),
+    pub origin: (u32, u32),
+    /// The last pixel of `tex` that holds picture.
+    pub last: (u32, u32),
 }
 
 impl Screen {
@@ -87,7 +98,7 @@ impl Screen {
             };
             let mut tex = None;
             unsafe { gpu.dev.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(err)?;
-            return Ok(Self { tex: tex.expect("set on success"), srv: None, size });
+            return Ok(Self::whole(tex.expect("set on success"), None, size));
         }
         let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         let tex = texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None)?;
@@ -98,7 +109,12 @@ impl Screen {
             // Black until the first frame arrives.
             gpu.ctx.ClearRenderTargetView(&rtv.expect("set on success"), &[0.0, 0.0, 0.0, 1.0]);
         }
-        Ok(Self { tex, srv, size })
+        Ok(Self::whole(tex, srv, size))
+    }
+
+    /// A picture that fills its texture.
+    pub fn whole(tex: ID3D11Texture2D, srv: Option<ID3D11ShaderResourceView>, size: (u32, u32)) -> Self {
+        Self { tex, srv, size, origin: (0, 0), last: (size.0.saturating_sub(1), size.1.saturating_sub(1)) }
     }
 
     /// The compositor's view of a screen made for the GPU path.
@@ -120,10 +136,27 @@ pub(super) struct Capture {
     crop: Option<Rect>,
     /// The screen is read on the CPU.
     cpu: bool,
+    /// The frame whose surface is the screen, kept (open) until a newer one replaces it: a static screen
+    /// sends no new frames, and the recorder still encodes from this one.
+    held: Option<Direct3D11CaptureFrame>,
+    /// Views of the pool surfaces, which the pool reuses.
+    views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     pub screen: Screen,
+    /// Frames report the regions they changed (Windows 11 24H2 and later).
+    regions: bool,
+    /// Regions of the frames taken since the last picture was adopted, in frame coordinates.
+    damage: Vec<Rect>,
+    /// The next picture is a whole new one: the first, after a resize, in a new texture, or when a frame
+    /// reported no regions.
+    whole: bool,
+    /// The part of `screen` (in crop coordinates) that the last picture changed; empty is all of it. The CPU
+    /// path can then leave the rest of its staging texture, which keeps the previous picture, alone.
+    pub dirty: Vec<Rect>,
+    /// When the copy path next copies the whole picture.
+    refresh_at: i64,
 }
 
-fn has(property: &str) -> bool {
+pub(super) fn has(property: &str) -> bool {
     let class = HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession");
     ApiInformation::IsPropertyPresent(&class, &HSTRING::from(property)).unwrap_or(false)
 }
@@ -160,12 +193,16 @@ impl Capture {
         if has("IsBorderRequired") {
             let _ = session.SetIsBorderRequired(false); // refused where the user has not allowed it
         }
+        // ReportOnly adds the changed regions to a frame that still holds the whole picture; ReportAndRender
+        // renders only those regions into the buffer, which would leave the rest of it stale.
+        let regions =
+            has("DirtyRegionMode") && session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly).is_ok();
         if has("MinUpdateInterval") {
             // The default delivers every third refresh of a 144 Hz panel: 48 pictures per second.
             // A tenth of a frame, not 80%: at 80% WGC skipped ~41 of 446 frames on fast motion
             // (live bench 2026-12-17), at 10% none.
             let interval = 100 * 10_000 / i64::from(fps.max(1));
-            session.SetMinUpdateInterval(TimeSpan { Duration: interval }).map_err(&err)?;
+            session.SetMinUpdateInterval(TimeSpan { duration: interval }).map_err(&err)?;
         }
         let closed = Arc::new(AtomicBool::new(false));
         let flag = closed.clone();
@@ -187,12 +224,47 @@ impl Capture {
             pool_size,
             crop,
             cpu,
+            held: None,
+            views: Vec::new(),
             screen: Screen::new(gpu, size, cpu)?,
+            regions,
+            damage: Vec::new(),
+            whole: true,
+            dirty: Vec::new(),
+            refresh_at: 0,
         })
     }
 
-    /// Takes the newest frame, if any, into the screen texture. `SourceClosed` ends the recording.
-    pub fn update(&mut self, gpu: &Gpu) -> Result<bool> {
+    /// Remembers what `frame` changed; a frame that reports no regions changed all of it.
+    fn note(&mut self, frame: &Direct3D11CaptureFrame) {
+        // shortcut: more than 64 rectangles count as the whole picture, when a scene needs finer, merge them.
+        let regions = self.regions.then(|| frame.DirtyRegions().ok()).flatten();
+        match regions {
+            Some(list) if (1..=64).contains(&list.Size().unwrap_or(0)) && self.damage.len() < 64 => {
+                let rect = |r: windows::Graphics::RectInt32| Rect {
+                    x: r.X,
+                    y: r.Y,
+                    w: r.Width.max(0) as u32,
+                    h: r.Height.max(0) as u32,
+                };
+                self.damage.extend(list.into_iter().map(rect));
+            }
+            _ => self.whole = true,
+        }
+    }
+
+    /// Sets `dirty` from the regions noted since the last picture: in crop coordinates, cut to `inside`.
+    fn take_dirty(&mut self, (ox, oy): (u32, u32), inside: Rect) {
+        self.dirty.clear();
+        if !std::mem::take(&mut self.whole) {
+            let shifted = self.damage.iter().map(|r| Rect { x: r.x - ox as i32, y: r.y - oy as i32, ..*r });
+            self.dirty.extend(shifted.filter_map(|r| r.intersect(inside))); // none left: all of it
+        }
+        self.damage.clear();
+    }
+
+    /// Takes the newest frame, if any, as the screen and says what it changed. `SourceClosed` ends the recording.
+    pub fn update(&mut self, gpu: &Gpu) -> Result<Option<Change>> {
         let err = fail("Capturing the screen");
         // A destroyed window raised no Closed event within seconds on Windows 11 (build 26300).
         let gone = self.window.is_some_and(|w| !unsafe { IsWindow(Some(w)) }.as_bool());
@@ -201,53 +273,154 @@ impl Capture {
         }
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
+            self.note(&frame);
             if let Some(old) = newest.replace(frame) {
                 let _ = old.Close();
             }
         }
-        let Some(frame) = newest else { return Ok(false) };
+        let Some(frame) = newest else { return Ok(None) };
         let content = frame.ContentSize().map_err(&err)?;
         // A minimised window reports an empty picture; the last one stays.
         if content.Width <= 0 || content.Height <= 0 {
             let _ = frame.Close();
-            return Ok(false);
+            return Ok(None);
         }
         if (content.Width, content.Height) != (self.pool_size.Width, self.pool_size.Height) {
             self.pool
                 .Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, content)
                 .map_err(&err)?;
             self.pool_size = content;
-            if self.crop.is_none() {
-                self.screen = Screen::new(gpu, (content.Width as u32, content.Height as u32), self.cpu)?;
-            }
+            self.views.clear();
+            self.whole = true;
         }
         let frame_tex = frame
             .Surface()
             .and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
             .and_then(|a| unsafe { a.GetInterface::<ID3D11Texture2D>() })
             .map_err(&err)?;
-        let (w, h) = self.screen.size;
+        let size = self.crop.map_or((content.Width as u32, content.Height as u32), |c| (c.w, c.h));
         let (x, y) = self.crop.map_or((0, 0), |c| (c.x as u32, c.y as u32));
         // The part of the frame inside the content, which may be smaller than the crop. Right after a
         // resize the surface is still the old size until the pool has recreated its buffers.
         let mut surface = D3D11_TEXTURE2D_DESC::default();
         unsafe { frame_tex.GetDesc(&mut surface) };
         let (right, bottom) = (
-            (x + w).min(content.Width as u32).min(surface.Width),
-            (y + h).min(content.Height as u32).min(surface.Height),
+            (x + size.0).min(content.Width as u32).min(surface.Width),
+            (y + size.1).min(content.Height as u32).min(surface.Height),
         );
-        if x < right && y < bottom {
-            let part = D3D11_BOX { left: x, top: y, front: 0, right, bottom, back: 1 };
-            unsafe { gpu.ctx.CopySubresourceRegion(&self.screen.tex, 0, 0, 0, 0, &frame_tex, 0, Some(&part)) };
+        let inside = x < right && y < bottom;
+        let part = Rect { x: 0, y: 0, w: right.saturating_sub(x), h: bottom.saturating_sub(y) };
+        if let Some(srv) = self.view(gpu, &frame_tex, &surface) {
+            self.take_dirty((x, y), part);
+            if inside {
+                self.screen =
+                    Screen { tex: frame_tex, srv: Some(srv), size, origin: (x, y), last: (right - 1, bottom - 1) };
+                if let Some(old) = self.held.replace(frame) {
+                    let _ = old.Close();
+                }
+            } else {
+                let _ = frame.Close();
+            }
+            return Ok(Some(Change::of(size.0, size.1, &self.dirty)));
+        }
+        // The surface cannot be sampled: copy it into a texture of our own.
+        let held = self.held.take();
+        if let Some(old) = &held {
+            let _ = old.Close();
+        }
+        if held.is_some() || self.screen.size != size {
+            self.screen = Screen::new(gpu, size, self.cpu)?;
+            self.whole = true;
+        }
+        self.take_dirty((x, y), part);
+        let change = Change::of(size.0, size.1, &self.dirty);
+        // shortcut: trusts the reported regions for up to REFRESH, a recopy of everything then repairs what
+        // a compositor missed; the change stays as reported so quality does not pulse.
+        let now = platform::now();
+        if now >= self.refresh_at {
+            self.dirty.clear();
+            self.refresh_at = now + REFRESH;
+        }
+        if inside {
+            // The texture keeps the previous picture, so the changed boxes are enough.
+            let all = [part];
+            let boxes: &[Rect] = if self.dirty.is_empty() { &all } else { &self.dirty };
+            for r in boxes {
+                let (left, top) = (x + r.x as u32, y + r.y as u32);
+                let src = D3D11_BOX { left, top, front: 0, right: left + r.w, bottom: top + r.h, back: 1 };
+                unsafe {
+                    gpu.ctx.CopySubresourceRegion(
+                        &self.screen.tex,
+                        0,
+                        r.x as u32,
+                        r.y as u32,
+                        0,
+                        &frame_tex,
+                        0,
+                        Some(&src),
+                    )
+                };
+            }
+        } else {
+            self.whole = true; // the texture was not written
+            self.dirty.clear();
         }
         let _ = frame.Close();
-        Ok(true)
+        Ok(Some(if inside { change } else { Change::WHOLE }))
+    }
+
+    /// A view of a pool surface, or `None` where the surface is to be copied: on the CPU path, or when it
+    /// cannot be sampled.
+    fn view(
+        &mut self,
+        gpu: &Gpu,
+        tex: &ID3D11Texture2D,
+        desc: &D3D11_TEXTURE2D_DESC,
+    ) -> Option<ID3D11ShaderResourceView> {
+        let sampled = desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0;
+        if self.cpu
+            || !sampled
+            || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            || desc.SampleDesc.Count != 1
+            || desc.ArraySize != 1
+        {
+            return None;
+        }
+        if let Some((_, view)) = self.views.iter().find(|(t, _)| t.as_raw() == tex.as_raw()) {
+            return Some(view.clone());
+        }
+        let mut view = None;
+        unsafe { gpu.dev.CreateShaderResourceView(tex, None, Some(&mut view)) }.ok()?;
+        let view = view?;
+        if self.views.len() >= 2 * BUFFERS as usize {
+            self.views.clear();
+        }
+        self.views.push((tex.clone(), view.clone()));
+        Some(view)
     }
 }
 
+/// Helper threads that are still closing a capture; the tests check that none pile up.
+pub(super) static HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        if let Some(frame) = self.held.take() {
+            let _ = frame.Close();
+        }
+        // StopCapture once never answered (ALPC wait inside Close); a bounded wait keeps the recording
+        // thread free. The pool closes first (as OBS does; it is in-process) so that a hung session.Close
+        // no longer keeps the pool's GPU buffers. shortcut: a hung Close still leaves its helper thread,
+        // the session (so the border) and the item behind until exit; upgrade if one is ever seen.
+        let (session, pool) = (self.session.clone(), self.pool.clone());
+        let (done, closed) = std::sync::mpsc::channel();
+        HELPERS.fetch_add(1, Relaxed);
+        std::thread::spawn(move || {
+            let _ = pool.Close();
+            let _ = session.Close();
+            HELPERS.fetch_sub(1, Relaxed);
+            let _ = done.send(());
+        });
+        let _ = closed.recv_timeout(std::time::Duration::from_secs(2));
     }
 }

@@ -53,6 +53,12 @@ system --+-> Mixer (media timeline) -> AAC/Opus -------------------------+
   graphics driver is given 60 s to return and continues in a second file, as does a stream whose parameters change. A full disk, a closed window or
   a driver that stays away end the recording; the file is completed in every case, at the latest 5 s after
   the stop even if a driver hangs.
+- **Pointer log (opt-in).** Settings -> "Save pointer movement and clicks next to the recording" writes `name.pointer.csv`
+  beside the recording, sampled in the video loop. The format is documented in `crates/engine/src/pointer.rs`: media-time
+  ms (pauses not counted), output-video pixels after crop and scale, one row per change of position or of the left or right
+  button. Windows reads GetCursorPos and GetAsyncKeyState, X11 XQueryPointer; Wayland offers no pointer position to a
+  recorder, so there the file holds the header and sizes only. macOS code is written but has not been compiled. Cut writes the
+  matching part of the log; rename and delete follow the recording.
 - **Silence.** Packets that hold only digital silence are replaced with a 6-byte one (`audio::Silence`), which saves
   58 MB per hour while system audio is recorded and nothing plays.
 - **Audio position.** Audio packets are numbered from media time 0 and the file exists before the first of them,

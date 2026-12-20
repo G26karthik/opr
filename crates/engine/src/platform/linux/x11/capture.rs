@@ -23,7 +23,6 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-/// More damaged rectangles than this are read as their bounding box.
 const MAX_RECTS: usize = 16;
 
 enum Area {
@@ -35,7 +34,8 @@ enum Area {
 
 /// The cursor as last drawn into the picture.
 struct Cursor {
-    serial: u32,
+    /// Offset of the pointer position inside the sprite.
+    hot: (i32, i32),
     /// Top left of the sprite in picture coordinates, which may lie outside.
     at: (i32, i32),
     w: usize,
@@ -60,10 +60,14 @@ pub struct Capture {
     /// Receives the damage that `damage_subtract` takes.
     parts: xfixes::Region,
     cursor: Option<Cursor>,
+    /// The XFixes cursor image changed since `cursor` was fetched.
+    cursor_changed: bool,
     show_cursor: bool,
     /// BGRA, `rect.w * 4` bytes per row.
     frame: Vec<u8>,
     scratch: Vec<u8>,
+    /// Damage taken from the server by `damaged`, kept to reuse its memory.
+    changed: Vec<Rect>,
     /// Changed since the last lent frame; ignored while `all` is set.
     dirty: Vec<Rect>,
     all: bool,
@@ -118,6 +122,7 @@ impl Capture {
         let (damage, parts) = (conn.generate_id().map_err(fail)?, conn.generate_id().map_err(fail)?);
         conn.damage_create(damage, root, damage::ReportLevel::NON_EMPTY).map_err(fail)?;
         conn.xfixes_create_region(parts, &[]).map_err(fail)?;
+        conn.xfixes_select_cursor_input(root, xfixes::CursorNotifyMask::DISPLAY_CURSOR).map_err(fail)?;
         conn.sync().map_err(fail)?;
 
         Ok(Self {
@@ -131,9 +136,11 @@ impl Capture {
             damage,
             parts,
             cursor: None,
+            cursor_changed: false,
             show_cursor: request.cursor,
             frame: vec![0; rect.w as usize * rect.h as usize * 4],
             scratch: Vec::new(),
+            changed: Vec::new(),
             dirty: Vec::new(),
             all: true,
         })
@@ -159,28 +166,29 @@ impl Capture {
         Ok(true)
     }
 
-    /// Takes the damage since the last call, in picture coordinates, and empties the event queue.
-    fn damaged(&mut self) -> Result<Option<Vec<Rect>>> {
+    /// Takes the damage since the last call into `changed`, in picture coordinates, and empties
+    /// the event queue.
+    fn damaged(&mut self) -> Result<()> {
+        self.changed.clear();
         let mut seen = false;
         while let Some(event) = self.conn.poll_for_event().map_err(|_| Error::SourceClosed)? {
-            seen |= matches!(event, Event::DamageNotify(_));
+            match event {
+                Event::DamageNotify(_) => seen = true,
+                Event::XfixesCursorNotify(_) => self.cursor_changed = true,
+                _ => {}
+            }
         }
         if !seen {
-            return Ok(None);
+            return Ok(());
         }
         self.conn.damage_subtract(self.damage, x11rb::NONE, self.parts).map_err(fail)?;
         let region = self.conn.xfixes_fetch_region(self.parts).map_err(fail)?.reply().map_err(fail)?;
-        let mut rects: Vec<Rect> = region
-            .rectangles
-            .iter()
-            .filter_map(|r| {
-                to_picture(self.rect, Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() })
-            })
-            .collect();
-        if rects.len() > MAX_RECTS {
-            rects = vec![Rect::bounds(&rects)];
-        }
-        Ok(Some(rects))
+        let picture = self.rect;
+        self.changed.extend(region.rectangles.iter().filter_map(|r| {
+            to_picture(picture, Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() })
+        }));
+        limit(&mut self.changed);
+        Ok(())
     }
 
     /// Copies `area` (picture coordinates) from the screen into the picture.
@@ -206,19 +214,28 @@ impl Capture {
         Ok(())
     }
 
-    /// The cursor's sprite and position, if either differs from what is drawn.
+    /// The cursor's sprite and position, if either differs from what is drawn. The sprite is
+    /// fetched only when the server says it changed; the position is a much smaller request.
     fn cursor_moved(&mut self) -> Result<bool> {
-        let image = self.conn.xfixes_get_cursor_image().map_err(fail)?.reply().map_err(fail)?;
-        let at = (
-            i32::from(image.x) - i32::from(image.xhot) - self.rect.x,
-            i32::from(image.y) - i32::from(image.yhot) - self.rect.y,
-        );
-        if self.cursor.as_ref().is_some_and(|c| c.serial == image.cursor_serial && c.at == at) {
+        let fetch = self.cursor.is_none() || self.cursor_changed;
+        let (x, y) = if fetch {
+            let image = self.conn.xfixes_get_cursor_image().map_err(fail)?.reply().map_err(fail)?;
+            let under = self.cursor.take().and_then(|c| c.under);
+            let sprite = (image.cursor_image.iter()).flat_map(|px| px.to_le_bytes()).collect();
+            let hot = (image.xhot.into(), image.yhot.into());
+            self.cursor = Some(Cursor { hot, at: (0, 0), w: image.width.into(), sprite, under });
+            self.cursor_changed = false;
+            (image.x, image.y)
+        } else {
+            let pointer = self.conn.query_pointer(self.root).map_err(fail)?.reply().map_err(fail)?;
+            (pointer.root_x, pointer.root_y)
+        };
+        let cursor = self.cursor.as_mut().expect("the cursor was fetched above or before");
+        let at = (i32::from(x) - cursor.hot.0 - self.rect.x, i32::from(y) - cursor.hot.1 - self.rect.y);
+        if !fetch && cursor.at == at {
             return Ok(false);
         }
-        let under = self.cursor.take().and_then(|c| c.under);
-        let sprite = (image.cursor_image.iter()).flat_map(|px| px.to_le_bytes()).collect();
-        self.cursor = Some(Cursor { serial: image.cursor_serial, at, w: image.width.into(), sprite, under });
+        cursor.at = at;
         Ok(true)
     }
 
@@ -255,12 +272,11 @@ impl CpuCapture for Capture {
         if !self.follow()? {
             return Ok(false);
         }
-        let damage = self.damaged()?;
+        self.damaged()?;
         // A moved or changed cursor, or damage under it, means drawing it anew after the grab.
         let moved = self.show_cursor && self.cursor_moved()?;
-        let covered = |c: &Cursor| {
-            c.under.as_ref().is_some_and(|(a, _)| damage.iter().flatten().any(|d| a.intersect(*d).is_some()))
-        };
+        let covered =
+            |c: &Cursor| c.under.as_ref().is_some_and(|(a, _)| self.changed.iter().any(|d| a.intersect(*d).is_some()));
         let redraw = self.show_cursor && (self.all || moved || self.cursor.as_ref().is_some_and(covered));
         if redraw {
             self.erase_cursor();
@@ -269,8 +285,8 @@ impl CpuCapture for Capture {
             self.dirty.clear();
             self.grab(Rect { x: 0, y: 0, w: self.rect.w, h: self.rect.h })?;
         } else {
-            for r in damage.into_iter().flatten() {
-                self.grab(r)?;
+            for i in 0..self.changed.len() {
+                self.grab(self.changed[i])?;
             }
         }
         if redraw {
@@ -323,6 +339,15 @@ pub(super) fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id
     Ok((rect.w > 0 && rect.h > 0).then_some(rect))
 }
 
+/// More than `MAX_RECTS` rectangles are read as their bounding box.
+fn limit(rects: &mut Vec<Rect>) {
+    if rects.len() > MAX_RECTS {
+        let all = Rect::bounds(rects);
+        rects.clear();
+        rects.push(all);
+    }
+}
+
 /// `r` limited to the screen and to `within`, if any.
 fn clip(r: Rect, screen: (u32, u32), within: Option<Rect>) -> Rect {
     let bound = within.unwrap_or(Rect { x: 0, y: 0, w: screen.0, h: screen.1 });
@@ -347,6 +372,17 @@ fn blend(dst: &mut [u8], src: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_damaged_rectangles_become_their_bounding_box() {
+        let one = |i: i32| Rect { x: i * 10, y: i, w: 5, h: 5 };
+        let mut few: Vec<Rect> = (0..MAX_RECTS as i32).map(one).collect();
+        limit(&mut few);
+        assert_eq!(few.len(), MAX_RECTS);
+        let mut many: Vec<Rect> = (0..=MAX_RECTS as i32).map(one).collect();
+        limit(&mut many);
+        assert_eq!(many, [Rect { x: 0, y: 0, w: 165, h: 21 }]);
+    }
 
     #[test]
     fn the_cursor_blend_is_premultiplied_over_the_picture() {

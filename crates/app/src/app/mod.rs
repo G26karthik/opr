@@ -21,6 +21,7 @@ use crate::{
 use opr_engine::{
     frame::Image,
     platform::{Display, Quality, Resolution, Source},
+    video::VideoCodec,
 };
 use slint::{
     ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
@@ -122,6 +123,8 @@ fn rgba(image: &Image) -> SharedPixelBuffer<Rgba8Pixel> {
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let dir = settings::config_dir();
+    #[cfg(target_os = "linux")]
+    opr_engine::platform::keep_portal_choice(dir.join("portal-token"));
     let app = Rc::new(App {
         ui: MainWindow::new()?,
         toolbar: Toolbar::new()?,
@@ -193,6 +196,9 @@ impl App {
             }
         }
         self.apply_shortcuts();
+        if portal {
+            self.desktop_shortcuts();
+        }
         if let Err(e) = opr_engine::platform::check_media() {
             self.notice(&format!(
                 "Recording is not possible: {e}. Install the Media Feature Pack from Windows optional features."
@@ -264,6 +270,8 @@ impl App {
     fn push_recording(&self, s: &Settings) {
         let st = self.state();
         st.set_quality(quality_index(s.quality));
+        st.set_av1_available(opr_engine::platform::av1_available());
+        st.set_av1(s.codec == VideoCodec::Av1);
         if let Quality::Custom(strength) = s.quality {
             st.set_strength(f32::from(strength));
         }
@@ -295,6 +303,13 @@ impl App {
         st.set_folder_short(files::short_path(&self.folder()).into());
         st.set_cursor(s.cursor);
         st.set_countdown(s.countdown);
+        st.set_separate_audio(s.separate_audio);
+        st.set_reduce_echo(s.reduce_echo);
+        st.set_pointer(s.pointer);
+        st.set_click_zoom(s.click_zoom);
+        st.set_camera_file(s.camera_file);
+        st.set_desktop_shortcuts(s.desktop_shortcuts);
+        st.set_replay(s.replay);
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
             BORDER_COLORS.iter().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).collect::<Vec<_>>(),
@@ -409,6 +424,17 @@ impl App {
                 self.update(|s| s.fps = fps);
             }
             Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
+            Field::SeparateAudio => self.update(|s| s.separate_audio = st.get_separate_audio()),
+            Field::Codec => self.update(|s| s.codec = if st.get_av1() { VideoCodec::Av1 } else { VideoCodec::H264 }),
+            Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
+            Field::Pointer => self.update(|s| s.pointer = st.get_pointer()),
+            Field::ClickZoom => self.update(|s| s.click_zoom = st.get_click_zoom()),
+            Field::CameraFile => self.update(|s| s.camera_file = st.get_camera_file()),
+            Field::DesktopShortcuts => {
+                self.update(|s| s.desktop_shortcuts = st.get_desktop_shortcuts());
+                self.desktop_shortcuts();
+            }
+            Field::Replay => self.update(|s| s.replay = st.get_replay()),
             Field::Countdown => self.update(|s| s.countdown = st.get_countdown()),
             Field::Mirror => self.restyle(|l| l.mirror = st.get_mirror()),
             Field::Border => {

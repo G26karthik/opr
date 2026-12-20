@@ -1,0 +1,40 @@
+# Building, packaging and tests
+
+You need Rust 1.95 or later (`rustup`, edition 2024; the toolchain is pinned in `rust-toolchain.toml`).
+
+- Windows: the Visual Studio C++ build tools (MSVC).
+- macOS: the Xcode command line tools.
+- Linux (Ubuntu 24.04; the PipeWire headers of 22.04 are too old): `sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`
+
+```text
+cargo build --release -p opr
+```
+
+The program is `target/release/opr` (`opr.exe` on Windows). Build outside OneDrive or another synced folder: sync
+clients slow the build down.
+
+On macOS make the bundle (below) and start that: the bare program records other programs without a bundle as silence.
+
+## Release files
+
+- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 0.1.3 -Arch x64 -OutDir dist`
+- macOS: `sh packaging/macos/bundle.sh target/release/opr 0.1.3 arm64 dist`
+- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 0.1.3 x86_64 dist`
+
+The Linux AppImage explains which libraries it leaves to the system. Releases themselves: [PUBLISHING.md](PUBLISHING.md).
+
+## Tests
+
+```text
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+On Linux, run the tests under a virtual X server: `xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace` (not in WSL as it is: WSLg
+keeps `/tmp/.X11-unix` read-only, so the X11 tests fail to connect). Tests that decode a recording need `ffmpeg`. Some tests need
+a live PipeWire source or a tone to play; they are skipped unless their environment variable is set (see the
+test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.
+
+To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
+To regenerate the third-party licence list, install `cargo-about` 0.9.3 (with `--features cli`) and run
+`cargo about generate -c packaging/about.toml -o THIRD-PARTY-LICENSES.md packaging/third-party.hbs`.

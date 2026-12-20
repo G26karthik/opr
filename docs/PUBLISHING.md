@@ -1,7 +1,7 @@
 # Publishing OPR: checks, codec terms and the public beta
 
 Status on 2026-12-18: the repository is public; v0.1.0 is published as a pre-release with the Windows and
-macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed a draft) (owner decision, section 4).
+macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed an unpublished draft, deleted 2026-12-19; its tag stays) (owner decision, section 4).
 
 ## Direction (owner, 2026-12-14)
 
@@ -51,7 +51,7 @@ user agrees, checked against a pinned SHA-256, and can be turned off in Settings
 provided by Cisco Systems, Inc." and Cisco's licence text are shown there (verified terms:
 docs/research/codec-licensing.md section 6). Cisco's cover is for its own binary only, so the Linux download
 no longer needs withholding for encoder code; what remains is the owner's view on the AVC patent notice for
-the downloaded binary and the Opus-in-MP4 sharing caveat (README, known limitations).
+the downloaded binary and the Opus-in-MP4 sharing caveat (README, docs/KNOWN-LIMITATIONS.md).
 
 Pool terms, Cisco's binary conditions and the options (A–D) are in docs/research/codec-licensing.md.
 
@@ -67,10 +67,22 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 - To publish: owner reviews the draft, then publishes by hand. Since v0.1.2 the workflow uploads the
   Linux AppImages with the other files.
 
-## 6. Remaining before public
+## 6. Releasing and rolling back
+
+1. Merge `dev` into `main` by pull request once CI is green on it.
+2. Set the version in `Cargo.toml`, add it to `CHANGELOG.md`, tag `vX.Y.Z` on `main` and push the tag.
+   The release workflow runs CI again on the tag, builds six downloads and opens a draft.
+3. Download one file per platform from the draft, check it against SHA256SUMS and record a short clip.
+4. Publish the draft by hand.
+
+Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it
+and leaves the previous release the newest; keep its tag. Fix on `dev` and release the next patch
+version. Never move or delete a published tag.
+
+## 7. Remaining before public
 
 1. Done 2026-12-15: history secrets scan and large-blob scan (sections 1–2).
-2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.2 (v0.1.1 stayed a draft).
+2. Done 2026-12-17: owner decision on Linux codec distribution (section 4): publish from v0.1.2 (v0.1.1 stayed a draft; the draft was deleted 2026-12-19, its tag kept).
 3. `cargo deny check` and a full CI run on the exact commit to be tagged.
-4. GitHub repository settings: no secrets, branch protection unchanged, draft release reviewed.
+4. GitHub repository settings: no secrets; `main` takes pull requests only, with the CI checks required; `dev` cannot be force-pushed or deleted; merged branches are deleted automatically.
 5. The user-facing checklist and bug-report text: docs/USER-TESTS.md.

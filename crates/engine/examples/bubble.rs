@@ -174,6 +174,7 @@ mod driver {
                 fps: 30,
                 cursor: false,
                 software: false,
+                codec: Default::default(),
             };
             let config = Config {
                 output: self.out.clone().into(),
@@ -187,6 +188,10 @@ mod driver {
                 microphone: None,
                 system_audio: None,
                 aac: Box::new(platform::aac_encoder),
+                separate_audio: false,
+                replay: Duration::ZERO,
+                pointer: None,
+                camera_file: false,
                 cancel: Default::default(),
             };
             *self.recorder.lock().unwrap() = Some(Recorder::start(config).expect("recording starts"));

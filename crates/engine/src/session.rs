@@ -7,16 +7,21 @@
 use crate::{
     Error, Result,
     audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
-    camera::{CameraLayout, CameraRenderer},
+    camera::{CameraFeed, CameraLayout, CameraRenderer},
+    frame::PixelFormat,
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform::{self, Quality},
+    pointer::Pointer,
+    replay::{Clip, Ring},
     schedule::Scheduler,
+    soft::SoftwarePath,
     timeline::{SECOND, Timeline},
-    video::{Camera, VideoPacket, VideoPath},
+    video::{Camera, CameraFrame, Change, Nv12Encoder, VideoPacket, VideoPath, merge},
+    zoom::Zoom,
 };
 use std::{
     cell::Cell,
-    fs,
+    fs, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -41,7 +46,7 @@ const WRITER_QUEUE: usize = 256;
 
 pub type OpenVideo = Box<dyn Fn() -> Result<Box<dyn VideoPath>> + Send>;
 pub type OpenAudio = Box<dyn Fn() -> Result<Box<dyn AudioInput>> + Send>;
-pub type OpenAac = Box<dyn FnOnce(u32) -> Result<Box<dyn AacEncoder>> + Send>;
+pub type OpenAac = Box<dyn Fn(u32) -> Result<Box<dyn AacEncoder>> + Send>;
 
 /// Everything a recording needs. Devices come as factories, because each is opened on the thread
 /// that uses it and is reopened there after a failure.
@@ -59,8 +64,29 @@ pub struct Config {
     pub microphone: Option<OpenAudio>,
     pub system_audio: Option<OpenAudio>,
     pub aac: OpenAac,
+    /// Besides the mix (track 1), writes the microphone and the system sound as tracks of their own.
+    pub separate_audio: bool,
+    /// Keeps track of this much of the latest video and sound in the recording file for [`Recorder::save_replay`]; zero is off.
+    pub replay: Duration,
+    /// Follows the pointer: for a log, click zoom or both. A log that cannot be written is dropped with a warning
+    /// and the recording goes on.
+    pub pointer: Option<PointerUse>,
+    /// Writes the camera alone to `<name>.camera.mp4` instead of onto the screen. A camera file that cannot be
+    /// written is dropped with a warning and the screen recording goes on.
+    pub camera_file: bool,
     /// Set it to give up a start that is still under way: a device may take long to open, or never answer.
     pub cancel: Arc<AtomicBool>,
+}
+
+/// What the pointer is followed for.
+#[derive(Clone, Debug)]
+pub struct PointerUse {
+    /// What the video captures.
+    pub source: platform::Source,
+    /// Writes the pointer next to the output as `<name>.pointer.csv` (see [`crate::pointer`]).
+    pub log: bool,
+    /// Zooms in where the left button is pressed (see [`crate::zoom`]); only paths that can crop do.
+    pub zoom: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,6 +101,8 @@ pub struct Status {
     pub level: f32,
     /// The capture and encoding backend in use.
     pub backend: String,
+    /// The encoder of the separate camera file, empty while there is none.
+    pub camera_backend: String,
     /// The latest problem that did not stop the recording.
     pub warning: Option<String>,
     pub finished: bool,
@@ -94,7 +122,10 @@ struct Shared {
     timeline: Mutex<Option<Timeline>>,
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
+    camera_backend: Mutex<String>,
     warning: Mutex<Option<String>>,
+    /// `None` when the replay is off, so that the writer takes no lock for it.
+    replay: Option<Mutex<Ring>>,
 }
 
 impl Shared {
@@ -126,12 +157,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Recorder {
     shared: Arc<Shared>,
     writer: Option<JoinHandle<Result<Vec<PathBuf>>>>,
+    camera: Option<JoinHandle<()>>,
+    /// The pointer log and camera file that did not exist before this start: the ones it may have created.
+    aux: Vec<PathBuf>,
 }
 
 pub struct Recording {
     /// Usually one file. The video continues in further files if the capture had to be restarted
     /// midway, for example after a graphics driver reset.
     pub files: Vec<PathBuf>,
+    /// The pointer log and the camera file this recording created. The recording owns exactly these besides
+    /// `files`; a file of the same name that was there before the start is not listed and never touched.
+    pub aux: Vec<PathBuf>,
     /// Why the recording may be shorter or poorer than expected.
     pub warning: Option<String>,
 }
@@ -151,6 +188,10 @@ impl Recorder {
             microphone,
             system_audio,
             aac,
+            separate_audio,
+            replay,
+            pointer,
+            camera_file,
             cancel,
         } = config;
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
@@ -159,22 +200,42 @@ impl Recorder {
         if Vec::<u8>::new().try_reserve_exact(112 << 20).is_err() {
             return Err(Error::platform("Starting the recording", "not enough memory to record"));
         }
+        let pointer_file = pointer.as_ref().filter(|p| p.log).map(|_| output.with_extension("pointer.csv"));
+        let pointer = pointer.map(|p| (p, pointer_file.clone()));
+        let camera_file =
+            camera.as_ref().filter(|_| camera_file).map(|c| (c.clone(), output.with_extension("camera.mp4")));
+        let camera = camera.filter(|_| camera_file.is_none());
+        // Both are created with create_new, so a name taken before the start stays untouched and is not ours.
+        // shortcut: a program that creates one of these names during the start is counted as ours; upgrade if
+        // another program ever writes next to a recording.
+        let aux: Vec<PathBuf> = pointer_file
+            .iter()
+            .chain(camera_file.iter().map(|(_, path)| path))
+            .filter(|path| !path.exists())
+            .cloned()
+            .collect();
         let bitrate = crate::audio::bitrate(quality, audio_bitrate);
         let begin = platform::now() + countdown.as_nanos() as i64;
-        let shared = Arc::new(Shared { layout: Mutex::new((1, layout)), ..Default::default() });
+        let ring = (!replay.is_zero()).then(|| Ring::new(replay));
+        let shared =
+            Arc::new(Shared { layout: Mutex::new((1, layout)), replay: ring.map(Mutex::new), ..Default::default() });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         // Each thread reports once; a thread that dies without a report shows as a closed channel.
         let has_audio = microphone.is_some() || system_audio.is_some();
         let audio = has_audio.then(|| {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
-            spawn("audio", move || record_audio(&shared, microphone, system_audio, aac, bitrate, &packets, ready));
+            spawn("audio", move || {
+                record_audio(&shared, microphone, system_audio, aac, (separate_audio, bitrate), &packets, ready)
+            });
             opened
         });
         let (ready, opened) = sync_channel(1);
         {
             let (shared, ready) = (shared.clone(), ready.clone());
-            spawn("video", move || record_video(&shared, &video, camera, (quality, fps), begin, &packets, ready));
+            spawn("video", move || {
+                record_video(&shared, &video, camera, (quality, fps), (begin, pointer), &packets, ready)
+            });
         }
         let writer = {
             let shared = shared.clone();
@@ -185,7 +246,20 @@ impl Recorder {
                 result
             })
         };
-        let recorder = Self { shared, writer: Some(writer) };
+        let camera_thread = camera_file.clone().map(|(camera, path)| {
+            let shared = shared.clone();
+            spawn("camera", move || {
+                record_camera(
+                    &shared,
+                    camera,
+                    &path,
+                    (quality, fps),
+                    &|size| platform::camera_encoder(size, fps),
+                    &platform::free_space,
+                )
+            })
+        });
+        let recorder = Self { shared, writer: Some(writer), camera: camera_thread, aux };
         // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
         let started = audio
             .map_or(Ok(()), |audio| report(&audio, &cancel, Error::DeviceLost("audio device")))
@@ -193,7 +267,8 @@ impl Recorder {
             .and_then(|()| report(&opened, &cancel, Error::SourceClosed));
         if let Err(e) = started {
             // Ends the threads. A cancelled start may have written something already.
-            for file in recorder.stop().map(|r| r.files).unwrap_or_default() {
+            let created = recorder.aux.clone();
+            for file in recorder.stop().map(|r| r.files).unwrap_or_default().into_iter().chain(created) {
                 let _ = fs::remove_file(file);
             }
             return Err(e);
@@ -228,17 +303,40 @@ impl Recorder {
             paused,
             level: f32::from_bits(s.level.swap(0, Relaxed)),
             backend: lock(&s.backend).clone(),
+            camera_backend: lock(&s.camera_backend).clone(),
             warning: lock(&s.warning).clone(),
             finished: s.finished.load(Relaxed),
         }
+    }
+
+    /// Writes the last seconds of the recording to a new file at `path`; the recording goes on meanwhile.
+    /// The disk write happens on the calling thread. The audio trails the clock by about 0.25 s, so the
+    /// clip's last quarter second has no sound.
+    pub fn save_replay(&self, path: &Path) -> Result<()> {
+        self.replay_clip()?.save(path)
+    }
+
+    /// The last seconds as they are now, cheap to take; `Clip::save` can then run on another thread.
+    pub fn replay_clip(&self) -> Result<Clip> {
+        let ring = self.shared.replay.as_ref();
+        lock(ring.ok_or_else(|| Error::platform("Saving the replay", "the replay buffer is off"))?).clip()
     }
 
     /// Ends the recording and finishes the file.
     pub fn stop(mut self) -> Result<Recording> {
         self.shared.end();
         let writer = self.writer.take().expect("stop runs once");
-        let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")))?;
-        Ok(Recording { files, warning: lock(&self.shared.warning).take() })
+        let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")));
+        match self.camera.take().map(|camera| join_within(camera, CAMERA_END)) {
+            Some(Some(Err(_))) => self.shared.warn(&Error::platform("The camera file", "internal error")),
+            Some(None) => {
+                self.shared.warn(&Error::platform("The camera file", "it did not finish in time and may be incomplete"))
+            }
+            _ => {}
+        }
+        let files = files?;
+        let aux = mem::take(&mut self.aux).into_iter().filter(|path| path.exists()).collect();
+        Ok(Recording { files, aux, warning: lock(&self.shared.warning).take() })
     }
 }
 
@@ -248,6 +346,9 @@ impl Drop for Recorder {
         self.shared.end();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
+        }
+        if let Some(camera) = self.camera.take() {
+            join_within(camera, CAMERA_END);
         }
     }
 }
@@ -271,12 +372,23 @@ fn spawn<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) 
 enum Packet {
     /// Sent before the first packet of each kind. Video starts again, with the media time from
     /// which it continues, when the capture had to be reopened.
-    AudioStart(AudioTrack),
+    AudioStart(Vec<AudioTrack>),
     VideoStart(VideoTrack, i64),
     Video(VideoPacket),
-    Audio(Vec<u8>),
+    /// The track's index, then one encoded packet.
+    Audio(usize, Vec<u8>),
     AudioEnd,
     VideoEnd,
+}
+
+/// One audio track: a mix of some of the sources, with its own encoder.
+struct Lane {
+    mixer: Mixer,
+    encoder: Box<dyn AacEncoder>,
+    silence: Silence,
+    /// Takes only the microphone (true) or only the system sound (false); `None` takes both.
+    only: Option<bool>,
+    encoded: Vec<Vec<u8>>,
 }
 
 fn record_audio(
@@ -284,12 +396,15 @@ fn record_audio(
     microphone: Option<OpenAudio>,
     system_audio: Option<OpenAudio>,
     aac: OpenAac,
-    bitrate: u32,
+    (separate, bitrate): (bool, u32),
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
     let mut sources = Vec::new();
-    let mut encoder = {
+    // Track 1 is always the full mix; the others only help where the two differ.
+    let (mut lanes, mut tracks) = (Vec::new(), Vec::new());
+    {
+        let separate = separate && microphone.is_some() && system_audio.is_some();
         let opened = (|| {
             if let Some(open) = microphone {
                 sources.push(Source { input: Some(open()?), open, microphone: true, retry_at: 0 });
@@ -299,10 +414,24 @@ fn record_audio(
                 let input = open().inspect_err(|e| shared.warn(e)).ok();
                 sources.push(Source { input, open, microphone: false, retry_at: 0 });
             }
-            aac(bitrate)
+            let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
+            for only in wanted {
+                let encoder = aac(bitrate)?;
+                let (config, priming) = encoder.config();
+                let codec = encoder.codec();
+                tracks.push(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec });
+                lanes.push(Lane {
+                    mixer: Mixer::new(sources.len()),
+                    encoder,
+                    silence: Silence::new(priming, codec),
+                    only,
+                    encoded: Vec::new(),
+                });
+            }
+            Ok(())
         })();
         match opened {
-            Ok(encoder) => encoder,
+            Ok(()) => {}
             // A missing codec library (Linux) is no reason to lose the video: say so and record without sound.
             Err(e @ Error::Unsupported(_)) => {
                 shared.warn(&Error::platform("Recording sound", format!("{e}. The recording has no sound.")));
@@ -315,45 +444,57 @@ fn record_audio(
                 return;
             }
         }
-    };
+    }
     platform::prioritize_thread();
-    let (config, priming) = encoder.config();
-    let codec = encoder.codec();
-    let frame = codec.frame();
-    let _ =
-        packets.send(Packet::AudioStart(AudioTrack { rate: RATE, channels: CHANNELS as u16, config, priming, codec }));
+    let frame = tracks[0].codec.frame();
+    let _ = packets.send(Packet::AudioStart(tracks));
     let _ = ready.send(Ok(()));
 
-    let mut mixer = Mixer::new(sources.len());
     let mut block = vec![0.0; frame * CHANNELS];
-    let mut encoded = Vec::new();
-    let mut silence = Silence::new(priming, codec);
+    let mut batches: Vec<Vec<Vec<u8>>> = vec![Vec::new(); lanes.len()]; // reused by every tick
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
         for (i, source) in sources.iter_mut().enumerate() {
-            if source.microphone {
-                mixer.set_gain(i, if shared.muted.load(Relaxed) { 0.0 } else { 1.0 });
+            let microphone = source.microphone;
+            let gain = if microphone && shared.muted.load(Relaxed) { 0.0 } else { 1.0 };
+            for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
+                lane.mixer.set_gain(i, gain);
             }
-            source.read(shared, |media_time, samples| mixer.push(i, media_time, samples));
+            source.read(shared, |media_time, samples| {
+                for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
+                    lane.mixer.push(i, media_time, samples);
+                }
+            });
         }
         // At the end, one more packet covers the last incomplete one.
         let margin = if stopping { frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
         let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
-        while mixer.pull(until, &mut block) {
-            silence.block(&block);
-            if let Err(e) = encoder.encode(&block, &mut encoded) {
+        for lane in &mut lanes {
+            while lane.mixer.pull(until, &mut block) {
+                lane.silence.block(&block);
+                if let Err(e) = lane.encoder.encode(&block, &mut lane.encoded) {
+                    shared.warn(&e);
+                    let _ = packets.send(Packet::AudioEnd);
+                    return;
+                }
+            }
+            if stopping && let Err(e) = lane.encoder.finish(&mut lane.encoded) {
                 shared.warn(&e);
-                let _ = packets.send(Packet::AudioEnd);
-                return;
             }
         }
-        if stopping && let Err(e) = encoder.finish(&mut encoded) {
-            shared.warn(&e);
+        // Interleaved, so that the writer sees the tracks advance together when it switches files.
+        for (batch, lane) in batches.iter_mut().zip(&mut lanes) {
+            batch.clear();
+            batch.extend(lane.encoded.drain(..).map(|p| lane.silence.packet(p)));
         }
-        for packet in encoded.drain(..) {
-            if packets.send(Packet::Audio(silence.packet(packet))).is_err() {
-                return;
+        for k in 0..batches.iter().map(Vec::len).max().unwrap_or(0) {
+            for (track, batch) in batches.iter_mut().enumerate() {
+                if let Some(packet) = batch.get_mut(k)
+                    && packets.send(Packet::Audio(track, mem::take(packet))).is_err()
+                {
+                    return;
+                }
             }
         }
         if stopping {
@@ -404,14 +545,24 @@ fn record_video(
     open: &OpenVideo,
     camera: Option<Arc<dyn Camera>>,
     (quality, fps): (Quality, u32),
-    begin: i64,
+    (begin, pointer): (i64, Option<(PointerUse, Option<PathBuf>)>),
     packets: &SyncSender<Packet>,
     ready: SyncSender<Result<()>>,
 ) {
     platform::prioritize_thread();
     let _awake = platform::keep_awake();
-    let mut video =
-        VideoLoop { shared, camera, packets, quality, fps, start: 0, last_pts: -1, delivered: Cell::new(false) };
+    let mut video = VideoLoop {
+        shared,
+        camera,
+        packets,
+        quality,
+        fps,
+        start: 0,
+        last_pts: -1,
+        delivered: Cell::new(false),
+        pointer: None,
+        zoom: None,
+    };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
         Ok(path) => path,
         Err(e) => {
@@ -429,6 +580,10 @@ fn record_video(
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+    if let Some((use_, file)) = pointer {
+        video.zoom = use_.zoom.then(Zoom::default);
+        video.pointer = Pointer::create(file.as_deref(), use_.source).inspect_err(|e| shared.warn(e)).ok();
+    }
     let mut failing_since = platform::now();
     while let Err(e) = video.run(path.as_mut())
         && !matches!(e, Error::SourceClosed)
@@ -445,6 +600,9 @@ fn record_video(
             Err(_) => break,
         };
         video.start = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    }
+    if let Some(Err(e)) = video.pointer.take().map(Pointer::finish) {
+        shared.warn(&e);
     }
     shared.end();
     let _ = packets.send(Packet::VideoEnd);
@@ -472,7 +630,7 @@ fn open_and_wait(shared: &Shared, open: &OpenVideo, timeout: i64) -> Result<Box<
 fn first_picture(shared: &Shared, mut path: Box<dyn VideoPath>) -> Result<Box<dyn VideoPath>> {
     let deadline = platform::now() + OPEN_TIMEOUT;
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
-        if path.update()? {
+        if path.update()?.is_some() {
             *lock(&shared.backend) = path.name();
             return Ok(path);
         }
@@ -492,6 +650,9 @@ struct VideoLoop<'a> {
     last_pts: i64,
     /// The current path has encoded something.
     delivered: Cell<bool>,
+    /// Its log stops after a write error: the log must never cost the video.
+    pointer: Option<Pointer>,
+    zoom: Option<Zoom>,
 }
 
 impl VideoLoop<'_> {
@@ -499,7 +660,14 @@ impl VideoLoop<'_> {
     fn run(&mut self, path: &mut dyn VideoPath) -> Result<()> {
         let (shared, step) = (self.shared, SECOND / self.fps as i64);
         let (w, h) = path.size();
-        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h }, self.start));
+        let _ = self.packets.send(Packet::VideoStart(VideoTrack { w, h, codec: path.codec() }, self.start));
+        let started = self.start / 1_000_000;
+        if let Some(Err(e)) = self.pointer.as_mut().map(|p| p.size(started, (w, h))) {
+            shared.warn(&e);
+        }
+        if let Some(zoom) = &self.zoom {
+            path.set_view(zoom.view()); // a reopened path starts with the whole picture
+        }
         let (packets, delivered) = (self.packets, &self.delivered);
         let spent = Cell::new(0);
         let mut sink = |p: VideoPacket| {
@@ -511,13 +679,14 @@ impl VideoLoop<'_> {
         let mut renderer = CameraRenderer::new((w, h));
         let (mut layout_version, mut camera_version) = (0, 0);
         let mut layers = Vec::new();
-        let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps);
-        let mut changed = true;
+        let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps).viewed_at(path.display_scale());
+        // The camera changes almost every frame; only screen changes hold back the sharp pass.
+        let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
         let mut wait = 0;
         while !shared.stop.load(Relaxed) {
             thread::sleep(Duration::from_nanos(wait as u64));
             wait = step / POLLS;
-            changed |= path.update()?;
+            changed = merge(changed, path.update()?);
             if let Some(camera) = &self.camera {
                 let (version, layout) = &*lock(&shared.layout);
                 let moved = *version != layout_version;
@@ -536,35 +705,219 @@ impl VideoLoop<'_> {
                         camera_version = version;
                         layers.extend(renderer.render(&frame.view()));
                     }
-                    changed |= had_layer || !layers.is_empty();
+                    if moved || layers.is_empty() {
+                        if had_layer || !layers.is_empty() {
+                            changed = Some(Change::WHOLE);
+                        }
+                    } else {
+                        camera_changed = true;
+                    }
                 }
             }
 
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
-                changed = true; // show the present state right after a pause
+                changed = Some(Change::WHOLE); // show the present state right after a pause
                 continue;
             };
+            let t_ms = pts / 1_000_000;
+            match self.pointer.as_mut().map(|p| p.sample(t_ms, (w, h))) {
+                Some(Err(e)) => shared.warn(&e),
+                Some(Ok(Some((x, y, buttons))))
+                    if let Some(zoom) = &mut self.zoom
+                        && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons)
+                        && path.set_view(view) =>
+                {
+                    changed = Some(Change::WHOLE);
+                }
+                _ => {}
+            }
             if pts <= self.last_pts {
                 continue;
             }
-            if let Some(hint) = scheduler.tick(pts, changed) {
+            if let Some(hint) = scheduler.tick(pts, changed, camera_changed) {
                 let begin = platform::now();
                 path.encode(&layers, pts, hint, &mut sink)?;
                 let busy = platform::now() - begin;
                 shared.dropped.fetch_add((busy / step) as u64, Relaxed);
                 wait = wait.max(scheduler.rest(pts) - busy);
                 scheduler.spent(spent.take());
-                shared.frames.fetch_add(1, Relaxed);
+                // Once a second: a path that falls back mid-recording (DMA-BUF to memory) changes its name.
+                if shared.frames.fetch_add(1, Relaxed) % self.fps as u64 == 0 {
+                    *lock(&shared.backend) = path.name();
+                }
                 self.last_pts = pts;
-                changed = false;
+                (changed, camera_changed) = (None, false);
             }
         }
         path.finish(&mut sink)
     }
 }
 
+/// Records the camera alone into a file of its own, on the screen recording's clock. The file starts with the
+/// first camera picture after the clock has begun; its first frame shows at that media time.
+///
+/// Whatever ends the file, it is finished and the reason goes to `shared.warn`; the screen recording is never ended
+/// from here. A camera that stops delivering keeps the file open and its last picture on show until pictures return.
+// shortcut: an encoder failure ends the camera file for good (the screen file continues in a new one), a camera that
+// returns in another size is fitted into the first, and the replay holds the screen only.
+fn record_camera(
+    shared: &Shared,
+    camera: Arc<dyn Camera>,
+    path: &Path,
+    quality_fps: (Quality, u32),
+    open_encoder: &dyn Fn((u32, u32)) -> Result<Box<dyn Nv12Encoder>>,
+    free_space: &dyn Fn(&Path) -> Option<u64>,
+) {
+    if let Err(e) = write_camera(shared, camera, path, quality_fps, open_encoder, free_space) {
+        shared.warn(&Error::platform("The camera file", e));
+    }
+}
+
+/// The camera as its own file sees it: black while the layout is hidden, so that hiding the camera removes it from
+/// this file as it does from the screen. The picture number carries the state, so that a change shows at once.
+struct Blackout {
+    camera: Arc<dyn Camera>,
+    hidden: AtomicBool,
+    black: Arc<CameraFrame>,
+}
+
+impl Camera for Blackout {
+    fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+        let (version, picture) = self.camera.latest()?;
+        let hidden = self.hidden.load(Relaxed);
+        Some((version << 1 | hidden as u64, if hidden { self.black.clone() } else { picture }))
+    }
+}
+
+fn write_camera(
+    shared: &Shared,
+    camera: Arc<dyn Camera>,
+    path: &Path,
+    (quality, fps): (Quality, u32),
+    open_encoder: &dyn Fn((u32, u32)) -> Result<Box<dyn Nv12Encoder>>,
+    free_space: &dyn Fn(&Path) -> Option<u64>,
+) -> Result<()> {
+    let deadline = platform::now() + OPEN_TIMEOUT;
+    let (w, h) = loop {
+        if shared.stop.load(Relaxed) {
+            return Ok(());
+        }
+        if let Some((_, f)) = camera.latest() {
+            break ((f.w & !1).max(2), (f.h & !1).max(2));
+        }
+        if platform::now() > deadline {
+            return Err(Error::DeviceLost("camera"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let encoder = open_encoder((w, h))?;
+    *lock(&shared.camera_backend) = encoder.name();
+    let black = Arc::new(CameraFrame {
+        format: PixelFormat::Bgra,
+        w,
+        h,
+        stride: w as usize * 4,
+        data: vec![0; w as usize * h as usize * 4],
+    });
+    let camera = Arc::new(Blackout { camera, hidden: AtomicBool::new(false), black });
+    let mut video = SoftwarePath::new(CameraFeed::new(camera.clone(), (w, h)), encoder, w, h);
+    let track = VideoTrack { w, h, codec: video.codec() };
+    let mut mp4 = None;
+    let spent = Cell::new(0);
+    let mut sink = |p: VideoPacket| {
+        spent.set(spent.get() + p.data.len());
+        let file = match &mut mp4 {
+            Some(file) => file,
+            None => mp4.insert(Mp4Writer::create(path, track, Vec::new())?),
+        };
+        file.video(&p)
+    };
+    let step = SECOND / fps as i64;
+    let mut scheduler = Scheduler::camera_file(quality, (w, h), fps);
+    let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
+    let (mut check_space_at, mut picture_at, mut silent) = (0, platform::now(), false);
+    let mut run = || -> Result<()> {
+        while !shared.stop.load(Relaxed) {
+            thread::sleep(Duration::from_nanos(wait as u64));
+            wait = step / POLLS;
+            let now = platform::now();
+            if !has_room(path, &mut check_space_at, now, free_space) {
+                shared.warn(&Error::platform(
+                    "The camera file",
+                    "the disk is nearly full, so it ends here; the screen recording goes on",
+                ));
+                break;
+            }
+            let hidden = !lock(&shared.layout).1.visible;
+            camera.hidden.store(hidden, Relaxed);
+            let picture = video.update()?;
+            if picture.is_some() {
+                (picture_at, silent) = (now, false);
+            } else if !silent && now - picture_at > CAMERA_SILENCE {
+                silent = true; // once per interruption
+                let why = "no pictures arrive (unplugged or used by another application); the file continues when they return";
+                shared.warn(&Error::platform("The camera", why));
+            }
+            changed = merge(changed, picture);
+            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
+            // Nothing before the first picture: the file starts with it.
+            if pts <= last || (last == i64::MIN && changed.is_none()) {
+                continue;
+            }
+            // Hidden since the picture was taken: it is not written; the next round takes a black one.
+            if !hidden && !lock(&shared.layout).1.visible {
+                continue;
+            }
+            if let Some(hint) = scheduler.tick(pts, changed, false) {
+                let begin = platform::now();
+                video.encode(&[], pts, hint, &mut sink)?;
+                wait = wait.max(scheduler.rest(pts) - (platform::now() - begin));
+                scheduler.spent(spent.take());
+                (changed, last) = (None, pts);
+            }
+        }
+        video.finish(&mut sink)
+    };
+    let result = run();
+    let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    match mp4 {
+        Some(file) => result.and(file.finish(duration)),
+        None => result,
+    }
+}
+
 /// Keeps enough room to write the index and to leave the system usable.
 const MIN_FREE_SPACE: u64 = 200 << 20;
+
+/// How long a camera may deliver no new picture before it counts as interrupted. A camera that works delivers
+/// at least a few a second even in the dark, and `Latest` hides a picture after 2 s, so 3 s means a real gap.
+const CAMERA_SILENCE: i64 = 3 * SECOND;
+
+/// Whether the volume of `path` has room to go on. It looks at most every 5 s: `next` is the time of the next look.
+fn has_room(path: &Path, next: &mut i64, now: i64, free_space: &dyn Fn(&Path) -> Option<u64>) -> bool {
+    if now < *next {
+        return true;
+    }
+    *next = now + 5 * SECOND;
+    free_space(path).is_none_or(|free| free >= MIN_FREE_SPACE)
+}
+
+/// How long stopping waits for the camera file to finish. Its encoder may hang in a driver; the screen file must not wait
+/// for it. A camera file left behind is finished by its thread later or, if the application ends first, stays without an
+/// index.
+const CAMERA_END: Duration = Duration::from_secs(10);
+
+/// Joins `thread` if it ends within `limit`; otherwise leaves it running and returns None.
+fn join_within<T>(thread: JoinHandle<T>, limit: Duration) -> Option<thread::Result<T>> {
+    let begin = std::time::Instant::now();
+    while !thread.is_finished() {
+        if begin.elapsed() > limit {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Some(thread.join())
+}
 
 /// One output file.
 struct Part {
@@ -585,8 +938,8 @@ struct Writer<'a> {
     part: Option<Part>,
     /// The previous part, until the audio that belongs to it has arrived: audio runs later than video.
     closing: Option<Part>,
-    audio: Option<AudioTrack>,
-    audio_packets: i64,
+    audio: Vec<AudioTrack>,
+    audio_packets: Vec<i64>,
     audio_running: bool,
     video_running: bool,
     check_space_at: i64,
@@ -601,8 +954,8 @@ impl<'a> Writer<'a> {
             files: Vec::new(),
             part: None,
             closing: None,
-            audio: None,
-            audio_packets: 0,
+            audio: Vec::new(),
+            audio_packets: Vec::new(),
             audio_running: has_audio,
             video_running: true,
             check_space_at: 0,
@@ -647,7 +1000,13 @@ impl<'a> Writer<'a> {
 
     fn write(&mut self, packet: Packet) -> Result<()> {
         match packet {
-            Packet::AudioStart(track) => self.audio = Some(track),
+            Packet::AudioStart(tracks) => {
+                self.audio_packets = vec![0; tracks.len()];
+                if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
+                    ring.set_audio(tracks.clone());
+                }
+                self.audio = tracks;
+            }
             Packet::AudioEnd => {
                 self.audio_running = false;
                 self.close_previous()?;
@@ -666,20 +1025,30 @@ impl<'a> Writer<'a> {
                     written => written?,
                 }
                 part.empty = false;
+                if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
+                    ring.video(start, packet.key);
+                    ring.flushed(&mut part.mp4);
+                }
             }
-            Packet::Audio(data) => {
-                let track = self.audio.as_ref().expect("AudioStart comes first");
-                let time = (self.audio_packets * track.codec.frame() as i64 - track.priming as i64) * SECOND
+            Packet::Audio(index, data) => {
+                let track = &self.audio[index]; // AudioStart comes first
+                let time = (self.audio_packets[index] * track.codec.frame() as i64 - track.priming as i64) * SECOND
                     / track.rate as i64;
-                self.audio_packets += 1;
+                self.audio_packets[index] += 1;
                 if self.part.as_ref().is_some_and(|p| time >= p.start) {
                     self.close_previous()?;
                 }
                 // Before the first video there is no file yet; that audio precedes the recording. Nor does sound belong
                 // to a file that begins after it: it was played while the video had failed.
                 let current = self.part.as_mut().filter(|p| p.start == 0 || time >= p.start);
+                let late = self.closing.is_some();
                 if let Some(part) = self.closing.as_mut().or(current) {
-                    part.mp4.audio(&data)?;
+                    part.mp4.audio(index, &data)?;
+                    // The replay holds the current stream only, not the tail of the previous file.
+                    if let (false, Some(mut ring)) = (late, self.shared.replay.as_ref().map(lock)) {
+                        ring.audio(index, time);
+                        ring.flushed(&mut part.mp4);
+                    }
                 }
             }
         }
@@ -692,14 +1061,19 @@ impl<'a> Writer<'a> {
             self.close_previous()?;
             self.closing = self.part.take();
         }
-        let audio = self.audio.as_ref().map(|a| AudioTrack {
-            config: a.config.clone(),
-            // The encoder delay exists only at the start of the stream.
-            priming: if start == 0 { a.priming } else { 0 },
-            ..*a
-        });
+        let audio = (self.audio.iter())
+            .map(|a| AudioTrack {
+                config: a.config.clone(),
+                // The encoder delay exists only at the start of the stream.
+                priming: if start == 0 { a.priming } else { 0 },
+                ..*a
+            })
+            .collect();
         let path = part_path(self.output, self.files.len());
-        self.part = Some(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
+        let part = self.part.insert(Part { mp4: Mp4Writer::create(&path, track, audio)?, track, start, empty: true });
+        if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
+            ring.begin(track, &mut part.mp4);
+        }
         self.files.push(path);
         if let Some(ready) = self.ready.take() {
             let _ = ready.send(Ok(()));
@@ -724,13 +1098,10 @@ impl<'a> Writer<'a> {
     }
 
     fn check_space(&mut self, now: i64) -> Result<()> {
-        if now < self.check_space_at {
-            return Ok(());
-        }
-        self.check_space_at = now + 5 * SECOND;
-        match platform::free_space(self.output) {
-            Some(free) if free < MIN_FREE_SPACE => Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into()),
-            _ => Ok(()),
+        if has_room(self.output, &mut self.check_space_at, now, &platform::free_space) {
+            Ok(())
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
         }
     }
 }
@@ -748,15 +1119,15 @@ fn part_path(output: &Path, index: usize) -> PathBuf {
 mod tests {
     use super::*;
     use crate::{
-        frame::Layer,
-        video::{FrameHint, PacketSink},
+        frame::{Layer, Nv12, PixelFormat},
+        video::{CameraFrame, FrameHint, Latest, PacketSink},
     };
 
     struct Ready;
 
     impl VideoPath for Ready {
-        fn update(&mut self) -> Result<bool> {
-            Ok(true)
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
         }
         fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
             unreachable!()
@@ -781,5 +1152,244 @@ mod tests {
             Ok(Box::new(Ready))
         });
         assert!(open_and_wait(&Shared::default(), &open, timeout).is_ok());
+    }
+
+    const H264: &[u8] = include_bytes!("../tests/data/video.h264");
+
+    /// The fixture's first picture with its parameter sets, valid for any camera size.
+    fn key_frame() -> Vec<u8> {
+        let starts = (0..H264.len() - 4).filter(|&i| H264[i..i + 3] == [0, 0, 1]);
+        let slice = starts.filter(|&i| matches!(H264[i + 3] & 31, 1 | 5)).nth(1).unwrap();
+        H264[..slice].to_vec()
+    }
+
+    struct Webcam(Latest);
+
+    impl Camera for Webcam {
+        fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+            self.0.get()
+        }
+    }
+
+    fn picture() -> Arc<CameraFrame> {
+        Arc::new(CameraFrame { format: PixelFormat::Bgra, w: 16, h: 16, stride: 64, data: vec![200; 16 * 64] })
+    }
+
+    /// Writes the fixture's picture for every frame, and fails at frame `fail_at`.
+    struct Fixture {
+        fail_at: usize,
+        times: Arc<Mutex<Vec<i64>>>,
+        /// The first luma byte of every frame, parallel to `times`: the camera pictures are one flat grey.
+        lumas: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Nv12Encoder for Fixture {
+        fn encode(&mut self, picture: &Nv12, pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+            let mut times = lock(&self.times);
+            if times.len() == self.fail_at {
+                return Err(Error::platform("The encoder", "broke"));
+            }
+            times.push(pts);
+            lock(&self.lumas).push(picture.data[0]);
+            sink(VideoPacket { pts, key: true, data: key_frame() })
+        }
+
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+
+        fn name(&self) -> String {
+            "fixture".into()
+        }
+    }
+
+    /// A camera file being written on a running clock: the shared state, the media time of every frame, the thread.
+    struct Run {
+        shared: Arc<Shared>,
+        camera: Arc<Webcam>,
+        times: Arc<Mutex<Vec<i64>>>,
+        lumas: Arc<Mutex<Vec<u8>>>,
+        thread: JoinHandle<()>,
+        path: PathBuf,
+    }
+
+    fn run(name: &str, fail_at: usize, free: impl Fn(&Path) -> Option<u64> + Send + 'static) -> Run {
+        let dir = std::env::temp_dir().join(format!("opr-camera-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.camera.mp4");
+        let shared = Arc::new(Shared::default());
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        let camera = Arc::new(Webcam(Latest::default()));
+        camera.0.publish(picture());
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let lumas = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (shared, camera, times, lumas, path) =
+                (shared.clone(), camera.clone(), times.clone(), lumas.clone(), path.clone());
+            let open = move |_| {
+                Ok(Box::new(Fixture { fail_at, times: times.clone(), lumas: lumas.clone() }) as Box<dyn Nv12Encoder>)
+            };
+            thread::spawn(move || record_camera(&shared, camera, &path, (Quality::Automatic, 30), &open, &free))
+        };
+        Run { shared, camera, times, lumas, thread, path }
+    }
+
+    fn until(done: impl Fn() -> bool) {
+        let begin = std::time::Instant::now();
+        while !done() && begin.elapsed() < Duration::from_secs(30) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(done(), "timed out");
+    }
+
+    fn warning(shared: &Shared) -> Option<String> {
+        lock(&shared.warning).take()
+    }
+
+    #[test]
+    fn a_hung_thread_is_left_behind_after_the_limit() {
+        let (_keep, hang) = std::sync::mpsc::channel::<()>();
+        let hung = thread::spawn(move || {
+            let _ = hang.recv();
+        });
+        let begin = std::time::Instant::now();
+        assert!(join_within(hung, Duration::from_millis(200)).is_none());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        assert_eq!(join_within(thread::spawn(|| 7), Duration::from_secs(5)).unwrap().unwrap(), 7);
+    }
+
+    #[test]
+    fn a_full_disk_ends_the_camera_file_complete_and_leaves_the_recording_running() {
+        let low = Arc::new(AtomicBool::new(false));
+        let free = {
+            let low = low.clone();
+            move |_: &Path| Some(if low.load(Relaxed) { MIN_FREE_SPACE - 1 } else { u64::MAX })
+        };
+        let run = run("full", usize::MAX, free);
+        until(|| lock(&run.times).len() >= 3);
+        low.store(true, Relaxed);
+        run.thread.join().unwrap(); // ends by itself at the next look, at most 5 s later
+        assert!(!run.shared.stop.load(Relaxed), "the recording goes on");
+        assert!(warning(&run.shared).unwrap().contains("disk"));
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+
+    #[test]
+    fn a_camera_that_stops_keeps_its_file_open_warns_once_and_continues_when_pictures_return() {
+        let run = run("gap", usize::MAX, |_| Some(u64::MAX));
+        until(|| lock(&run.times).len() >= 3);
+        run.camera.0.clear();
+        until(|| lock(&run.shared.warning).is_some());
+        assert!(warning(&run.shared).unwrap().contains("camera"));
+        thread::sleep(Duration::from_millis(1200));
+        assert!(warning(&run.shared).is_none(), "one warning per interruption");
+        assert!(!run.thread.is_finished(), "the file stays open");
+        run.camera.0.publish(picture());
+        let back = run.shared.clock(|t, now| t.media_time(now)).flatten().unwrap();
+        until(|| lock(&run.times).last().is_some_and(|&t| t > back));
+        run.shared.end();
+        run.thread.join().unwrap();
+        assert!(lock(&run.times).windows(2).all(|w| w[0] < w[1]), "time never runs backwards");
+        assert!(warning(&run.shared).is_none());
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+
+    #[test]
+    fn the_camera_files_encoder_is_named_for_the_status() {
+        let run = run("name", usize::MAX, |_| Some(u64::MAX));
+        until(|| !lock(&run.shared.camera_backend).is_empty());
+        assert_eq!(*lock(&run.shared.camera_backend), "fixture");
+        run.shared.end();
+        run.thread.join().unwrap();
+    }
+
+    #[test]
+    fn an_encoder_error_still_finishes_the_camera_file_and_is_reported() {
+        let run = run("encoder", 3, |_| Some(u64::MAX));
+        run.thread.join().unwrap();
+        assert!(!run.shared.stop.load(Relaxed), "the recording goes on");
+        assert!(warning(&run.shared).unwrap().contains("broke"));
+        assert_eq!(lock(&run.times).len(), 3);
+        assert!(!crate::mp4::recover(&run.path).unwrap(), "the file is complete");
+    }
+    #[test]
+    fn a_hidden_camera_is_black_in_its_file_which_keeps_its_length_and_cadence() {
+        let run = run("hidden", usize::MAX, |_| Some(u64::MAX));
+        let media = || run.shared.clock(|t, now| t.media_time(now)).flatten().unwrap();
+        let set = |visible: bool| {
+            let mut layout = lock(&run.shared.layout);
+            *layout = (layout.0 + 1, CameraLayout { visible, ..CameraLayout::default() });
+        };
+        // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second.
+        let deliver = |ms: u64| {
+            for _ in 0..ms / 33 {
+                run.camera.0.publish(picture());
+                thread::sleep(Duration::from_millis(33));
+            }
+        };
+        deliver(300);
+        set(false);
+        let hidden_at = media();
+        deliver(700);
+        set(true);
+        let shown_at = media();
+        deliver(700);
+        run.shared.end();
+        run.thread.join().unwrap();
+        let (times, lumas) = (lock(&run.times).clone(), lock(&run.lumas).clone());
+        let frames: Vec<(i64, u8)> = times.iter().copied().zip(lumas.iter().copied()).collect();
+        let hidden: Vec<_> = frames.iter().filter(|(t, _)| *t > hidden_at && *t <= shown_at).collect();
+        assert!(hidden.len() >= 5, "the file keeps its frame rate while hidden: {}", hidden.len());
+        assert!(hidden.iter().all(|(_, y)| *y < 20), "no camera pixel after hiding: {lumas:?}");
+        assert!(frames.iter().any(|(t, y)| *t > shown_at + SECOND / 10 && *y > 100), "pictures resume when shown");
+        assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < SECOND / 4), "an even cadence: {times:?}");
+    }
+
+    /// A path that falls back to the CPU after its third frame, as the DMA-BUF path does, and stops the run at frame 70.
+    struct FallsBack(Arc<Shared>, usize);
+
+    impl VideoPath for FallsBack {
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
+        }
+        fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            self.1 += 1;
+            if self.1 == 70 {
+                self.0.stop.store(true, Relaxed);
+            }
+            Ok(())
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            if self.1 < 3 { "gpu".into() } else { "cpu".into() }
+        }
+    }
+
+    #[test]
+    fn the_reported_backend_follows_a_fallback_during_the_recording() {
+        let shared = Arc::new(Shared::default());
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        *lock(&shared.backend) = "gpu".into();
+        let (packets, _rx) = std::sync::mpsc::sync_channel(1000);
+        let mut video = VideoLoop {
+            shared: &shared,
+            camera: None,
+            packets: &packets,
+            quality: Quality::Automatic,
+            fps: 60,
+            start: 0,
+            last_pts: -1,
+            delivered: Cell::new(false),
+            pointer: None,
+            zoom: None,
+        };
+        video.run(&mut FallsBack(shared.clone(), 0)).unwrap();
+        assert_eq!(*lock(&shared.backend), "cpu");
     }
 }

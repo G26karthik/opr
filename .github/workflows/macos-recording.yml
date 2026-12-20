@@ -70,6 +70,13 @@ jobs:
         run: |
           cargo test --release --workspace --locked
           cargo clippy --release --workspace --all-targets --locked -- -D warnings
+      - name: The unit of the changed rectangles ScreenCaptureKit lists
+        if: "!cancelled()"
+        run: |
+          ffplay -v error -window_title OPR-TEST -f lavfi testsrc2=size=960x540:rate=30 2> /dev/null &
+          sleep 3
+          cargo test --release --locked -p opr-engine --lib -- --ignored --nocapture listed_rect_units
+          kill %1
       - name: Record
         if: "!cancelled()"
         run: bash packaging/macos/check.sh out

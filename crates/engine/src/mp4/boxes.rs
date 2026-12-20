@@ -15,8 +15,15 @@ const NON_KEY: u32 = 0x0101_0000;
 const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
 pub enum Kind {
-    Video { w: u16, h: u16 },
-    Audio { priming: u32 },
+    /// `skip`: media time at which playback starts, after the key frame a cut starts from.
+    Video {
+        w: u16,
+        h: u16,
+        skip: u32,
+    },
+    Audio {
+        priming: u32,
+    },
 }
 
 /// A track as the init segment describes it. `entry` is the complete sample entry box.
@@ -66,18 +73,23 @@ fn time(o: &mut Vec<u8>, long: bool, v: u64) {
     }
 }
 
-fn rescale(v: u64, from: u32, to: u32) -> u64 {
+pub(super) fn rescale(v: u64, from: u32, to: u32) -> u64 {
     let scaled = (u128::from(v) * u128::from(to) + u128::from(from) / 2) / u128::from(from.max(1));
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
+/// The compatible brand that names the video codec of a file.
+const BRANDS: [&[u8; 4]; 2] = [b"avc1", b"av01"];
+
 /// ftyp and the reserved box, which makes the file recognisable as ours.
-fn preamble() -> Vec<u8> {
+fn preamble(brand: &[u8; 4]) -> Vec<u8> {
     let mut o = Vec::new();
     bx(&mut o, b"ftyp", |o| {
         o.extend_from_slice(b"isom");
         put(o, &[0x200]);
-        o.extend_from_slice(b"isomiso5avc1mp41");
+        o.extend_from_slice(b"isomiso5");
+        o.extend_from_slice(brand);
+        o.extend_from_slice(b"mp41");
     });
     bx(&mut o, b"free", |o| o.extend_from_slice(&MAGIC));
     o
@@ -85,17 +97,18 @@ fn preamble() -> Vec<u8> {
 
 /// Everything a player needs to read the fragments that follow.
 pub fn header(tracks: &[Track]) -> Vec<u8> {
-    [preamble(), moov(tracks, None)].concat()
+    let av1 = tracks.first().is_some_and(|t| t.entry.get(4..8) == Some(b"av01"));
+    [preamble(BRANDS[usize::from(av1)]), moov(tracks, None)].concat()
 }
 
 /// True if `b` starts like a file that finish has not completed.
 pub fn is_unfinished(b: &[u8]) -> bool {
-    b.starts_with(&preamble())
+    BRANDS.iter().any(|brand| b.starts_with(&preamble(brand)))
 }
 
 /// True if `b` starts like a file that finish has completed.
 pub fn is_finished(b: &[u8]) -> bool {
-    b.get(..FTYP_LEN as usize) == preamble().get(..FTYP_LEN as usize)
+    BRANDS.iter().any(|brand| b.get(..FTYP_LEN as usize) == preamble(brand).get(..FTYP_LEN as usize))
         && b.get(FTYP_LEN as usize + 4..).is_some_and(|r| r.starts_with(b"mdat"))
 }
 
@@ -144,36 +157,46 @@ fn moov(tracks: &[Track], fin: Option<(&[&Samples], u64)>) -> Vec<u8> {
 }
 
 fn trak(o: &mut Vec<u8>, t: &Track, (s, movie_ticks): (&Samples, u64)) {
-    // Video starts at 0 and plays all its samples. Audio skips the encoder delay and ends with the video.
-    let (track_ticks, priming) = match t.kind {
-        Kind::Video { .. } => (rescale(s.ticks, t.scale, MOVIE_SCALE), None),
+    // Video plays from `skip` to its end. Audio skips the encoder delay and ends with the video.
+    let (track_ticks, edit) = match t.kind {
+        Kind::Video { skip, .. } => {
+            (rescale(s.ticks.saturating_sub(u64::from(skip)), t.scale, MOVIE_SCALE), (skip > 0).then_some(skip))
+        }
         Kind::Audio { priming } => {
             let own = rescale(s.ticks.saturating_sub(u64::from(priming)), t.scale, MOVIE_SCALE);
             (own.min(movie_ticks), Some(priming))
         }
     };
-    let (video, name, handler) = match t.kind {
-        Kind::Video { w, h } => (Some((w, h)), "Video", b"vide"),
-        Kind::Audio { .. } => (None, "Audio", b"soun"),
+    // Track 2 is the one players play; the rest are listed in the movie but not enabled, and share its alternate group.
+    let (video, handler) = match t.kind {
+        Kind::Video { w, h, .. } => (Some((w, h)), b"vide"),
+        Kind::Audio { .. } => (None, b"soun"),
     };
+    let name = match (video, t.id) {
+        (Some(_), _) => "Video",
+        (_, 2) => "Audio",
+        (_, 3) => "Microphone",
+        _ => "System audio",
+    };
+    let flags = if t.id > 2 { 2 } else { 3 };
     bx(o, b"trak", |o| {
         let long = track_ticks > u64::from(u32::MAX);
-        full(o, b"tkhd", u32::from(long) << 24 | 3, |o| {
+        full(o, b"tkhd", u32::from(long) << 24 | flags, |o| {
             time(o, long, 0);
             time(o, long, 0);
             put(o, &[t.id, 0]);
             time(o, long, track_ticks);
-            put(o, &[0, 0, 0, if video.is_some() { 0 } else { 0x0100_0000 }]);
+            put(o, &[0, 0, if video.is_some() { 0 } else { 1 }, if video.is_some() { 0 } else { 0x0100_0000 }]);
             put(o, &MATRIX);
             let (w, h) = video.unwrap_or((0, 0));
             put(o, &[u32::from(w) << 16, u32::from(h) << 16]);
         });
-        if let Some(priming) = priming {
+        if let Some(media_time) = edit {
             bx(o, b"edts", |o| {
                 full(o, b"elst", u32::from(long) << 24, |o| {
                     put(o, &[1]);
                     time(o, long, track_ticks);
-                    time(o, long, u64::from(priming));
+                    time(o, long, u64::from(media_time));
                     put(o, &[0x10000]);
                 });
             });
@@ -281,19 +304,44 @@ pub fn moof(seq: u32, runs: &[Run]) -> Vec<u8> {
 }
 
 pub fn avc1(w: u16, h: u16, avcc: &[u8]) -> Vec<u8> {
+    visual(b"avc1", b"avcC", (w, h), None, avcc)
+}
+
+/// `av1c` is the body of the `av1C` box. An encoder that codes more lines than the track shows (the AMD
+/// one codes 1080 as 1082) gets a clean aperture box that crops them off again.
+pub fn av01(w: u16, h: u16, coded: (u16, u16), av1c: &[u8]) -> Vec<u8> {
+    let crop = (coded.0 >= w && coded.1 >= h && coded != (w, h)).then_some(coded);
+    visual(b"av01", b"av1C", (w, h), crop, av1c)
+}
+
+/// `coded` is the size of the pictures when it is larger than `shown`, the size the track shows.
+fn visual(
+    kind: &[u8; 4],
+    config_kind: &[u8; 4],
+    shown: (u16, u16),
+    coded: Option<(u16, u16)>,
+    config: &[u8],
+) -> Vec<u8> {
+    let (w, h) = coded.unwrap_or(shown);
     let mut o = Vec::new();
-    bx(&mut o, b"avc1", |o| {
+    bx(&mut o, kind, |o| {
         put(o, &[0, 1, 0, 0, 0, 0]);
         put(o, &[u32::from(w) << 16 | u32::from(h), 0x0048_0000, 0x0048_0000, 0]);
         o.extend_from_slice(&1u16.to_be_bytes());
         o.extend_from_slice(&[0; 32]);
         put(o, &[0x0018_ffff]);
-        bx(o, b"avcC", |o| o.extend_from_slice(avcc));
+        bx(o, config_kind, |o| o.extend_from_slice(config));
         // BT.709 primaries, transfer and matrix, limited range.
         bx(o, b"colr", |o| {
             o.extend_from_slice(b"nclx");
             o.extend_from_slice(&[0, 1, 0, 1, 0, 1, 0]);
         });
+        if coded.is_some() {
+            // Width and height, then the offset of the centre, as fractions: the extra lines are cut from the end.
+            let off = |shown: u16, coded: u16| (i32::from(shown) - i32::from(coded)) as u32;
+            let (sw, sh) = (u32::from(shown.0), u32::from(shown.1));
+            bx(o, b"clap", |o| put(o, &[sw, 1, sh, 1, off(shown.0, w), 2, off(shown.1, h), 2]));
+        }
         bx(o, b"pasp", |o| put(o, &[1, 1]));
     });
     o
@@ -339,6 +387,18 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn av01_crops_rows_the_encoder_added() {
+        let has_clap = |e: &[u8]| e.windows(4).position(|w| w == b"clap");
+        let exact = av01(1280, 720, (1280, 720), &[]);
+        assert!(has_clap(&exact).is_none());
+        let padded = av01(1920, 1080, (1920, 1082), &[]);
+        assert_eq!(&padded[32..36], &[7, 0x80, 4, 0x3a], "the entry gives the coded size");
+        let at = has_clap(&padded).unwrap() + 4;
+        let clap: Vec<i32> = padded[at..at + 32].chunks(4).map(|c| i32::from_be_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(clap, [1920, 1, 1080, 1, 0, 2, -2, 2]);
+    }
+
     fn find<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         let mut at = 0;
         while at + 8 <= buf.len() {
@@ -365,7 +425,8 @@ mod tests {
 
     #[test]
     fn offsets_beyond_4_gib_switch_to_co64() {
-        let track = Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w: 2, h: 2 }, entry: avc1(2, 2, &[]) };
+        let track =
+            Track { id: 1, scale: MOVIE_SCALE, kind: Kind::Video { w: 2, h: 2, skip: 0 }, entry: avc1(2, 2, &[]) };
         let mut s = Samples::default();
         s.push(Sample { size: 5, dur: 1, key: true });
         s.chunks = vec![(40, 1)];
