@@ -145,14 +145,44 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
 - At 3840x2160 (`dev` only; v0.1.2 cannot encode this size offline), AMD / software: still document 54 / 60, desktop work
   347 / 440, fast motion 7854 / 10101, camera over the screen 10215 / 10637 kbit/s. Encoder time per picture 4.7 to
   17.0 ms (AMD) and 15.4 to 19.6 ms (software, under the other program's load); at 1080p 2.3 to 6.8 and 4.9 to 7.4 ms.
-- 60 frames per second on AMD (Radeon 780M, 1280x720, the engine's frame-rate test, a synthetic scene): `dev` before
-  `7ac3f9c` reached 32.8, because the encoder's low-latency mode made it return one picture every 23 to 27 ms. Without it,
-  60 held in 3 of 3 runs and the offline sizes above moved by at most +0.7 %. v0.1.2 has the same setting; its test does
-  not check the rate in a debug build, and earlier runs of it reached 31.2.
+- 60 frames per second on AMD (Radeon 780M, 1280x720, the engine's frame-rate test, a synthetic scene, debug build): with
+  the encoder's low-latency mode, as in v0.1.2 and in `dev` before `7ac3f9c`, the test held 60 on an idle computer but
+  fell to 32.8 under heavy load, and to 39.2 and 38.8 in 2 of 9 runs with all 16 threads busy, because the encoder then
+  returned one picture every 23 to 27 ms. Without it, 60 held in 9 of 9 such runs, and the offline sizes above moved by
+  at most +0.7 %. Its cost is in the next section.
+
+## 60 frames per second, `dev` against v0.1.2
+
+Measured on 20 December 2026, same laptop and method as the section above, at 60 frames per second: `dev` (`795dbc6`)
+against v0.1.2, Automatic quality on the hardware path, three runs of 15 seconds per scene, the other project's program
+running again. The reports name `795dbc6` for both; the v0.1.2 runs used binaries built from its tag. Pictures are the
+scene's distinct pictures present / missing / repeated; "video engine" is the time the GPU's video encoder was busy.
+Medians, `dev` / v0.1.2:
+
+| Scene | kbit/s | Pictures | Processor, % of one thread | Memory MB | Video engine % |
+|---|---|---|---|---|---|
+| Still document | 46 / 46 | 29/0/0 in both | 4.8 / 2.4 | 148 / 123 | 0.9 / 0.5 |
+| Typing code | 59 / 59 | 87/0/0 in both | 5.0 / 3.4 | 149 / 117 | 3.6 / 1.5 |
+| Slides | 347 / 347 | 52/0/13 in both | 3.5 / 3.0 | 146 / 116 | 2.7 / 1.2 |
+| Scrolling a page | 786 / 790 | 194/0/10 in both | 5.4 / 3.1 | 148 / 117 | 9.6 / 3.9 |
+| Desktop work | 212 / 208 | 466/4/4 in both | 8.5 / 6.7 | 147 / 118 | 20.1 / 7.8 |
+| Fast motion | 3422 / 3461 | 885/6/3 / 887/4/0 | 14.0 / 12.2 | 149 / 117 | 39.3 / 15.3 |
+
+- Sharpness of edges is the same in every scene. Start 0.17 s against 0.15 to 0.16 s; finishing 0.04 to 0.06 s in both.
+- High quality, fast motion / desktop work: 6405 / 6489 and 267 / 264 kbit/s, processor 13.2 / 10.3 and 9.4 / 6.0,
+  video engine 39.1 / 15.5 and 20.7 / 7.8, sharpness equal. In fast motion `dev` missed 12 of 900 pictures in the
+  median run against 4; in the interleaved runs below it missed 3 to 4, the same as with low-latency mode on.
+- Where the extra cost comes from: `dev` with and without `7ac3f9c`, interleaved (two rounds of two runs, fast motion,
+  desktop work and still document at 30, fast motion at high quality at 60). Bit rate, pictures and sharpness were
+  identical. Without low-latency mode the processor rose by 1.5 to 3 % of one thread (fast motion 8.5 to 9.1 against
+  5.8 to 7.2 at 30, 13.8 to 14.8 against 11.2 to 12.1 at 60), memory by about 7 MB (148 to 150 against 140 to 143) and
+  video engine time 2.5 times (fast motion 20 against 7.7 % at 30, 39 against 15.5 % at 60). So most of the processor
+  gap and all of the video engine gap to v0.1.2 are this setting, kept for the frame rate under load above; about
+  21 MB of the memory are the long-term references. Battery use was not measured.
 
 ## Not measured
 
-Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second, 4K, battery use, long
+Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
 recordings of the competitors, and any recorder on macOS. On Linux there is only a check that recording keeps up:
 see [PROGRESS](PROGRESS.md).
 

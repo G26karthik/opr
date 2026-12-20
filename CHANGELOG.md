@@ -2,9 +2,9 @@
 
 Notable changes per release. Releases are betas and the builds are not code-signed.
 
-## Unreleased (on `dev`)
+## 0.1.3 (release candidate on `dev`, not released)
 
-Not yet released; details and measurements are in docs/PROGRESS.md.
+Not yet released; details and measurements are in docs/PROGRESS.md and docs/BENCHMARKS.md.
 
 - Recording: per-frame change information from every capture, so a still screen costs less; files are
   synced to disk every 10 seconds.
@@ -13,7 +13,9 @@ Not yet released; details and measurements are in docs/PROGRESS.md.
   click zoom that follows the pointer, and an optional pointer log.
 - Windows: capture reads the system's capture surface without a copy; optional AV1 on supported GPUs;
   optional microphone echo reduction; long-term references and camera region quality on hardware H.264,
-  and long-term references on AMD hardware AV1; stopping a window capture no longer waits forever on close.
+  and long-term references on AMD hardware AV1; stopping a window capture no longer waits forever on close;
+  60 frames a second on AMD hardware H.264 holds when the processor is busy (with low-latency mode a
+  720p60 test fell to 33 to 39); this costs about 2 % of one thread and 7 MB.
 - Linux: Wayland DMA-BUF capture straight into VA-API; NVENC long-term references; refuses NVIDIA
   drivers older than NVENC API 11.1 instead of failing later; opt-in global shortcuts through the portal.
 - macOS: NV12 capture surfaces go to VideoToolbox without a copy; overlays are blended into one pooled copy;

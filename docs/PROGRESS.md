@@ -340,9 +340,14 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - No release or publication without the owner's approval. No AI attribution in commits.
 
 ## Session 2026-12-20 (adaptive engine, on dev)
-- 60 fps on AMD fixed (`7ac3f9c`): AVLowLatencyMode capped AMDh264Encoder at about 33 fps at 720p; no longer set on AMD.
-  Frame-rate test 3/3, full Windows suite and clippy pass, offline bytes within +0.7 %. Details: research/windows.md.
-- Offline campaign dev vs v0.1.2 (1080p) and dev 4K: docs/BENCHMARKS.md. Live campaign not rerun (needs the screen idle).
+- 60 fps on AMD under load (`7ac3f9c`): with AVLowLatencyMode, AMDh264Encoder fell to 33-39 fps at 720p60 when every
+  thread was busy (2 of 9 loaded runs, 0 of 9 without it; both hold 60 idle). No longer set on AMD. Cost, live 1080p:
+  1.5-3 % of one thread, about 7 MB, 2.5x video engine time; output identical. Battery not measured. Details:
+  research/windows.md.
+- Offline campaign dev vs v0.1.2 (1080p) and dev 4K, live 60 fps dev vs v0.1.2 and the low-latency A/B: docs/BENCHMARKS.md.
+- Release candidate 0.1.3 on dev (version bump, CHANGELOG). Not tagged or published.
+- Not done: live A/B with all threads busy in a release build, and battery drain (the screen test pauses while the owner
+  uses the laptop).
 
 ## Session 2026-12-19 (consolidation on dev)
 
