@@ -8,13 +8,14 @@ the file against the player's log. Raw rows go to results/live_raw.csv, the tabl
   python live.py run  --recorders opr,opr-sw,obs-default,obs-quality,ffmpeg --scenes all --reps 3 --seconds 30
   python live.py report            # rebuild results/live.md from results/live_raw.csv
   python live.py plan ...          # screen time the run would need, nothing is shown
+  python live.py selftest          # offline check of the picture accounting (needs CARGO_TARGET_DIR set, to anything)
 
 LIVE_AFFINITY=<hex mask> runs the recorder on those logical processors only (a weak computer).
 Stdlib only. The screen is the owner's: nothing runs while there was input in the last 3 minutes, a
-run stops when input arrives, files whose first frame has no marker are deleted, and the total screen
+run stops when input arrives, files whose first frame has no marker are deleted (their measurements are kept), and the total screen
 time is capped (the account is kept in the work directory).
 """
-import argparse, csv, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
+import argparse, csv, functools, hashlib, itertools, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
 from array import array
 from pathlib import Path
 
@@ -329,8 +330,45 @@ def slope(xs, ys):
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / d if d else 0.0
 
 
-def analyse(path, scene, fps, log, t_cmd, quality_threads):
-    """One row of measurements for a finished recording; None when the file shows no marker."""
+def frame_accounting(marks, shown, t_cmd, t_stop):
+    """Pictures the recording should hold against those it holds. marks: marker of each decoded frame in order (negative =
+    unreadable); shown: marker -> time first shown, on the clock of t_cmd and t_stop. The window runs from the picture on screen
+    at t_cmd (else the first one after) to the last one shown by t_stop."""
+    order = sorted(shown)
+    before = [m for m in order if shown[m] <= t_cmd]
+    start = before[-1] if before else next((m for m in order if shown[m] > t_cmd), None)
+    end = max((m for m in order if shown[m] <= t_stop), default=None)
+    expected = [m for m in order if start is not None and end is not None and start <= m <= end]
+    good = [m for m in marks if m >= 0]
+    distinct = set(good)
+    got = [m in distinct for m in expected]
+    hit = [i for i, g in enumerate(got) if g]
+    readable = [i for i, m in enumerate(marks) if m >= 0]
+    runs = [len(list(g)) for h, g in itertools.groupby(got) if not h]
+    return dict(frames_expected=len(expected), frames_present=len(hit), frames_missing=len(got) - len(hit),
+                frames_missing_head=hit[0] if hit else len(got), frames_missing_tail=len(got) - 1 - hit[-1] if hit else 0,
+                gap_max=max(runs, default=0), gaps_multi=sum(r >= 2 for r in runs),
+                frames_duplicated=len(good) - len(distinct), marker_unknown=len(distinct - set(shown)),
+                marker_invalid_head=readable[0] if readable else len(marks), marker_invalid_tail=len(marks) - 1 - readable[-1] if readable else 0,
+                marker_invalid=len(marks) - len(good),
+                frames_before_start=sum(start is not None and m in shown and m < start for m in distinct),
+                frames_after_stop=sum(m in shown and shown[m] > t_stop for m in distinct),
+                start_delay_s=round(shown[expected[hit[0]]] - t_cmd, 3) if hit else "",
+                end_loss_s=round(t_stop - shown[expected[hit[-1]]], 3) if hit else "")
+
+
+def defects(row):
+    """Named picture defects of one analysed run, ';'-joined; empty when clean."""
+    n = lambda k: float(row.get(k) or 0)
+    mid = n("frames_missing") - n("frames_missing_head") - n("frames_missing_tail")
+    named = [("missing_head", n("frames_missing_head")), ("missing_tail", n("frames_missing_tail")), ("missing_mid", mid), ("gap>=2", n("gaps_multi")),
+             ("invalid_marker", n("marker_invalid")), ("before_start", n("frames_before_start")),  # pictures after the stop command are normal: stopping takes time
+             ("first_frame_unmarked", n("first_frame_unmarked"))]
+    return ";".join(k for k, v in named if v > 0)
+
+
+def analyse(path, scene, fps, log, t_cmd, t_stop, quality_threads):
+    """One row of measurements for a finished recording (first_frame_unmarked=1 when its first frame shows no marker)."""
     streams, fmt, pts = probe(str(path))
     v = streams.get("video", {})
     row = {"bytes": int(fmt.get("size", 0)), "duration_s": float(fmt.get("duration", 0)), "video_frames": len(pts),
@@ -344,16 +382,10 @@ def analyse(path, scene, fps, log, t_cmd, quality_threads):
         row["error"] = f"decoded {len(frames)} frames, container lists {len(pts)}"
         return row
     marks = [int(f["marker"]) for f in frames]
-    if marks[0] < 0:
-        return None
-    row["marker_invalid"] = sum(m < 0 for m in marks)
+    row["first_frame_unmarked"] = int(marks[0] < 0)
     good = [(t, m) for t, m in zip(pts, marks) if m >= 0]
     shown = log["frame"]
-    first, last = good[0][1], good[-1][1]
-    distinct = {m for _, m in good}
-    expected = {m for m in shown if first <= m <= last}
-    row.update(frames_expected=len(expected), frames_present=len(expected & distinct), frames_missing=len(expected - distinct),
-               frames_duplicated=len(good) - len(distinct), marker_unknown=len(distinct - set(shown)))
+    row.update(frame_accounting(marks, shown, t_cmd, t_stop))
     ivals = [(b - a) * 1000 for a, b in zip(pts, pts[1:])]
     row.update(ival_sd_ms=round(statistics.pstdev(ivals), 2) if ivals else "", ival_p99_ms=round(pct(ivals, 0.99), 2) if ivals else "",
                ival_max_ms=round(max(ivals), 1) if ivals else "")
@@ -369,8 +401,6 @@ def analyse(path, scene, fps, log, t_cmd, quality_threads):
         mid = statistics.median(ms)
         row.update(pts_jitter_p95_ms=round(pct([abs(d - mid) for d in ms], 0.95), 2),
                    pts_drift_ms_per_min=round(slope([s for s, _ in lag], ms) * 60, 2))
-    if first in shown and first > 0:
-        row["start_delay_s"] = round(shown[first] - t_cmd, 3)
     for key, name in (("psnr_edge", "psnr_edge"), ("ssim_edge", "ssim_edge"), ("gms_edge", "gms_edge")):
         vals = [f[key] for f in frames if f["marker"] >= 0 and not math.isnan(f[key])]
         if vals:
@@ -423,25 +453,43 @@ FIELDS = ["id", "time", "recorder", "scene", "rep", "seconds", "fps", "status", 
           "pts_jitter_p95_ms", "pts_drift_ms_per_min", "psnr_edge", "psnr_edge_w5", "ssim_edge", "ssim_edge_w5", "gms_edge", "gms_edge_w5",
           "cpu_core_pct", "cpu_s", "private_mb_peak", "private_mb_per_min", "handles_max", "handles_growth", "gpu_pct", "finalise_s", "start_delay_s",
           "av_beeps", "av_pairs", "av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min", "player_late", "audible_spread_ms", "error",
-          "ssim_edge_t", "psnr_edge_t", "video_kbps", "audio_kbps"]
+          "ssim_edge_t", "psnr_edge_t", "video_kbps", "audio_kbps", "frames_missing_head", "frames_missing_tail", "gap_max", "gaps_multi",
+          "marker_invalid_head", "marker_invalid_tail", "frames_before_start", "frames_after_stop", "end_loss_s", "first_frame_unmarked", "defects",
+          "opr_commit", "recorder_bin", "recorder_sha256"]
+
+
+def check_header():
+    """The results file, which must have today's columns: rows are never appended misaligned and the file is never rewritten."""
+    path = RESULTS / "live_raw.csv"
+    if path.exists():
+        with open(path, newline="", encoding="utf-8") as f:
+            if next(csv.reader(f), []) != FIELDS:
+                raise RuntimeError(f"{path} has other columns than this script writes: set LIVE_RESULTS to a new folder")
+    return path
 
 
 def append_row(row):
     RESULTS.mkdir(parents=True, exist_ok=True)
-    path = RESULTS / "live_raw.csv"
+    path = check_header()
     new = not path.exists()
-    if not new:
-        old = list(csv.DictReader(open(path, newline="", encoding="utf-8")))
-        if list(old[0]) != FIELDS:  # columns were added since the file was started
-            with open(path, "w", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
-                w.writeheader()
-                w.writerows(old)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
         if new:
             w.writeheader()
         w.writerow(row)
+
+
+@functools.lru_cache(maxsize=None)
+def sha16(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
+def provenance(rec):
+    """Commit of this repository now (the benchmark code, not necessarily what built the binary) and the executable the recorder launches."""
+    git = lambda *a: run_out(["git", "-C", str(HERE), *a]).stdout.strip()
+    exe = rec.root / "bin" / "64bit" / "obs64.exe" if isinstance(rec, Obs) else {Opr: SESSION, OprApp: TARGET / "opr.exe", Ffmpeg: Path(FFMPEG)}[type(rec)]
+    return {"opr_commit": git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no") else ""),
+            "recorder_bin": str(exe), "recorder_sha256": sha16(str(exe))}
 
 
 def usage_stats(rows, t0, t1):
@@ -472,6 +520,7 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
     rec = make_recorder(recorder)
     sampler = player = None
     try:
+        row.update(provenance(rec))
         rec.launch(str(out), fps)  # may take seconds (OBS) and shows nothing
         player = Player(scene, seconds + LEAD_OUT, fps, out_dir / "play.csv")
         ready = player.ready
@@ -501,15 +550,13 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
         if not ok or not Path(file).exists():
             row["status"], row["error"] = "recorder failed", row.get("error", "no file")
         else:
-            result = analyse(file, scene, fps, log, t_cmd, 2)
-            if result is None and not os.environ.get("LIVE_KEEP_BAD"):  # debugging only
+            result = analyse(file, scene, fps, log, t_cmd, t_stop, 2)
+            row.update(result)
+            row["status"] = "error" if "error" in result else "ok"
+            row["defects"] = defects(row)
+            unmarked = result.get("first_frame_unmarked") and not os.environ.get("LIVE_KEEP_BAD")  # the file may show private desktop content
+            if (unmarked or not keep) and Path(file).exists():
                 Path(file).unlink()
-                row["status"], row["error"] = "no marker in the first frame: file deleted", "marker"
-            else:
-                row.update(result)
-                row["status"] = "error" if "error" in result else "ok"
-                if not keep and Path(file).exists():
-                    Path(file).unlink()
     finally:
         if player:
             player.close()
@@ -542,7 +589,7 @@ def env_info():
         f"- Display: {W}x{H} physical pixels, 144 Hz, Windows scaling 125 % (the player is per-monitor DPI aware)",
         "- ffmpeg: " + run_out([FFMPEG, "-version"]).stdout.splitlines()[0],
         f"- OBS Studio: {obs} (portable zip from the official GitHub release)",
-        "- OPR commit: " + run_out(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"]).stdout.strip(),
+        "- OPR commit when this report was written: " + run_out(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"]).stdout.strip(),
         "- Python: " + platform.python_version()])
 
 
@@ -551,7 +598,7 @@ def report():
     ok = [r for r in rows if r["status"] == "ok"]
     recs = [r for r in dict.fromkeys(r["recorder"] for r in rows)]
     md = ["# Live recorder benchmark\n", "## Environment\n", env_info(), "",
-          f"Runs: {len(ok)} ok of {len(rows)}. Cells are median [min..max] over repetitions. CPU is in percent of one core "
+          f"Runs: {len(ok)} ok of {len(rows)}; ok means the run finished and was analysed, not that it was free of missing pictures (see the defect table). Cells are median [min..max] over repetitions. CPU is in percent of one core "
           "(1600 = the whole 16-thread machine), over the recorder's process tree only, from start command to stop command.\n",
           "## Recorder settings\n"] + [f"- {r}: {make_recorder(r).settings}" for r in recs] + [""]
     cols = [("size MB", lambda r: float(r["bytes"]) / 1e6, 2), ("kbps", lambda r: r.get("kbps", ""), 0), ("present/missing/dup", None, 0),
@@ -584,6 +631,17 @@ def report():
             if g:
                 md.append(f"| {rec} (n={len(g)}) | " + " | ".join(med_range([r[k] for r in g], 1) for k in ("av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min")) + " | " + med_range([r["av_pairs"] for r in g], 0) + " |")
         md.append("")
+    md += ["### Picture defects\n", "Runs = rows, ok = finished and analysed. The two 'with' columns count ok runs that have the column: any missing picture, "
+           "a gap of 2 or more consecutive pictures (a stall; single misses are mostly sampling aliasing of the player's 30 fps on a 144 Hz display). Worst = largest in one run.\n",
+           "| recorder | scene | runs | ok | with missing | with gap>=2 | worst missing | worst gap |", "|---|---|---|---|---|---|---|---|"]
+    for rec in recs:
+        for scene in [None] + list(dict.fromkeys(r["scene"] for r in rows if r["recorder"] == rec)):
+            g = [r for r in rows if r["recorder"] == rec and scene in (None, r["scene"])]
+            col = lambda k: [float(r[k]) for r in g if r["status"] == "ok" and r.get(k) not in ("", None)]
+            frac = lambda k, lim: f"{sum(v >= lim for v in col(k))}/{len(col(k))}" if col(k) else "-"
+            worst = lambda k: f"{max(col(k)):.0f}" if col(k) else "-"
+            md.append(f"| {rec} | {scene or 'all'} | {len(g)} | {sum(r['status'] == 'ok' for r in g)} | {frac('frames_missing', 1)} | {frac('gap_max', 2)} | {worst('frames_missing')} | {worst('gap_max')} |")
+    md.append("")
     bad = [r for r in rows if r["status"] != "ok"]
     if bad:
         md += ["### Failed runs\n"] + [f"- {r['id']}: {r['status']} {r['error']}" for r in bad]
@@ -591,6 +649,25 @@ def report():
 
 
 # ---------------------------------------------------------------- main
+
+def selftest():
+    shown = {i: i * 0.1 for i in range(14)}  # markers 0..13; at t_cmd 0.25 picture 2 is up, the last one by t_stop 1.05 is 10: window 2..10
+    pick = lambda marks, *keys: {k: v for k, v in frame_accounting(marks, shown, 0.25, 1.05).items() if k in keys}
+    full = list(range(2, 11))
+    clean = frame_accounting(full, shown, 0.25, 1.05)
+    assert (clean["frames_expected"], clean["frames_present"], clean["frames_missing"], clean["gap_max"], clean["start_delay_s"], clean["end_loss_s"]) == (9, 9, 0, 0, -0.05, 0.05), clean
+    assert pick([2, 3, 4, 5, 5, 7, 8, 9, 10], "frames_missing", "gap_max", "gaps_multi", "frames_duplicated", "frames_missing_head", "frames_missing_tail") == dict(
+        frames_missing=1, gap_max=1, gaps_multi=0, frames_duplicated=1, frames_missing_head=0, frames_missing_tail=0)
+    assert pick([2, 3, 4, 8, 9, 10], "frames_missing", "gap_max", "gaps_multi", "frames_missing_head") == dict(frames_missing=3, gap_max=3, gaps_multi=1, frames_missing_head=0)
+    assert pick(list(range(4, 11)), "frames_missing", "frames_missing_head", "gap_max", "start_delay_s") == dict(frames_missing=2, frames_missing_head=2, gap_max=2, start_delay_s=0.15)
+    assert pick(list(range(2, 9)), "frames_missing", "frames_missing_tail", "gap_max", "end_loss_s") == dict(frames_missing=2, frames_missing_tail=2, gap_max=2, end_loss_s=0.25)
+    assert pick([-1] + full, "frames_missing", "marker_invalid", "marker_invalid_head", "marker_invalid_tail") == dict(frames_missing=0, marker_invalid=1, marker_invalid_head=1, marker_invalid_tail=0)
+    assert pick([0, 1] + full + [11, 12], "frames_missing", "frames_before_start", "frames_after_stop") == dict(frames_missing=0, frames_before_start=2, frames_after_stop=2)
+    none = frame_accounting([-1, -1], shown, 0.25, 1.05)
+    assert (none["frames_missing"], none["frames_present"], none["frames_missing_head"], none["marker_invalid"], none["marker_invalid_head"], none["start_delay_s"]) == (9, 0, 9, 2, 2, ""), none
+    assert defects(dict(clean)) == "" and defects(dict(frame_accounting([2, 3, 4, 8, 9, 10], shown, 0.25, 1.05))) == "missing_mid;gap>=2"
+    print("selftest ok")
+
 
 def plan(a):
     names = a.recorders.split(",")
@@ -602,7 +679,7 @@ def plan(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "plan", "report"])
+    ap.add_argument("cmd", choices=["run", "plan", "report", "selftest"])
     ap.add_argument("--recorders", default="app,app-high,opr-sw,obs-default,obs-quality,obs-quality-open,ffmpeg")
     ap.add_argument("--scenes", default="all", help="comma list or 'all' (the six content scenes; avsync is separate)")
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
@@ -614,6 +691,8 @@ def main():
     ap.add_argument("--budget-min", type=float, default=45.0)
     ap.add_argument("--keep", action="store_true", help="keep the recordings")
     a = ap.parse_args()
+    if a.cmd == "selftest":
+        return selftest()
     if a.cmd == "report":
         return report()
     names, scenes, total = plan(a)
@@ -625,7 +704,7 @@ def main():
     if total > left:
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"
-    raw = RESULTS / "live_raw.csv"  # runs that are in it are not repeated, so a stopped benchmark continues
+    raw = check_header()  # runs that are in it are not repeated, so a stopped benchmark continues
     done = {r["id"] for r in csv.DictReader(open(raw, newline="", encoding="utf-8"))} if raw.exists() else set()
     for n in range(max(a.reps, a.avsync)):
         rep = a.rep_start + n
@@ -643,7 +722,7 @@ def main():
                         r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
                     except InputAbort as e:
                         print(f"{name} {scene} r{rep}: repeated later, {e}", flush=True)
-                print(r["id"], r["status"], {k: r.get(k) for k in ("kbps", "frames_missing", "frames_duplicated", "ssim_edge", "cpu_core_pct", "finalise_s", "start_delay_s", "av_med_ms", "error")}, flush=True)
+                print(r["id"], r["status"], {k: r.get(k) for k in ("kbps", "frames_missing", "gap_max", "defects", "frames_duplicated", "ssim_edge", "cpu_core_pct", "finalise_s", "start_delay_s", "av_med_ms", "error")}, flush=True)
     report()
 
 

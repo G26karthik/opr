@@ -38,12 +38,14 @@ areas, weighted by the time each picture is on the screen; 1 is identical to the
 | Desktop work | 158<br>0.9971 | 213<br>0.9971 | 127<br>0.9860 | 184<br>0.9967 | 285<br>0.9969 | 6011<br>0.9997 | 282<br>0.9963 |
 | Fast motion | 2116<br>0.9697 | 3810<br>0.9753 | 1653<br>0.9586 | 2718<br>0.9657 | 3670<br>0.9745 | 6114<br>0.9732 | 3947<br>0.9418 |
 
-- **OPR Automatic**, the default, writes files 44% smaller than OBS quality on average (geometric mean). Text is as
+- **OPR Automatic**, the default, writes files 21% (slides) to 59% (still document) smaller than OBS quality. Over the
+  six scenes it is 39% smaller by total bytes (every scene ran equally long, so busy scenes count most) or 44% by the
+  geometric mean of the six ratios (every scene counts alike); neither is the one true figure. Text is as
   sharp in a still document, while typing and in desktop work. It is slightly softer on slides (0.9936 against 0.9948), in
-  scrolling (0.9956 against 0.9964) and in fast motion (0.9697 against 0.9745), where it gives up sharpness on purpose while much changes.
-- **OPR High** is 31% smaller at about the sharpness of OBS quality: at most 0.0008 below it (slides), 0.0008 above it in fast
-  motion, where its file is 4% larger.
-- **OPR Compact** is 60% smaller and visibly softer.
+  scrolling (0.9956 against 0.9964) and in fast motion (0.9697 against 0.9745), where it gives up sharpness on purpose while much changes. So these are not sizes at equal quality.
+- **OPR High** has about the sharpness of OBS quality: at most 0.0008 below it (slides), 0.0008 above it in fast motion.
+  It is 7% smaller by total bytes and 31% by geometric mean: 59% smaller on a still document, 4% larger in fast motion.
+- **OPR Compact** is 56% (total bytes) to 60% (geometric mean) smaller and visibly softer.
 - OBS as installed is the sharpest in five of six scenes and needs 3 to 118 times the space of OPR Automatic.
 
 Most of the gain on quiet scenes comes from not storing pictures in which nothing changed. OPR still writes four or five
@@ -62,6 +64,13 @@ The range of the medians of the six scenes. 100% is one of 16 processor threads.
 | Pictures missing, fast motion (of about 446) | 21 | 43 | 65 | 25 | 122 | 13 |
 
 ffmpeg copies every picture through main memory here, which costs it processor time. It missed the fewest pictures.
+
+Read the missing pictures with care. The analysis counted only pictures between the first and the last one found in the
+file, so pictures lost at the very start or end were not counted. In fast motion nearly every missing picture came with a
+repeated one (OPR: 19 to 24 missing and 19 to 22 repeated per run), which points to a 30 fps recording sampling a 30 fps
+animation on a 144 Hz display, where pictures stay up unevenly, more than to pictures being dropped. The benchmark script
+on the development branch now also counts the start, the end and the length of each gap; these figures have not been
+measured again with it.
 
 ## Sound and picture
 
