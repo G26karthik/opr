@@ -93,12 +93,18 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Evidence: separate camera file 5973 -> 3028 KB/min; NV12 cameras lent without conversion (0.25 ms per frame);
   NVIDIA camera-region quantiser -61.5 % camera bytes (synthetic). No real webcam was ever recorded.
 - Measured (synthetic 1080p typing plus a noisy 720p fake camera, AMD H.264): the bubble costs 854 KB/min of
-  1797. `CameraRenderer::render` 2.3 ms at 302 px, 6.5 ms at 540 px. The AMD encoder ignores region quantisers.
+  1797. `CameraRenderer::render` 2.3 ms at 302 px, 6.5 ms at 540 px (median, before the CPU pass below). The AMD encoder ignores region quantisers.
 - Implemented (f99a98f): a frame where only the camera changed gets 4 more quantiser steps (never a key or refine
   frame, never a fixed-quantiser quality). Screen + camera 1797 -> 1679 KB/min (-6.6 %), the bubble's own cost -14 %,
   PSNR outside the bubble 45.25 -> 45.22 dB. Offset sweep 0/4/8/12/16/22: 1797/1679/1633/1610/1589/1565 KB/min; 4 chosen;
   the face quality of larger offsets was not judged. Unverified: real camera noise, GPU timings, NVIDIA and Intel encoders.
-- Next: redraw only the bubble's rectangle on camera-only ticks; repeat the sweep on NVIDIA; high DPI with the camera
+- Implemented (fb946ab, CPU): the bubble's per-pixel passes vectorise (one 32-bit store per pixel; coverage and border
+  scale four bytes with two multiplies). Output byte-identical to before on NV12/YUY2 x 302/540 px x border on/off.
+  Best of 300, 1280x720 noise camera, release build: NV12 302 px 1.34 -> 0.73 ms, 540 px 3.85 -> 1.82 ms, 540 px with
+  border 4.46 -> 2.03 ms; YUY2 540 px 4.39 -> 2.34 ms. Resampling now dominates (540 px: chroma 0.71, luma 0.44,
+  convert 0.40 ms). Other sessions load this machine, so single timings vary by about 30 %.
+- Next: chroma at half the bubble size (not byte-identical), a fixed-tap horizontal resampler (also serves the CPU
+  screen path), an AVX2 build of the bubble loops, a faster YUY2 unpack (+0.5 ms at 540 px); redraw only the bubble's rectangle on camera-only ticks; repeat the sweep on NVIDIA; high DPI with the camera
   on, machines without a hardware encoder, frame pacing under load.
 
 ## 9. Audio - partial, fake devices
