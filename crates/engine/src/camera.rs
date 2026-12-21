@@ -33,7 +33,9 @@ fn bad(what: impl Display) -> Error {
 
 /// `a * b / 255`, rounded.
 fn mul255(a: u8, b: u8) -> u8 {
-    ((a as u32 * b as u32 * 257 + 32768) >> 16) as u8
+    // u16 arithmetic, so the per-pixel loops vectorise on plain SSE2, which has no 32-bit multiply.
+    let x = a as u16 * b as u16;
+    ((x + (x >> 8) + 128) >> 8) as u8
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -240,14 +242,7 @@ impl CameraRenderer {
         if self.denoise {
             denoise::filter(out, &mut self.scratch.prev);
         }
-        for (i, (px, &m)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.clip).enumerate() {
-            let mut c = [mul255(px[0], m), mul255(px[1], m), mul255(px[2], m), m];
-            if let Some(o) = self.over.get(i * 4..i * 4 + 4) {
-                let keep = 255 - o[3];
-                c.iter_mut().zip(o).for_each(|(c, o)| *c = o + mul255(*c, keep));
-            }
-            px.copy_from_slice(&c);
-        }
+        finish(out, &self.clip, &self.over);
         Some(Layer { image: self.sprite.clone(), x, y })
     }
 }
@@ -443,9 +438,41 @@ fn sample(
     let (lt, ct) = (taps((1, 1)), taps((2, vsub)));
     resample::<1>(luma.0, luma.1, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
     resample::<2>(chroma.0, chroma.1, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
-    for ((px, &l), c) in out.as_chunks_mut::<4>().0.iter_mut().zip(&s.luma).zip(s.chroma.as_chunks::<2>().0) {
+    to_bgra(&s.luma, &s.chroma, &inv, out);
+}
+
+/// Applies the shape's coverage `clip` to BGRA `out`, then draws premultiplied `over` on top; `over` is empty or as large as `out`.
+fn finish(out: &mut [u8], clip: &[u8], over: &[u8]) {
+    let pixels = out.as_chunks_mut::<4>().0.iter_mut().zip(clip);
+    // The colour of a pixel times the coverage, with the coverage as its alpha.
+    let clip = |px: &[u8; 4], m: u8| scale(u32::from_le_bytes(*px) & 0x00ff_ffff, m as u32) | (m as u32) << 24;
+    if over.is_empty() {
+        pixels.for_each(|(px, &m)| *px = clip(px, m).to_le_bytes());
+    } else {
+        for ((px, &m), o) in pixels.zip(over.as_chunks::<4>().0) {
+            let o = u32::from_le_bytes(*o);
+            // Premultiplied, so no byte of the sum passes 255.
+            *px = (o + scale(clip(px, m), 255 - (o >> 24))).to_le_bytes();
+        }
+    }
+}
+
+/// `mul255` on each byte of `px` by `m`, two bytes per multiply.
+fn scale(px: u32, m: u32) -> u32 {
+    // Each 16-bit lane holds at most 255 * 255 + 254 + 128, so nothing carries into the next lane.
+    let half = |x: u32| {
+        let x = x * m;
+        (x + (x >> 8 & 0x00ff_00ff) + 0x0080_0080) >> 8 & 0x00ff_00ff
+    };
+    half(px & 0x00ff_00ff) | half(px >> 8 & 0x00ff_00ff) << 8
+}
+
+/// Opaque BGRA from luma and interleaved chroma of the same size.
+fn to_bgra(luma: &[u8], chroma: &[u8], inv: &Inverse, out: &mut [u8]) {
+    // One u32 store per pixel instead of four byte stores lets the compiler vectorise the loop.
+    for ((px, &l), c) in out.as_chunks_mut::<4>().0.iter_mut().zip(luma).zip(chroma.as_chunks::<2>().0) {
         let [b, g, r] = inv.bgr(l, c[0], c[1]);
-        px.copy_from_slice(&[b, g, r, 255]);
+        *px = (b as u32 | (g as u32) << 8 | (r as u32) << 16 | 0xff00_0000).to_le_bytes();
     }
 }
 
@@ -478,6 +505,17 @@ mod tests {
 
     fn pixel(l: &Layer, x: u32, y: u32) -> [u8; 4] {
         l.image.data[((y * l.image.w + x) * 4) as usize..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn mul255_and_scale_match_the_32_bit_formula_for_every_pair() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                let want = ((a as u32 * b as u32 * 257 + 32768) >> 16) as u8;
+                assert_eq!(mul255(a, b), want, "{a} {b}");
+                assert_eq!(scale(a as u32 * 0x0101_0101, b as u32), want as u32 * 0x0101_0101, "{a} {b}");
+            }
+        }
     }
 
     #[test]
