@@ -77,7 +77,9 @@ unsafe impl Send for Opus {}
 
 impl Opus {
     fn packet(&mut self, pcm: &[f32], out: &mut Vec<Vec<u8>>) -> Result<()> {
-        assert_eq!(pcm.len(), OPUS_FRAME * CHANNELS, "Opus takes 20 ms blocks");
+        if pcm.len() != OPUS_FRAME * CHANNELS {
+            return Err(Error::platform("Encoding audio", format!("{} samples, Opus takes 20 ms blocks", pcm.len())));
+        }
         let mut buf = vec![0u8; MAX_PACKET];
         // SAFETY: `pcm` holds OPUS_FRAME frames, `buf` MAX_PACKET bytes, `enc` is a live encoder.
         let n =
@@ -126,6 +128,18 @@ impl AacEncoder for Opus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block of the wrong size is an error the session reports, not a panic that ends the audio thread.
+    #[test]
+    fn a_block_of_the_wrong_size_is_an_error() {
+        let Ok(mut encoder) = aac_encoder(128_000) else {
+            eprintln!("skipped: no libopus");
+            return;
+        };
+        let mut out = Vec::new();
+        assert!(encoder.encode(&[0.0; 10], &mut out).is_err());
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn sound_survives_the_encoder() {

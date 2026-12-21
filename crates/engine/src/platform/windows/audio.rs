@@ -310,6 +310,17 @@ mod tests {
         assert_eq!(packet_start(&mut next, 0, 4_100_000 + 100_000, 0, 480), 420_000_000);
     }
 
+    /// Documents the rule as it is, for a microphone too: it has no loopback check. A packet 25 ms late
+    /// that the device did not flag as a glitch counts as a gap, so the mixer gets a 25 ms hole (more than
+    /// its 10 ms slip) where the samples were in fact contiguous and only the engine woke up late.
+    #[test]
+    fn a_microphone_packet_25_ms_late_without_a_flag_starts_a_new_run() {
+        let mut next = None;
+        packet_start(&mut next, 0, 2_000_000, 0, 480); // the previous packet ends at 210 ms
+        let start = packet_start(&mut next, 0, 2_000_000 + 100_000 + 250_000, 0, 480);
+        assert_eq!(start, 235_000_000, "placed where the device said, not where the previous packet ended");
+    }
+
     #[test]
     fn echo_reduction_asks_for_the_communications_category_without_raw_mode() {
         let p = communications();

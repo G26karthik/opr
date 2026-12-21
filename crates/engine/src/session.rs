@@ -214,7 +214,7 @@ impl Recorder {
             .filter(|path| !path.exists())
             .cloned()
             .collect();
-        let bitrate = crate::audio::bitrate(quality, audio_bitrate);
+        let bitrate = crate::audio::bitrate(quality, audio_bitrate, microphone.is_some() && system_audio.is_none());
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay));
         let shared =

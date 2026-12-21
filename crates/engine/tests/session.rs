@@ -101,6 +101,7 @@ fn replay() -> Replay {
 struct Tone {
     next: i64,
     blocks: u32,
+    level: f32,
 }
 
 impl AudioInput for Tone {
@@ -110,7 +111,7 @@ impl AudioInput for Tone {
                 return Err(Error::DeviceLost("microphone"));
             }
             self.blocks -= 1;
-            lend(self.next, &[0.25; RATE as usize / 100 * CHANNELS]);
+            lend(self.next, &[self.level; RATE as usize / 100 * CHANNELS]);
             self.next += 10_000_000;
         }
         Ok(())
@@ -185,7 +186,11 @@ fn config(output: &Path, video: OpenVideo) -> Config {
 }
 
 fn tone(blocks: u32) -> Option<opr_engine::session::OpenAudio> {
-    Some(Box::new(move || Ok(Box::new(Tone { next: platform::now(), blocks }))))
+    level(0.25, blocks)
+}
+
+fn level(level: f32, blocks: u32) -> Option<opr_engine::session::OpenAudio> {
+    Some(Box::new(move || Ok(Box::new(Tone { next: platform::now(), blocks, level }))))
 }
 
 /// (stream duration in seconds, packet count) for "v" or "a"; `None` without ffprobe.
@@ -521,7 +526,7 @@ fn a_microphone_that_stays_lost_does_not_stop_the_file_from_ending_cleanly() {
     // The first open works and fails after 10 blocks; every later open fails too.
     let microphone: Option<opr_engine::session::OpenAudio> =
         Some(Box::new(move || match counter.fetch_add(1, Relaxed) {
-            0 => Ok(Box::new(Tone { next: platform::now(), blocks: 10 })),
+            0 => Ok(Box::new(Tone { next: platform::now(), blocks: 10, level: 0.25 })),
             _ => Err(Error::DeviceLost("microphone")),
         }));
     let recorder =
@@ -637,7 +642,7 @@ fn slow_start(name: &str, audio: Duration, video: Duration) -> (Duration, i64, i
     };
     let microphone: Option<opr_engine::session::OpenAudio> = Some(Box::new(move || {
         sleep(audio);
-        Ok(Box::new(Tone { next: platform::now(), blocks: u32::MAX }))
+        Ok(Box::new(Tone { next: platform::now(), blocks: u32::MAX, level: 0.25 }))
     }));
     let aac = Box::new(move |_| {
         stamp.store(platform::now(), Relaxed); // the last step before the audio reports
@@ -762,5 +767,171 @@ fn the_replay_saves_the_last_seconds_while_the_recording_goes_on() {
         // The audio trails the clock by AUDIO_LATENCY (0.2 s) and one packet, so the clip ends without it.
         assert!(close(video.0, 1.0, 0.15) && close(audio.0, video.0 - 0.25, 0.1), "{video:?} {audio:?}");
         assert!(close(video.1 as f64, 30.0, 6.0), "{video:?}");
+    }
+}
+
+/// Takes the sound a recording hands to its encoder, to see what the mixer made of the sources.
+struct Capture(Arc<std::sync::Mutex<Vec<f32>>>);
+
+impl AacEncoder for Capture {
+    fn config(&self) -> (Vec<u8>, u32) {
+        FakeAac.config()
+    }
+
+    fn encode(&mut self, pcm: &[f32], _: &mut Vec<Vec<u8>>) -> Result<()> {
+        self.0.lock().unwrap().extend(pcm);
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &mut Vec<Vec<u8>>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Records for `ms` with the given sources and returns the interleaved sound that reached the encoder.
+fn captured(
+    name: &str,
+    microphone: Option<opr_engine::session::OpenAudio>,
+    system: Option<opr_engine::session::OpenAudio>,
+    ms: u64,
+) -> Vec<f32> {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = heard.clone();
+    let path = output(name);
+    let recorder = Recorder::start(Config {
+        microphone,
+        system_audio: system,
+        aac: Box::new(move |_| Ok(Box::new(Capture(sink.clone())))),
+        ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+    })
+    .unwrap();
+    sleep(Duration::from_millis(ms));
+    recorder.stop().unwrap();
+    heard.lock().unwrap().clone()
+}
+
+/// Frames `from..to` seconds into `pcm`, one channel.
+fn left(pcm: &[f32], from: f64, to: f64) -> Vec<f32> {
+    pcm.chunks(CHANNELS)
+        .skip((from * RATE as f64) as usize)
+        .take(((to - from) * RATE as f64) as usize)
+        .map(|f| f[0])
+        .collect()
+}
+
+#[test]
+fn a_silent_microphone_leaves_the_system_sound_as_it_was() {
+    let pcm = captured("silentmic", level(0.0, u32::MAX), level(0.25, u32::MAX), 1200);
+    let middle = left(&pcm, 0.3, 0.8);
+    assert_eq!(middle.len(), 24_000);
+    assert!(middle.iter().all(|&x| x == 0.25), "the quiet microphone must not change or mute the system sound");
+}
+
+#[test]
+fn two_loud_sources_are_limited_below_full_scale_without_going_silent() {
+    for loud in [0.9, 1.0] {
+        let pcm = captured("loud", level(loud, u32::MAX), level(loud, u32::MAX), 1200);
+        assert!(pcm.iter().all(|x| x.abs() <= 1.0), "{loud}: clipped above full scale");
+        let middle = left(&pcm, 0.3, 0.8);
+        assert!(middle.iter().all(|&x| x > 0.95 && x < 1.0), "{loud}: {:?}", &middle[..4]);
+    }
+}
+
+/// Loopback delivers nothing while nothing plays: a loopback that pauses for 20, 100 and 500 ms.
+struct Gappy {
+    origin: i64,
+    next: i64,
+}
+
+impl AudioInput for Gappy {
+    fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+        const MS: i64 = 1_000_000;
+        while self.next + 10 * MS <= platform::now() {
+            let at = (self.next - self.origin) / MS;
+            if ![(300, 320), (500, 600), (900, 1400)].iter().any(|&(from, to)| (from..to).contains(&at)) {
+                lend(self.next, &[0.25; RATE as usize / 100 * CHANNELS]);
+            }
+            self.next += 10 * MS;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_loopback_with_gaps_records_each_as_silence_of_its_length() {
+    let open = Box::new(|| Ok(Box::new(Gappy { origin: platform::now(), next: platform::now() }) as _));
+    let pcm = captured("gaps", None, Some(open), 2000);
+    let sound: Vec<bool> = left(&pcm, 0.0, pcm.len() as f64 / (RATE as f64 * 2.0)).iter().map(|&x| x != 0.0).collect();
+    let (first, last) = (sound.iter().position(|&s| s).unwrap(), sound.iter().rposition(|&s| s).unwrap());
+    let mut holes = Vec::new();
+    for run in sound[first..=last].chunk_by(|a, b| a == b).filter(|r| !r[0]) {
+        holes.push(run.len() as i64);
+    }
+    let frames = |ms: i64| ms * RATE as i64 / 1000;
+    assert_eq!(holes.len(), 3, "{holes:?}");
+    for (hole, ms) in holes.iter().zip([20, 100, 500]) {
+        assert!((hole - frames(ms)).abs() <= 2, "{ms} ms gap became {hole} frames");
+    }
+}
+
+/// An hour of a device clock that runs 300 ppm fast and stamps its packets with 4 ms of jitter.
+#[test]
+fn an_hour_of_sound_stays_gap_free_with_placements_that_only_move_forward() {
+    use opr_engine::audio::{Mixer, block_start};
+    const TICK: i64 = 10_000_000;
+    let (mut mixer, mut next, mut last) = (Mixer::new(1), None, i64::MIN);
+    let (mut block, mut pulled) = ([0.0_f32; 1024 * CHANNELS], 0_u64);
+    for k in 0..360_000_i64 {
+        let jitter = (k * 7919 % 9 - 4) * 1_000_000;
+        let start = block_start(&mut next, (k as f64 * TICK as f64 / 1.0003) as i64 + jitter, 480);
+        assert!(start > last, "block {k} is placed at {start} after {last}");
+        last = start;
+        mixer.push(0, start, &[0.25; 480 * CHANNELS]);
+        while mixer.pull(start - 200_000_000, &mut block) {
+            // The first pull covers the time before the first block, which is silence.
+            if pulled > 0 {
+                assert!(block.iter().all(|&x| x == 0.25), "a hole or a repeat at pull {pulled}, block {k}");
+            }
+            pulled += 1;
+        }
+    }
+    assert!(pulled > 168_000, "{pulled} packets in an hour");
+}
+
+#[test]
+fn a_microphone_alone_gets_the_speech_bitrate_and_nothing_else_changes() {
+    let (speech, other) = (opr_engine::audio::SPEECH_BITRATE, 128_000);
+    // (microphone, system sound, explicit bitrate, quality, expected)
+    for (mic, system, explicit, quality, expected) in [
+        (true, false, None, Quality::Automatic, speech),
+        (true, true, None, Quality::Automatic, other),
+        (false, true, None, Quality::Automatic, other),
+        (true, false, Some(192_000), Quality::Automatic, 192_000),
+        (true, false, None, Quality::Maximum, 192_000),
+    ] {
+        for opus in [false, true] {
+            let seen = Arc::new(AtomicU32::new(0));
+            let sink = seen.clone();
+            let path = output("rate");
+            let recorder = Recorder::start(Config {
+                microphone: mic.then(|| tone(u32::MAX).unwrap()),
+                system_audio: system.then(|| tone(u32::MAX).unwrap()),
+                audio_bitrate: explicit,
+                quality,
+                aac: Box::new(move |bitrate| {
+                    sink.store(bitrate, Relaxed);
+                    Ok(if opus { Box::new(FakeOpus) as _ } else { Box::new(FakeAac) as _ })
+                }),
+                ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+            })
+            .unwrap();
+            wait_for(|| recorder.status().frames >= 3);
+            recorder.stop().unwrap();
+            assert_eq!(
+                seen.load(Relaxed),
+                expected,
+                "mic {mic}, system {system}, {explicit:?}, {quality:?}, opus {opus}"
+            );
+        }
     }
 }

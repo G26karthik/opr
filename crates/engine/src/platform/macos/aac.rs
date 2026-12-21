@@ -208,4 +208,10 @@ mod tests {
     fn sound_survives_the_encoder() {
         crate::audio::tests::check_encoder(aac_encoder(128_000).expect("macOS ships the AAC encoder"));
     }
+
+    /// The rate a recording of the microphone alone asks for must be one the converter accepts.
+    #[test]
+    fn the_speech_bitrate_is_accepted() {
+        aac_encoder(crate::audio::SPEECH_BITRATE).expect("the converter takes the speech rate");
+    }
 }

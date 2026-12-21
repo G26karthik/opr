@@ -41,8 +41,15 @@ pub fn opus_config(channels: u8, pre_skip: u16, rate: u32) -> Vec<u8> {
 /// 96, 128, 160 and 192 kbit/s (12000 to 24000 bytes per second in steps of 4000); the macOS AAC and the Opus encoders take all of them.
 pub const BITRATES: [u32; 4] = [96_000, 128_000, 160_000, 192_000];
 
-/// Bits per second of the stereo sound track: `explicit` snapped to the nearest of [`BITRATES`], or what the quality follows.
-pub fn bitrate(quality: Quality, explicit: Option<u32>) -> u32 {
+/// The rate that carries a microphone alone: speech is mono (the microphone is on both channels), so
+/// Opus holds it at 48 kbit/s. The Windows encoder takes nothing below 96.
+// shortcut: macOS keeps 96 too; AAC-LC at 64 is untested there (no macOS CI job), lower it once a Mac run opens the encoder at 64.
+pub const SPEECH_BITRATE: u32 = if cfg!(target_os = "linux") { 48_000 } else { 96_000 };
+
+/// Bits per second of the stereo sound track: `explicit` snapped to the nearest of [`BITRATES`], or what the
+/// quality follows. Without a choice, a recording of the microphone alone (`speech_only`) needs no more than
+/// [`SPEECH_BITRATE`] unless the quality asks for High or Maximum.
+pub fn bitrate(quality: Quality, explicit: Option<u32>, speech_only: bool) -> u32 {
     match explicit {
         Some(bps) => *BITRATES.iter().min_by_key(|b| b.abs_diff(bps)).unwrap(),
         None => match quality {
@@ -50,7 +57,12 @@ pub fn bitrate(quality: Quality, explicit: Option<u32>) -> u32 {
             Quality::Automatic | Quality::Custom(_) => 128_000,
             Quality::High => 160_000,
             Quality::Maximum => 192_000,
-        },
+        }
+        .min(if speech_only && !matches!(quality, Quality::High | Quality::Maximum) {
+            SPEECH_BITRATE
+        } else {
+            u32::MAX
+        }),
     }
 }
 
@@ -342,11 +354,17 @@ pub mod tests {
 
     #[test]
     fn explicit_bitrates_snap_to_what_every_encoder_takes_and_quality_is_the_default() {
-        assert_eq!(bitrate(Quality::Automatic, None), 128_000);
-        assert_eq!(bitrate(Quality::Maximum, None), 192_000);
-        assert_eq!(bitrate(Quality::Compact, Some(192_000)), 192_000);
-        assert_eq!(bitrate(Quality::High, Some(100_000)), 96_000);
-        assert_eq!(bitrate(Quality::High, Some(1_000_000)), 192_000);
+        assert_eq!(bitrate(Quality::Automatic, None, false), 128_000);
+        assert_eq!(bitrate(Quality::Maximum, None, false), 192_000);
+        assert_eq!(bitrate(Quality::Compact, Some(192_000), false), 192_000);
+        assert_eq!(bitrate(Quality::High, Some(100_000), false), 96_000);
+        assert_eq!(bitrate(Quality::High, Some(1_000_000), false), 192_000);
+        // A microphone alone: the speech rate for the automatic choice, never an explicit or a High/Maximum one.
+        assert_eq!(bitrate(Quality::Automatic, None, true), SPEECH_BITRATE);
+        assert_eq!(bitrate(Quality::Compact, None, true), SPEECH_BITRATE.min(96_000));
+        assert_eq!(bitrate(Quality::High, None, true), 160_000);
+        assert_eq!(bitrate(Quality::Automatic, Some(192_000), true), 192_000);
+        assert!(BITRATES.contains(&SPEECH_BITRATE) || !cfg!(windows), "the Windows encoder takes only BITRATES");
         assert!(BITRATES.iter().all(|b| b % 32_000 == 0), "whole 4000 bytes per second steps for the Windows encoder");
     }
 
