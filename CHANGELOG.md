@@ -2,6 +2,13 @@
 
 Notable changes per release. Releases are betas and the builds are not code-signed.
 
+## Unreleased
+
+- Smaller download: the Windows x64 zip falls from 5.56 to 3.45 MiB (local builds, same packaging). Slint linked
+  about 3 MB of word-break data for Thai, Lao, Khmer, Burmese, Chinese and Japanese; OPR now builds a copy of the
+  parley crate without it (vendor/parley). Text in those scripts wraps at spaces and, for Chinese and Japanese,
+  between characters, instead of between dictionary words.
+
 ## 0.1.3 (2026-12-21)
 
 Details and measurements are in docs/PROGRESS.md and docs/BENCHMARKS.md.

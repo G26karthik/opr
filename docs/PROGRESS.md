@@ -324,7 +324,7 @@ Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/comp
 Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Metric | v0.1.2 (main) | next-engine baedac2 | latest |
 |---|---|---|---|
-| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
+| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | win x64 3.45 (local zip of opr.exe and licences; 5.56 the same way before the parley patch); mac and linux not measured |
 | Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | 28,496 (same count as the baedac2 column) |
 | File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
 | CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | 1080p30, 6 scenes, under other load: hardware 2.5-6.4 % (v0.1.2 2.4-5.5), software 5-152 % (v0.1.2 8-136 %); BENCHMARKS.md |

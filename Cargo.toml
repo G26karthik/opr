@@ -1,7 +1,13 @@
 [workspace]
 members = ["crates/engine", "crates/app"]
-exclude = ["crates/bench"] # standalone: experiments and reference encoders stay out of normal builds
+exclude = ["crates/bench", "vendor/parley"] # bench: experiments and reference encoders stay out of normal builds
 resolver = "3"
+
+# Slint turns on parley's "complex-scripts", which links ICU4X dictionaries and models that break Thai, Lao,
+# Khmer and Burmese text into words: about 3 MB of the 10.6 MB program. This copy of parley leaves the feature
+# off. Those scripts then wrap only at spaces, and Chinese and Japanese still wrap between characters.
+[patch.crates-io]
+parley = { path = "vendor/parley" }
 
 [workspace.package]
 version = "0.1.3"
