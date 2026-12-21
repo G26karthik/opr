@@ -167,7 +167,21 @@ impl App {
         self.push_all();
         self.wire();
         // Looking at the application again is the moment to take a fresh picture of the screen.
-        self.ui.window().on_winit_window_event(|_, event| {
+        let mut minimized = false;
+        self.ui.window().on_winit_window_event(move |window, event| {
+            // Windows sends no Occluded event: minimising and restoring show up as a resize.
+            if matches!(event, slint::winit_030::winit::event::WindowEvent::Resized(_)) {
+                let now = window.with_winit_window(|w| w.is_minimized()).flatten().unwrap_or(false);
+                if now != std::mem::replace(&mut minimized, now) {
+                    // Slint takes the new state after this callback, so look again once it has.
+                    slint::Timer::single_shot(Duration::ZERO, || {
+                        with_app(|app| {
+                            app.sync_meter();
+                            app.sync_bubble();
+                        })
+                    });
+                }
+            }
             #[cfg(target_os = "macos")]
             if let slint::winit_030::winit::event::WindowEvent::KeyboardInput { event, .. } = event {
                 with_app(|app| app.key_pressed(event));
@@ -474,7 +488,9 @@ impl App {
             let s = self.settings.borrow();
             (s.microphone_on, s.microphone.clone())
         };
-        let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle && self.ui.window().is_visible();
+        let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle
+            && self.ui.window().is_visible()
+            && !self.ui.window().is_minimized();
         *self.meter.borrow_mut() = (on && idle).then(|| meter::Meter::start(device));
         if !(on && idle) {
             self.state().set_level(0.0);

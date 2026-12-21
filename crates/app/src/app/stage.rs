@@ -218,7 +218,8 @@ impl App {
         let on = self.settings.borrow().camera_on
             && self.devices.borrow().camera().is_some()
             && self.flow.borrow().phase() == Phase::Idle
-            && self.ui.window().is_visible();
+            && self.ui.window().is_visible()
+            && !self.ui.window().is_minimized();
         let stage = self.stage.borrow();
         if on {
             stage.timer.start(TimerMode::Repeated, FRAME, || super::with_app(|app| app.tick_bubble()));
