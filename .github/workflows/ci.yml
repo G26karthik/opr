@@ -77,3 +77,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # vendor/parley is crates.io parley with one feature line changed (see Cargo.toml); fail on any other drift.
+      - name: vendor/parley differs from crates.io by one line only
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' vendor/parley/Cargo.toml | head -n1)
+          mkdir -p "$RUNNER_TEMP/up"
+          curl -sSfL "https://static.crates.io/crates/parley/parley-$v.crate" | tar xz -C "$RUNNER_TEMP/up" --strip-components=1
+          diff -r -x tests -x .cargo_vcs_info.json -x Cargo.toml.orig -x Cargo.lock -x .cargo-ok "$RUNNER_TEMP/up" vendor/parley \
+            | grep -v -e '^diff ' -e '^[0-9]' -e '^---$' -e '^> #' > "$RUNNER_TEMP/drift.txt" || true
+          printf '%s\n' '< complex-scripts = ["parley_engine/complex-scripts"]' '> complex-scripts = []' | diff - "$RUNNER_TEMP/drift.txt"
