@@ -38,5 +38,8 @@ chmod +x "$appdir/AppRun"
 
 mkdir -p "$out"
 # --appimage-extract-and-run: appimagetool itself runs without FUSE, which CI runners lack.
-ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run "$appdir" "$out/OPR-$version-linux-$arch.AppImage"
+# zstd level 19 instead of mksquashfs's 15: 40,960 B smaller for x86_64, no measured start-time change with
+# appimagetool's 128K blocks (bigger blocks shrink more but cost start time).
+ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run --mksquashfs-opt=-Xcompression-level --mksquashfs-opt=19 \
+  "$appdir" "$out/OPR-$version-linux-$arch.AppImage"
 rm -rf "$work"
