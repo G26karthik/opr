@@ -78,8 +78,14 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 ## 6. Speech, camera sync and long recordings - partial
 - Evidence: A/V offset median about 16 ms (live bench, short runs); microphone stamps follow the device clock
   (`audio::block_start`).
-- Limits: drift over an hour, Bluetooth device clocks and device loss during a recording were not measured.
-- Next: a long synthetic run with fake audio and the flash-and-beep scene; unplug and replug tests with fake devices.
+- Device loss (already built, found on review): a lost microphone or system sound becomes silence and is reopened
+  once a second (`session::Source`); on Windows a capture of the default device also returns lost when the default
+  changes, so plugging in headphones moves the recording to them (`audio::Capture::check_default`). Fake-device
+  tests: `a_lost_microphone_becomes_silence_and_returns`, `a_microphone_that_stays_lost_does_not_stop_the_file_from_ending_cleanly`,
+  `an_unplugged_camera_disappears_from_the_picture_and_returns`, `a_driver_reset_continues_in_a_second_file`.
+- Limits: drift over an hour and Bluetooth device clocks were not measured; no real device was unplugged. A chosen
+  (not default) microphone lost mid-recording stays silent until it returns; switching to the default is an owner call.
+- Next: a long synthetic run with fake audio and the flash-and-beep scene; one real unplug test with permission.
 
 ## 7. Benchmark credibility - verified offline, live runs pending
 - Evidence: 99 of 158 historical live runs had missing pictures under the old accounting.
@@ -116,7 +122,7 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Found, not changed: on Windows a microphone packet more than 20 ms late without a discontinuity flag starts a new
   run (documented by a test). Applying that rule to system sound only needs a test on real hardware first.
 - Limits: no real device was opened; the full Linux and macOS suites run on CI only.
-- Next: device interruption and recovery with fake devices; speech quality per bit rate.
+- Next: speech quality per bit rate (device loss and recovery are covered in section 6).
 
 ## 10. First-time user experience - unverified
 - The redesigned window was checked on Windows 11 only.
