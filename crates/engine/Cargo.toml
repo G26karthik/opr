@@ -30,13 +30,13 @@ openh264 = { version = "0.9.10", default-features = false, features = ["libloadi
 # Raw encoder options: OpenH264 changes the QP of a running encoder only through them.
 openh264-sys2 = { version = "0.9.10", default-features = false, features = ["libloading"] }
 # Checks the downloaded OpenH264 library against pinned hashes (already in the tree through openh264-sys2).
-sha2 = "0.11"
+sha2 = "0.10"
 # Unpacks Cisco's .bz2 download; pure Rust, decoder only.
 bzip2-rs = { version = "0.1", default-features = false }
 # VA-API, NVENC and Opus through system libraries loaded at run time (no linked codec).
-libloading = "0.9"
+libloading = "0.8"
 # X11 capture without unsafe code: memfd + XShm, XDamage dirty rectangles, XFixes cursor.
-x11rb = { version = "0.14", features = ["shm", "damage", "xfixes", "randr"] }
+x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
