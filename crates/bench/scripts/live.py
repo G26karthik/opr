@@ -9,13 +9,14 @@ the file against the player's log. Raw rows go to results/live_raw.csv, the tabl
   python live.py report            # rebuild results/live.md from results/live_raw.csv
   python live.py plan ...          # screen time the run would need, nothing is shown
   python live.py selftest          # offline check of the picture accounting (needs CARGO_TARGET_DIR set, to anything)
+  python live.py account           # redo the picture accounting of the runs in the work folder from their frames.json
 
 LIVE_AFFINITY=<hex mask> runs the recorder on those logical processors only (a weak computer).
 Stdlib only. The screen is the owner's: nothing runs while there was input in the last 3 minutes, a
 run stops when input arrives, files whose first frame has no marker are deleted (their measurements are kept), and the total screen
 time is capped (the account is kept in the work directory).
 """
-import argparse, csv, functools, hashlib, itertools, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
+import argparse, bisect, csv, functools, hashlib, itertools, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
 from array import array
 from pathlib import Path
 
@@ -333,7 +334,13 @@ def slope(xs, ys):
 def frame_accounting(marks, shown, t_cmd, t_stop):
     """Pictures the recording should hold against those it holds. marks: marker of each decoded frame in order (negative =
     unreadable); shown: marker -> time first shown, on the clock of t_cmd and t_stop. The window runs from the picture on screen
-    at t_cmd (else the first one after) to the last one shown by t_stop."""
+    at t_cmd (else the first one after) to the last one shown by t_stop.
+    frames_missing*, gap_max and gaps_multi count every absent picture. An absent picture that an unreadable frame at that place
+    in the file may hold counts in frames_unreadable; frames_lost_head/_tail and gaps_lost_multi count only the others.
+    Timing: the first recorded picture came between start_delay_s and start_delay_max_s after the command; start_picture_age_s is
+    how long it had been on screen by then (the age of the source picture, not latency). end_loss_s runs from the first picture
+    missing at the end to the stop command (0 when the last one is in); end_picture_age_s is how long the last picture had been
+    on screen at the stop (a still screen, not a loss)."""
     order = sorted(shown)
     before = [m for m in order if shown[m] <= t_cmd]
     start = before[-1] if before else next((m for m in order if shown[m] > t_cmd), None)
@@ -345,30 +352,56 @@ def frame_accounting(marks, shown, t_cmd, t_stop):
     hit = [i for i, g in enumerate(got) if g]
     readable = [i for i, m in enumerate(marks) if m >= 0]
     runs = [len(list(g)) for h, g in itertools.groupby(got) if not h]
+    # Unreadable frames between two known markers may hold the pictures missing between them: the first ones after the
+    # earlier marker, or before the first known marker the last ones before it.
+    missing = [m for m, g in zip(expected, got) if not g]
+    known = [(i, m) for i, m in enumerate(marks) if m in shown]
+    explained = set()
+    edges = [(-1, -math.inf)] + known + [(len(marks), math.inf)] if known else []
+    for (i, a), (j, b) in zip(edges, edges[1:]):
+        u = j - i - 1
+        if u and a < b:
+            gap = [m for m in missing[bisect.bisect_right(missing, a):bisect.bisect_left(missing, b)] if m not in explained]
+            explained.update(gap[-u:] if i < 0 else gap[:u])
+    acc = [g or m in explained for m, g in zip(expected, got)]
+    ai = [i for i, g in enumerate(acc) if g]
+    first = expected[ai[0]] if ai else None
+    nxt = order[order.index(first) + 1] if ai and first != order[-1] else None
+    seq = [m for _, m in known]
     return dict(frames_expected=len(expected), frames_present=len(hit), frames_missing=len(got) - len(hit),
                 frames_missing_head=hit[0] if hit else len(got), frames_missing_tail=len(got) - 1 - hit[-1] if hit else 0,
                 gap_max=max(runs, default=0), gaps_multi=sum(r >= 2 for r in runs),
+                frames_unreadable=len(explained), frames_lost_head=ai[0] if ai else len(acc),
+                frames_lost_tail=len(acc) - 1 - ai[-1] if ai else 0,
+                gaps_lost_multi=sum(len(list(g)) >= 2 for h, g in itertools.groupby(acc) if not h),
                 frames_duplicated=len(good) - len(distinct), marker_unknown=len(distinct - set(shown)),
+                frames_backwards=sum(m < top for m, top in zip(seq[1:], itertools.accumulate(seq, max))),  # stale pictures
                 marker_invalid_head=readable[0] if readable else len(marks), marker_invalid_tail=len(marks) - 1 - readable[-1] if readable else 0,
                 marker_invalid=len(marks) - len(good),
                 frames_before_start=sum(start is not None and m in shown and m < start for m in distinct),
                 frames_after_stop=sum(m in shown and shown[m] > t_stop for m in distinct),
-                start_delay_s=round(shown[expected[hit[0]]] - t_cmd, 3) if hit else "",
-                end_loss_s=round(t_stop - shown[expected[hit[-1]]], 3) if hit else "")
+                start_delay_s=round(max(0.0, shown[first] - t_cmd), 3) if ai else "",
+                start_delay_max_s=round(shown[nxt] - t_cmd, 3) if nxt is not None else "",
+                start_picture_age_s=round(max(0.0, t_cmd - shown[first]), 3) if ai else "",
+                end_loss_s=(round(t_stop - shown[expected[ai[-1] + 1]], 3) if ai[-1] + 1 < len(acc) else 0.0) if ai else "",
+                end_picture_age_s=round(t_stop - shown[end], 3) if expected else "")
 
 
 def defects(row):
-    """Named picture defects of one analysed run, ';'-joined; empty when clean."""
+    """Named picture defects of one analysed run, ';'-joined; empty when clean. A missing picture that an unreadable frame may
+    hold is an invalid_marker, not a missing one."""
     n = lambda k: float(row.get(k) or 0)
-    mid = n("frames_missing") - n("frames_missing_head") - n("frames_missing_tail")
-    named = [("missing_head", n("frames_missing_head")), ("missing_tail", n("frames_missing_tail")), ("missing_mid", mid), ("gap>=2", n("gaps_multi")),
-             ("invalid_marker", n("marker_invalid")), ("before_start", n("frames_before_start")),  # pictures after the stop command are normal: stopping takes time
+    mid = n("frames_missing") - n("frames_unreadable") - n("frames_lost_head") - n("frames_lost_tail")
+    named = [("missing_head", n("frames_lost_head")), ("missing_tail", n("frames_lost_tail")), ("missing_mid", mid), ("gap>=2", n("gaps_lost_multi")),
+             ("invalid_marker", n("marker_invalid") + n("marker_unknown")), ("backwards", n("frames_backwards")),
+             ("before_start", n("frames_before_start")),  # pictures after the stop command are normal: stopping takes time
              ("first_frame_unmarked", n("first_frame_unmarked"))]
     return ";".join(k for k, v in named if v > 0)
 
 
-def analyse(path, scene, fps, log, t_cmd, t_stop, quality_threads):
-    """One row of measurements for a finished recording (first_frame_unmarked=1 when its first frame shows no marker)."""
+def analyse(path, scene, fps, log, t_cmd, t_stop, quality_threads, raw=None):
+    """One row of measurements for a finished recording (first_frame_unmarked=1 when its first frame shows no marker).
+    raw: where to keep the per-frame markers and times, so the accounting can be redone without the recording."""
     streams, fmt, pts = probe(str(path))
     v = streams.get("video", {})
     row = {"bytes": int(fmt.get("size", 0)), "duration_s": float(fmt.get("duration", 0)), "video_frames": len(pts),
@@ -385,6 +418,8 @@ def analyse(path, scene, fps, log, t_cmd, t_stop, quality_threads):
     row["first_frame_unmarked"] = int(marks[0] < 0)
     good = [(t, m) for t, m in zip(pts, marks) if m >= 0]
     shown = log["frame"]
+    if raw:
+        raw.write_text(json.dumps(dict(t_cmd=t_cmd, t_stop=t_stop, pts=pts, marks=marks, shown=sorted(shown.items()))))
     row.update(frame_accounting(marks, shown, t_cmd, t_stop))
     ivals = [(b - a) * 1000 for a, b in zip(pts, pts[1:])]
     row.update(ival_sd_ms=round(statistics.pstdev(ivals), 2) if ivals else "", ival_p99_ms=round(pct(ivals, 0.99), 2) if ivals else "",
@@ -455,7 +490,8 @@ FIELDS = ["id", "time", "recorder", "scene", "rep", "seconds", "fps", "status", 
           "av_beeps", "av_pairs", "av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min", "player_late", "audible_spread_ms", "error",
           "ssim_edge_t", "psnr_edge_t", "video_kbps", "audio_kbps", "frames_missing_head", "frames_missing_tail", "gap_max", "gaps_multi",
           "marker_invalid_head", "marker_invalid_tail", "frames_before_start", "frames_after_stop", "end_loss_s", "first_frame_unmarked", "defects",
-          "opr_commit", "recorder_bin", "recorder_sha256"]
+          "opr_commit", "recorder_bin", "recorder_sha256", "frames_unreadable", "frames_lost_head", "frames_lost_tail", "gaps_lost_multi",
+          "frames_backwards", "start_delay_max_s", "start_picture_age_s", "end_picture_age_s"]
 
 
 def check_header():
@@ -550,7 +586,7 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
         if not ok or not Path(file).exists():
             row["status"], row["error"] = "recorder failed", row.get("error", "no file")
         else:
-            result = analyse(file, scene, fps, log, t_cmd, t_stop, 2)
+            result = analyse(file, scene, fps, log, t_cmd, t_stop, 2, out_dir / "frames.json")
             row.update(result)
             row["status"] = "error" if "error" in result else "ok"
             row["defects"] = defects(row)
@@ -652,21 +688,48 @@ def report():
 
 def selftest():
     shown = {i: i * 0.1 for i in range(14)}  # markers 0..13; at t_cmd 0.25 picture 2 is up, the last one by t_stop 1.05 is 10: window 2..10
-    pick = lambda marks, *keys: {k: v for k, v in frame_accounting(marks, shown, 0.25, 1.05).items() if k in keys}
+    acc = lambda marks: frame_accounting(marks, shown, 0.25, 1.05)
+    pick = lambda marks, *keys: {k: v for k, v in acc(marks).items() if k in keys}
     full = list(range(2, 11))
-    clean = frame_accounting(full, shown, 0.25, 1.05)
-    assert (clean["frames_expected"], clean["frames_present"], clean["frames_missing"], clean["gap_max"], clean["start_delay_s"], clean["end_loss_s"]) == (9, 9, 0, 0, -0.05, 0.05), clean
+    clean = acc(full)
+    assert (clean["frames_expected"], clean["frames_present"], clean["frames_missing"], clean["gap_max"]) == (9, 9, 0, 0), clean
+    # picture 2 was up 0.05 s before the command: the recording started 0..0.05 s after it; that age is no delay, and no loss at the end
+    assert pick(full, "start_delay_s", "start_delay_max_s", "start_picture_age_s", "end_loss_s", "end_picture_age_s") == dict(
+        start_delay_s=0, start_delay_max_s=0.05, start_picture_age_s=0.05, end_loss_s=0, end_picture_age_s=0.05)
     assert pick([2, 3, 4, 5, 5, 7, 8, 9, 10], "frames_missing", "gap_max", "gaps_multi", "frames_duplicated", "frames_missing_head", "frames_missing_tail") == dict(
         frames_missing=1, gap_max=1, gaps_multi=0, frames_duplicated=1, frames_missing_head=0, frames_missing_tail=0)
     assert pick([2, 3, 4, 8, 9, 10], "frames_missing", "gap_max", "gaps_multi", "frames_missing_head") == dict(frames_missing=3, gap_max=3, gaps_multi=1, frames_missing_head=0)
-    assert pick(list(range(4, 11)), "frames_missing", "frames_missing_head", "gap_max", "start_delay_s") == dict(frames_missing=2, frames_missing_head=2, gap_max=2, start_delay_s=0.15)
-    assert pick(list(range(2, 9)), "frames_missing", "frames_missing_tail", "gap_max", "end_loss_s") == dict(frames_missing=2, frames_missing_tail=2, gap_max=2, end_loss_s=0.25)
+    assert pick(list(range(4, 11)), "frames_missing", "frames_missing_head", "gap_max", "start_delay_s", "start_delay_max_s", "start_picture_age_s") == dict(
+        frames_missing=2, frames_missing_head=2, gap_max=2, start_delay_s=0.15, start_delay_max_s=0.25, start_picture_age_s=0)
+    assert pick(list(range(2, 9)), "frames_missing", "frames_missing_tail", "gap_max", "end_loss_s", "end_picture_age_s") == dict(
+        frames_missing=2, frames_missing_tail=2, gap_max=2, end_loss_s=0.15, end_picture_age_s=0.05)
     assert pick([-1] + full, "frames_missing", "marker_invalid", "marker_invalid_head", "marker_invalid_tail") == dict(frames_missing=0, marker_invalid=1, marker_invalid_head=1, marker_invalid_tail=0)
     assert pick([0, 1] + full + [11, 12], "frames_missing", "frames_before_start", "frames_after_stop") == dict(frames_missing=0, frames_before_start=2, frames_after_stop=2)
-    none = frame_accounting([-1, -1], shown, 0.25, 1.05)
-    assert (none["frames_missing"], none["frames_present"], none["frames_missing_head"], none["marker_invalid"], none["marker_invalid_head"], none["start_delay_s"]) == (9, 0, 9, 2, 2, ""), none
-    assert defects(dict(clean)) == "" and defects(dict(frame_accounting([2, 3, 4, 8, 9, 10], shown, 0.25, 1.05))) == "missing_mid;gap>=2"
+    none = acc([-1, -1])
+    assert (none["frames_missing"], none["frames_present"], none["frames_missing_head"], none["marker_invalid"], none["marker_invalid_head"], none["start_delay_s"], none["frames_unreadable"]) == (9, 0, 9, 2, 2, "", 0), none
+    d = lambda marks: defects(acc(marks))
+    assert d(full) == "" and d([2, 3, 4, 8, 9, 10]) == "missing_mid;gap>=2" and d(list(range(4, 11))) == "missing_head;gap>=2"
+    # an unreadable or misread frame where a picture is missing is a bad marker, not a lost picture; a real gap stays one
+    assert pick([2, 3, -1, 5, 6, 7, 8, 9, 10], "frames_missing", "frames_unreadable") == dict(frames_missing=1, frames_unreadable=1)
+    assert d([2, 3, -1, 5, 6, 7, 8, 9, 10]) == "invalid_marker" and d([2, 3, 99, 5, 6, 7, 8, 9, 10]) == "invalid_marker"
+    assert d([2, 3, -1, 7, 8, 9, 10]) == "missing_mid;gap>=2;invalid_marker" and d([2, 3, -1, 4, 8, 9, 10]) == "missing_mid;gap>=2;invalid_marker"
+    assert pick(full[:7] + [-1, -1], "frames_unreadable", "end_loss_s") == dict(frames_unreadable=2, end_loss_s=0) and d([-1, 3] + full[2:]) == "invalid_marker"
+    # a stale picture after a newer one is a defect; a repeated one is not
+    assert pick([2, 3, 4, 3, 5, 6, 7, 8, 9, 10], "frames_backwards", "frames_missing") == dict(frames_backwards=1, frames_missing=0)
+    assert d([2, 3, 4, 3, 5, 6, 7, 8, 9, 10]) == "backwards" and d([2, 3, 3, 3, 4, 5, 6, 7, 8, 9, 10]) == ""
+    # a still screen: picture 3 stays up until long after the stop; held for 3.7 s, nothing lost, nothing late
+    still = frame_accounting([2] * 3 + [3] * 100, {0: 0.0, 1: 0.1, 2: 0.2, 3: 0.3, 4: 5.0}, 0.25, 4.0)
+    assert (still["frames_missing"], still["end_loss_s"], still["end_picture_age_s"], still["start_delay_s"], still["start_delay_max_s"], defects(still)) == (0, 0, 3.7, 0, 0.05, ""), still
     print("selftest ok")
+
+
+def account():
+    """Redo the picture accounting of every run in the work folder from its frames.json (written by analyse)."""
+    for f in sorted((SCRATCH / "work").glob("*/frames.json")):
+        d = json.loads(f.read_text())
+        row = frame_accounting(d["marks"], dict(d["shown"]), d["t_cmd"], d["t_stop"])
+        row["first_frame_unmarked"] = int(d["marks"][0] < 0)
+        print(f.parent.name, defects(row) or "clean", {k: row[k] for k in ("frames_missing", "frames_unreadable", "start_delay_s", "start_delay_max_s", "end_loss_s", "end_picture_age_s")})
 
 
 def plan(a):
@@ -679,7 +742,7 @@ def plan(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "plan", "report", "selftest"])
+    ap.add_argument("cmd", choices=["run", "plan", "report", "selftest", "account"])
     ap.add_argument("--recorders", default="app,app-high,opr-sw,obs-default,obs-quality,obs-quality-open,ffmpeg")
     ap.add_argument("--scenes", default="all", help="comma list or 'all' (the six content scenes; avsync is separate)")
     ap.add_argument("--avsync", type=int, default=0, help="repetitions of the 60 s avsync scene per recorder")
@@ -693,6 +756,8 @@ def main():
     a = ap.parse_args()
     if a.cmd == "selftest":
         return selftest()
+    if a.cmd == "account":
+        return account()
     if a.cmd == "report":
         return report()
     names, scenes, total = plan(a)
