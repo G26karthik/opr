@@ -37,17 +37,20 @@ fn present(id: &str) -> &str {
 
 /// What the screen is captured with: the settings as the window saved them.
 fn video_request(s: &Settings, source: Source) -> VideoRequest {
-    // The chosen codec may have gone with a driver or a graphics card; H.264 always works.
-    let codec = if platform::av1_available() { s.codec } else { VideoCodec::H264 };
     VideoRequest {
         source,
         quality: s.quality,
-        codec,
+        codec: codec(s.codec, platform::av1_available),
         resolution: s.resolution,
         fps: s.fps,
         cursor: s.cursor,
         software: false,
     }
+}
+
+/// The chosen codec may have gone with a driver or a graphics card; H.264 always works.
+fn codec(chosen: VideoCodec, av1_available: impl FnOnce() -> bool) -> VideoCodec {
+    if chosen == VideoCodec::Av1 && !av1_available() { VideoCodec::H264 } else { chosen }
 }
 
 fn config(
@@ -550,6 +553,14 @@ mod tests {
         app::{RESOLUTIONS, audio_at, quality_at},
         settings::FRAME_RATES,
     };
+
+    /// The AV1 probe can take a while after launch; an H.264 recording must not wait for it.
+    #[test]
+    fn h264_does_not_wait_for_the_av1_probe() {
+        assert_eq!(codec(VideoCodec::H264, || panic!("probed AV1 for an H.264 recording")), VideoCodec::H264);
+        assert_eq!(codec(VideoCodec::Av1, || false), VideoCodec::H264);
+        assert_eq!(codec(VideoCodec::Av1, || true), VideoCodec::Av1);
+    }
 
     /// Every choice the window offers, saved and read back, reaches the engine as it was picked.
     #[test]
