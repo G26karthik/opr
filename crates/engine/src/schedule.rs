@@ -39,6 +39,9 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
+/// Quantiser steps added to a frame that only the camera changed: its bits are the bubble's, and the
+/// bubble's noise is not worth the base quality (synthetic: -6.6% of a screen+camera file, docs/BACKLOG.md).
+const CAMERA_QP: u8 = 4;
 /// A change below this share of the picture counts as small; above it, a new picture (see `refs`).
 pub(crate) const SMALL: f32 = 1.0 / 64.0;
 
@@ -168,6 +171,9 @@ impl Scheduler {
         };
         // H.264 ends at 51.
         let qp = (self.base_qp + penalty as u8).min(51);
+        // Key and refine frames re-code the whole picture and stay sharp; `blurred` ignores the offset.
+        let coarse = if self.adaptive && screen.is_none() && camera && !key && !refine { CAMERA_QP } else { 0 };
+        let hint_qp = (qp + coarse).min(51);
         if qp > self.base_qp {
             self.blurred = true;
         } else if !small {
@@ -175,7 +181,7 @@ impl Scheduler {
         }
         // A camera-only frame is the camera's cost, not a sign of heavy screen change.
         self.counted = screen.is_some() || !camera;
-        Some(FrameHint { key, qp })
+        Some(FrameHint { key, qp: hint_qp })
     }
 
     /// Reports the size of every encoded packet.
@@ -254,7 +260,26 @@ mod tests {
             }
         }
         assert!(after.iter().any(|&(_, qp)| qp > s.base_qp), "the heavy change raised the QP first");
-        assert!(after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp == s.base_qp), "{after:?}");
+        assert!(after.iter().any(|&(_, qp)| qp == s.base_qp), "the refine frame is sharp: {after:?}");
+        assert!(
+            after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp == s.base_qp + CAMERA_QP),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn a_camera_only_frame_is_coarser_but_never_a_key_or_refine_frame_or_a_fixed_quantiser() {
+        let hints = |quality| {
+            let mut s = Scheduler::new(quality, (1920, 1080), 30);
+            let first = s.tick(0, Some(Change::WHOLE), false).unwrap();
+            let camera = s.tick(33_333_333, None, true).unwrap();
+            (s.base_qp, first, camera)
+        };
+        let (base, first, camera) = hints(Quality::Automatic);
+        assert!(first.key && first.qp == base, "the key frame stays at the base QP");
+        assert_eq!(camera.qp, base + CAMERA_QP);
+        let (base, _, camera) = hints(Quality::Maximum);
+        assert_eq!(camera.qp, base, "a fixed quantiser stays fixed");
     }
 
     #[test]
