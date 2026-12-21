@@ -36,8 +36,17 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   slower than idle on df29b8c against 87 ms on v0.1.3; about 90 ms of that is probably the AV1 probe wait, not isolated.
 - Cause found: `video_request` (crates/app/src/app/record.rs) calls `platform::av1_available()` on every recording
   even when the codec is H.264, the default.
-- Next: ask for the probe only when the codec is AV1 (test first), then re-run `startup.py record --scenario immediate`.
-  Visible window at 90 ms is still above the 70 ms target: profile the first frame.
+- Implemented: c6a8cbb asks for the probe only when AV1 is chosen (test `h264_does_not_wait_for_the_av1_probe`
+  failed first). Re-measured (df29b8c vs f99a98f, 16 recordings each, Record at about 55 ms after launch): Record ->
+  first picture when the first press counts 204.6 -> 156.6 ms, all runs 229 -> 168 ms; first visible window 54.9 ms
+  in both.
+- Bug found by that run, in every build: with the Window source, a press before the window list arrived was dropped
+  ("Choose a window to record first."); 6-7 of 16 runs needed a second press. Fixed: the press waits for the list and
+  starts when it lands (test `a_press_before_the_window_list_arrives_waits_for_it` failed first). Measured (f99a98f vs
+  the fix, 16 each, machine busier than the run above): second press 6/16 -> 0/16; Record -> first picture median
+  179 -> 173 ms, p90 1643 -> 187 ms; launch -> first picture p90 1726 -> 262 ms.
+- Limits: first visible window 55 ms on a quiet machine, 71-76 ms with other sessions' jobs running; one laptop only.
+- Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 
 ## 3. Recording memory (target under 100 MB) - verified, target not met
 - Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M), software 163-166 MB; v0.1.2 116-118 MB.
@@ -49,7 +58,15 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 ## 4. CPU and GPU on a still screen - partial
 - Evidence: 1080p60 still screen 3.5 % of a core (AMD 780M); 1080p30 hardware 2.5-6.4 % across six scenes under
   other load (BENCHMARKS.md).
-- Next: idle wake-ups and polling audit; power, battery and thermals (never measured); CPU-only machines.
+- Idle app, mic and camera off (SP idle.ps1: 30 s, CPU time and summed thread context switches of the opr process,
+  fresh settings folder): v0.1.3 and df29b8c both 0.0 ms CPU per second, 0.1-0.9 context switches per second,
+  working set 34-43 MB, private 8-9 MB, 10-11 threads, shown or minimised. Verified: nothing polls with both off.
+- Audit (code): with the mic on, the level meter wakes 20 times a second; with the camera on, a 33 ms preview timer
+  runs. Both were gated on `is_visible()` only, which stays true while minimised. d18f372 also stops them while
+  minimised (Windows reports minimise as a resize; the winit hook re-syncs on a change). Unverified on a live device:
+  the mic and camera were not opened without the owner's permission.
+- Next: power, battery and thermals (never measured); CPU-only machines; idle cost with mic/camera on once a
+  virtual device is available.
 
 ## 5. Quality and compression at 1080p60 and 4K - partial
 - Evidence: BENCHMARKS.md; per scene 21-59 % smaller than v0.1.2 (the 44 % headline is a geometric mean over six
@@ -75,17 +92,34 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 ## 8. Camera and video (presenter recording) - partial, synthetic
 - Evidence: separate camera file 5973 -> 3028 KB/min; NV12 cameras lent without conversion (0.25 ms per frame);
   NVIDIA camera-region quantiser -61.5 % camera bytes (synthetic). No real webcam was ever recorded.
-- Next (running): measure camera processing, compositing, copies and the camera's share of the bit rate with fake
-  cameras; implement the best one or two. Then: high DPI with the camera on, machines without a hardware encoder,
-  frame pacing under load.
+- Measured (synthetic 1080p typing plus a noisy 720p fake camera, AMD H.264): the bubble costs 854 KB/min of
+  1797. `CameraRenderer::render` 2.3 ms at 302 px, 6.5 ms at 540 px. The AMD encoder ignores region quantisers.
+- Implemented (f99a98f): a frame where only the camera changed gets 4 more quantiser steps (never a key or refine
+  frame, never a fixed-quantiser quality). Screen + camera 1797 -> 1679 KB/min (-6.6 %), the bubble's own cost -14 %,
+  PSNR outside the bubble 45.25 -> 45.22 dB. Offset sweep 0/4/8/12/16/22: 1797/1679/1633/1610/1589/1565 KB/min; 4 chosen;
+  the face quality of larger offsets was not judged. Unverified: real camera noise, GPU timings, NVIDIA and Intel encoders.
+- Next: redraw only the bubble's rectangle on camera-only ticks; repeat the sweep on NVIDIA; high DPI with the camera
+  on, machines without a hardware encoder, frame pacing under load.
 
-## 9. Audio - unverified
+## 9. Audio - partial, fake devices
 - Evidence: AAC on Windows and macOS, Opus on Linux. Echo reduction is Windows only and its effect was not measured.
-- Next: mixing levels and clipping of microphone plus system sound, silence handling, device interruption and
-  recovery, with fake devices; speech quality per bit rate.
+- Implemented (e1eabf7): a microphone alone records at the speech rate (Linux Opus 48 kbit/s; Windows stays at 96, the
+  lowest its AAC encoder takes; macOS stays at 96 until a Mac run opens AAC at 64); a wrong-size Opus block is an
+  error instead of a panic; fake-device session tests for silence, gaps, the soft limiter on microphone plus system
+  sound, and an hour of sound.
+- Found, not changed: on Windows a microphone packet more than 20 ms late without a discontinuity flag starts a new
+  run (documented by a test). Applying that rule to system sound only needs a test on real hardware first.
+- Limits: no real device was opened; the full Linux and macOS suites run on CI only.
+- Next: device interruption and recovery with fake devices; speech quality per bit rate.
 
 ## 10. First-time user experience - unverified
 - The redesigned window was checked on Windows 11 only.
+- 4fea693 (UX pass, `cargo test -p opr` 53 passed, both new tests failed first): Settings Back returns to the page it
+  was opened from (Result no longer drops to Home and loses the cut controls); a cut whose end is not after its start
+  is refused with what to change; every error message says what happened and what to do next; the Home quality chip
+  says "Automatic"; plainer Settings wording; H.264 heading "Video encoder (H.264)".
+- Open product decision: the microphone is off by default, so a first tutorial can be silent. Turning it on by
+  default opens a device the student did not pick; not changed without the owner.
 - Next: walk a student's path (download, first start, camera position, record, status, stop, recover, cut, share)
   with a fresh settings folder and a synthetic window; list every default, warning and failure message.
 
