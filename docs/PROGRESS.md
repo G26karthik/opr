@@ -365,6 +365,13 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
 
+## Session 2026-12-21 (recording memory, on dev)
+- The GPU screen started at the full output size although no frame had arrived, and the compositor kept a full-size BGRA
+  scene (about 10 MB at 1080p) even when it converts the screen directly. Now the screen starts as one black pixel, which
+  the passes read for every pixel, and the scene is made on first need. Memory probe on a synthetic window (AMD, 1080p60,
+  3 runs each): recording peak 125.5-127.8 -> 91.5-92.9 MB. Packaged app, camera layer, NVIDIA and 4K not measured yet
+  (BACKLOG.md 3).
+
 ## Session 2026-12-19 (consolidation on dev)
 
 - Deleted the unpublished v0.1.1 draft release. v0.1.2 replaces it, and nothing linked to it. The tag v0.1.1 is kept (annotated tag 0d4dbd67, commit 0d5a732), and release.yml can rebuild the files from it. Digests of the deleted files:

@@ -2,7 +2,7 @@
 //!
 //! The screen is scaled to fit and the layers are blended over it in a BGRA scene texture. The
 //! scene is converted to NV12 in two passes, luma and chroma. When nothing is scaled and there are
-//! no layers, the screen is converted directly.
+//! no layers, the screen is converted directly, and the scene is not made until something needs it.
 
 use super::{
     capture::Screen,
@@ -124,6 +124,27 @@ struct Passes {
     chroma: ID3D11PixelShader,
 }
 
+/// The BGRA picture that the screen is scaled into and the layers are blended over.
+struct Scene {
+    tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+}
+
+impl Scene {
+    fn new(dev: &ID3D11Device, out: (u32, u32)) -> Result<Self> {
+        let err = fail("Preparing the compositor");
+        let bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        let tex = texture(dev, out, DXGI_FORMAT_B8G8R8A8_UNORM, bind, None)?;
+        let (mut rtv, mut srv) = (None, None);
+        unsafe {
+            dev.CreateRenderTargetView(&tex, None, Some(&mut rtv)).map_err(&err)?;
+            dev.CreateShaderResourceView(&tex, None, Some(&mut srv)).map_err(&err)?;
+        }
+        Ok(Self { tex, rtv: rtv.expect("set on success"), srv: srv.expect("set on success") })
+    }
+}
+
 pub(super) struct Composer {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -133,9 +154,8 @@ pub(super) struct Composer {
     bilinear: ID3D11SamplerState,
     /// Premultiplied alpha: the source counts fully, the destination loses what the source covers.
     over: ID3D11BlendState,
-    scene: ID3D11Texture2D,
-    scene_rtv: ID3D11RenderTargetView,
-    scene_srv: ID3D11ShaderResourceView,
+    /// Made the first time a frame needs it.
+    scene: Option<Scene>,
     /// Holds the `Window` of the pass being drawn.
     window: ID3D11Buffer,
     /// The scene shows the current screen and layers.
@@ -226,18 +246,6 @@ impl Composer {
         let mut over = None;
         unsafe { dev.CreateBlendState(&blend, Some(&mut over)) }.map_err(&err)?;
 
-        let scene = texture(
-            &dev,
-            out,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-            None,
-        )?;
-        let (mut rtv, mut srv) = (None, None);
-        unsafe {
-            dev.CreateRenderTargetView(&scene, None, Some(&mut rtv)).map_err(&err)?;
-            dev.CreateShaderResourceView(&scene, None, Some(&mut srv)).map_err(&err)?;
-        }
         let buffer = D3D11_BUFFER_DESC {
             ByteWidth: size_of::<Window>() as u32,
             Usage: D3D11_USAGE_DEFAULT,
@@ -254,9 +262,7 @@ impl Composer {
             ps,
             bilinear: bilinear.expect("set on success"),
             over: over.expect("set on success"),
-            scene,
-            scene_rtv: rtv.expect("set on success"),
-            scene_srv: srv.expect("set on success"),
+            scene: None,
             window: window.expect("set on success"),
             scene_ok: false,
             sprites: Vec::new(),
@@ -277,16 +283,21 @@ impl Composer {
             self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.window.clone())]));
         }
         let (mut source, mut from) = (screen.view(), Window::of(screen));
-        if layers.is_empty() && screen.size == self.out && !self.view.zoomed() {
+        // A blank screen is one pixel, which the passes read for every pixel of the frame.
+        let unscaled = screen.size == self.out || screen.size == Screen::BLANK;
+        if layers.is_empty() && unscaled && !self.view.zoomed() {
             self.sprites.clear();
             self.scene_ok = false;
         } else {
             let changed = self.sync(&layers)?;
+            if self.scene.is_none() {
+                self.scene = Some(Scene::new(&self.dev, self.out)?);
+            }
             if fresh || changed || !self.scene_ok {
                 self.draw_scene(screen);
                 self.scene_ok = true;
             }
-            (source, from) = (&self.scene_srv, Window::whole(self.out));
+            (source, from) = (&self.scene.as_ref().expect("made above").srv, Window::whole(self.out));
         }
         let (w, h) = self.out;
         self.draw(&self.ps.luma, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
@@ -349,6 +360,7 @@ impl Composer {
     }
 
     fn draw_scene(&self, screen: &Screen) {
+        let scene = self.scene.as_ref().expect("render makes the scene first");
         if screen.size == self.out && !self.view.zoomed() {
             // Nothing to scale: a copy costs a fraction of a pass.
             let part = D3D11_BOX {
@@ -359,11 +371,11 @@ impl Composer {
                 bottom: screen.last.1 + 1,
                 back: 1,
             };
-            unsafe { self.ctx.CopySubresourceRegion(&self.scene, 0, 0, 0, 0, &screen.tex, 0, Some(&part)) };
+            unsafe { self.ctx.CopySubresourceRegion(&scene.tex, 0, 0, 0, 0, &screen.tex, 0, Some(&part)) };
         } else {
-            unsafe { self.ctx.ClearRenderTargetView(&self.scene_rtv, &[0.0, 0.0, 0.0, 1.0]) };
+            unsafe { self.ctx.ClearRenderTargetView(&scene.rtv, &[0.0, 0.0, 0.0, 1.0]) };
             let area = fit(screen.size, self.out);
-            self.draw(&self.ps.scale, screen.view(), self.crop(screen), &self.scene_rtv, area, false);
+            self.draw(&self.ps.scale, screen.view(), self.crop(screen), &scene.rtv, area, false);
         }
         for s in &self.sprites {
             let (w, h) = (s.image.w as i32, s.image.h as i32);
@@ -373,7 +385,7 @@ impl Composer {
                     &self.ps.sprite,
                     &s.srv,
                     Window::whole((s.image.w, s.image.h)),
-                    &self.scene_rtv,
+                    &scene.rtv,
                     Rect { x: s.x, y: s.y, w: w as u32, h: h as u32 },
                     true,
                 );
@@ -461,17 +473,26 @@ mod tests {
         view: View,
     ) -> (Vec<u8>, Vec<u8>) {
         let gpu = Gpu::warp().expect("WARP exists on every Windows");
+        let screen = screen(&gpu, size, pixels, origin, part);
+        let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
+        let mut composer = Composer::new(&gpu, out).unwrap();
+        composer.set_view(view);
+        composer.render(&screen, true, layers, &target).unwrap();
+        planes(&gpu, &target, out)
+    }
+
+    /// The part of `pixels` of size `part` that starts at `origin`, as the GPU path's screen.
+    fn screen(gpu: &Gpu, size: (u32, u32), pixels: &[u8], origin: (u32, u32), part: (u32, u32)) -> Screen {
         let tex =
             texture(&gpu.dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, Some(pixels)).unwrap();
         let mut srv = None;
         unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
         let last = (origin.0 + part.0 - 1, origin.1 + part.1 - 1);
-        let screen = Screen { origin, last, ..Screen::whole(tex, srv, part) };
-        let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
-        let mut composer = Composer::new(&gpu, out).unwrap();
-        composer.set_view(view);
-        composer.render(&screen, true, layers, &target).unwrap();
+        Screen { origin, last, ..Screen::whole(tex, srv, part) }
+    }
 
+    /// The luma plane and the chroma plane of `target`.
+    fn planes(gpu: &Gpu, target: &Target, out: (u32, u32)) -> (Vec<u8>, Vec<u8>) {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { target.tex.GetDesc(&mut desc) };
         (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
@@ -495,6 +516,24 @@ mod tests {
 
     fn solid(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
         [b, g, r, 255].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn a_blank_screen_is_converted_without_a_scene() {
+        // The scene is a full size texture; a recording that never scales or shows a layer never needs it.
+        let (gpu, out) = (Gpu::warp().unwrap(), (64, 36));
+        let blank = screen(&gpu, Screen::BLANK, &solid(1, 1, [0, 0, 0]), (0, 0), Screen::BLANK);
+        let target = Target::new(&gpu, out, None).unwrap();
+        let mut composer = Composer::new(&gpu, out).unwrap();
+        composer.render(&blank, true, &[], &target).unwrap();
+        assert!(composer.scene.is_none());
+        let (luma, chroma) = planes(&gpu, &target, out);
+        assert!(luma.iter().all(|&y| y == 16) && chroma.iter().all(|&c| c == 128), "black");
+        let layer = Layer { image: Arc::new(Image { w: 8, h: 8, data: [0, 0, 255, 255].repeat(64) }), x: 0, y: 0 };
+        composer.render(&blank, false, &[layer], &target).unwrap();
+        assert!(composer.scene.is_some(), "a layer needs the scene");
+        let (luma, _) = planes(&gpu, &target, out);
+        assert!(luma[0].abs_diff(63) <= 1 && luma[64 * 20 + 40] == 16, "red layer on black");
     }
 
     #[test]

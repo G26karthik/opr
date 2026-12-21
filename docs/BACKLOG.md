@@ -48,12 +48,22 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Limits: first visible window 55 ms on a quiet machine, 71-76 ms with other sessions' jobs running; one laptop only.
 - Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 
-## 3. Recording memory (target under 100 MB) - verified, target not met
-- Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M), software 163-166 MB; v0.1.2 116-118 MB.
-  About 21 MB are the driver's long-term reference buffers (PROGRESS.md, 2026-12-19).
-- Done: target textures filled from one seed texture (147 -> 142 MB).
-- Next: break down the rest (capture pool, staging, encoder pools, UI buffers) with the packaged app and a synthetic
-  window; GPU and driver allocations; long-reference cost per GPU.
+## 3. Recording memory (target under 100 MB) - partial: met on one probe, unverified elsewhere
+- Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M, mem.py desktop), software 163-166 MB; v0.1.2
+  116-118 MB. About 21 MB are the driver's long-term reference buffers (PROGRESS.md, 2026-12-19).
+- Probe (2026-12-21, scratch `memprobe`, not in the repo): Recorder on a 1920x1080 window drawn at 60 fps, alpha 1/255,
+  click-through and at the bottom of the z-order, so only that window is captured; AMD, H.264, no audio. Process private
+  bytes sampled through start, motion, still and stop. Base 125.5-127.8 MB.
+- Done: target textures filled from one seed texture (147 -> 142 MB). The GPU screen starts as one black pixel
+  (`Screen::BLANK`) and the compositor makes its full-size scene only when a frame needs it (layers, scaling or zoom).
+  Probe peak 125.5-127.8 -> 91.5-92.9 MB, 3 runs each; test `a_blank_screen_is_converted_without_a_scene`.
+- Probe findings: the OS peak (114.8 MB) is set while the probe makes its own window, before the recorder starts.
+  A WGC pool of 3 or 2 buffers instead of the default: no reliable change, dropped. Encoder input slots 4 -> 3: about
+  3 MB, not done until a 4K60 throughput test shows no dropped frames.
+- Not verified: the packaged app (UI, preview), with a camera layer (the scene is made then, +10 MB at 1080p), NVIDIA,
+  4K, the software path, mem.py desktop runs.
+- Next: measure those; then the remaining candidates: the AV1 check device made at app start, the camera file's second
+  device, the encoder self-test transient.
 
 ## 4. CPU and GPU on a still screen - partial
 - Evidence: 1080p60 still screen 3.5 % of a core (AMD 780M); 1080p30 hardware 2.5-6.4 % across six scenes under

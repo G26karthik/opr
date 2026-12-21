@@ -82,6 +82,10 @@ pub(super) struct Screen {
 }
 
 impl Screen {
+    /// The GPU path's picture until the first frame arrives: one black pixel. The compositor reads it for every
+    /// pixel of the frame, so nothing of the full size is allocated for a picture nobody has seen yet.
+    pub const BLANK: (u32, u32) = (1, 1);
+
     fn new(gpu: &Gpu, size: (u32, u32), cpu: bool) -> Result<Self> {
         let err = fail("Creating the screen texture");
         if cpu {
@@ -226,7 +230,7 @@ impl Capture {
             cpu,
             held: None,
             views: Vec::new(),
-            screen: Screen::new(gpu, size, cpu)?,
+            screen: Screen::new(gpu, if cpu { size } else { Screen::BLANK }, cpu)?,
             regions,
             damage: Vec::new(),
             whole: true,
