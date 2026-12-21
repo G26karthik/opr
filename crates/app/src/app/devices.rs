@@ -76,6 +76,11 @@ impl App {
         }
         self.refresh(List::Cameras);
         self.refresh(List::Microphones);
+        // Probing the graphics card for an AV1 encoder takes about 0.1 s.
+        thread::spawn(|| {
+            let av1 = platform::av1_available();
+            on_ui(move |app| app.state().set_av1_available(av1));
+        });
         self.recover();
     }
 

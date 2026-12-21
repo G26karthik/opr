@@ -270,7 +270,6 @@ impl App {
     fn push_recording(&self, s: &Settings) {
         let st = self.state();
         st.set_quality(quality_index(s.quality));
-        st.set_av1_available(opr_engine::platform::av1_available());
         st.set_av1(s.codec == VideoCodec::Av1);
         if let Quality::Custom(strength) = s.quality {
             st.set_strength(f32::from(strength));
