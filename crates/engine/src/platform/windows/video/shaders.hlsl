@@ -51,6 +51,12 @@ float4 sprite(Vertex v) : SV_Target {
     return load(int2(v.uv * size));
 }
 
+// A layer's pixel at picture position p, nothing outside the layer: origin is minus the layer's place.
+float4 at(int2 p) {
+    int2 q = p + origin;
+    return all(q >= 0 && q < size) ? src.Load(int3(q, 0)) : 0;
+}
+
 // BT.709, limited range, from gamma-encoded RGB.
 float3 yuv(float3 c) {
     float y = dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -72,4 +78,22 @@ float2 chroma(Vertex v) : SV_Target {
     float3 c = load(left).rgb + load(left + down).rgb + 2 * (load(p).rgb + load(p + down).rgb) +
                load(p + int2(1, 0)).rgb + load(p + int2(1, 1)).rgb;
     return yuv(c * 0.125).yz;
+}
+
+// A premultiplied layer blended straight into a plane that holds the screen: the blend keeps 1 - alpha
+// of the plane, black level included, so the layer adds its own value less that share of black.
+float4 sprite_luma(Vertex v) : SV_Target {
+    float4 c = at(int2(v.pos.xy));
+    return float4(yuv(c.rgb).x - (1 - c.a) * 16.0 / 255, 0, 0, c.a);
+}
+
+// The taps of chroma. Blending the planes rather than the pixels differs only where alpha changes
+// between the taps, by how alpha and the screen vary together there.
+float4 sprite_chroma(Vertex v) : SV_Target {
+    int2 p = int2(v.pos.xy) * 2;
+    int2 left = int2(max(p.x - 1, 0), p.y);
+    int2 down = int2(0, 1);
+    float4 c = at(left) + at(left + down) + 2 * (at(p) + at(p + down)) + at(p + int2(1, 0)) + at(p + int2(1, 1));
+    c *= 0.125;
+    return float4(yuv(c.rgb).yz - (1 - c.a) * 128.0 / 255, 0, c.a);
 }

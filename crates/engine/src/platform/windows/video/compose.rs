@@ -1,8 +1,8 @@
 //! Composes the screen picture and the layers on the GPU and converts the result to NV12.
 //!
-//! The screen is scaled to fit and the layers are blended over it in a BGRA scene texture. The
-//! scene is converted to NV12 in two passes, luma and chroma. When nothing is scaled and there are
-//! no layers, the screen is converted directly, and the scene is not made until something needs it.
+//! The screen is converted to NV12 in two passes, luma and chroma, and the layers are blended straight
+//! into the planes. A screen that must be scaled or zoomed is first drawn into a BGRA scene texture with
+//! the layers over it, and the scene is converted instead; the scene is not made until something needs it.
 
 use super::{
     capture::Screen,
@@ -113,8 +113,15 @@ struct Sprite {
     image: Arc<Image>,
     x: i32,
     y: i32,
-    tex: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
+}
+
+impl Sprite {
+    /// Some of the sprite lies inside a picture of size `out`.
+    fn shows(&self, out: (u32, u32)) -> bool {
+        let (w, h) = (self.image.w as i32, self.image.h as i32);
+        self.x < out.0 as i32 && self.y < out.1 as i32 && self.x + w > 0 && self.y + h > 0
+    }
 }
 
 struct Passes {
@@ -122,6 +129,8 @@ struct Passes {
     sprite: ID3D11PixelShader,
     luma: ID3D11PixelShader,
     chroma: ID3D11PixelShader,
+    sprite_luma: ID3D11PixelShader,
+    sprite_chroma: ID3D11PixelShader,
 }
 
 /// The BGRA picture that the screen is scaled into and the layers are blended over.
@@ -217,6 +226,8 @@ impl Composer {
             sprite: pixel(s!("sprite"))?,
             luma: pixel(s!("luma"))?,
             chroma: pixel(s!("chroma"))?,
+            sprite_luma: pixel(s!("sprite_luma"))?,
+            sprite_chroma: pixel(s!("sprite_chroma"))?,
         };
         let mut vs = None;
         unsafe { dev.CreateVertexShader(&compile(s!("vs"), s!("vs_5_0"))?, None, Some(&mut vs)) }.map_err(&err)?;
@@ -285,11 +296,13 @@ impl Composer {
         let (mut source, mut from) = (screen.view(), Window::of(screen));
         // A blank screen is one pixel, which the passes read for every pixel of the frame.
         let unscaled = screen.size == self.out || screen.size == Screen::BLANK;
-        if layers.is_empty() && unscaled && !self.view.zoomed() {
-            self.sprites.clear();
+        // Layers over the screen as it is go straight into the planes: through the scene, every camera
+        // picture would cost a full size texture and a copy of the screen.
+        let direct = unscaled && !self.view.zoomed();
+        let changed = self.sync(&layers)?;
+        if direct {
             self.scene_ok = false;
         } else {
-            let changed = self.sync(&layers)?;
             if self.scene.is_none() {
                 self.scene = Some(Scene::new(&self.dev, self.out)?);
             }
@@ -302,6 +315,17 @@ impl Composer {
         let (w, h) = self.out;
         self.draw(&self.ps.luma, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
         self.draw(&self.ps.chroma, source, from, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
+        for s in self.sprites.iter().filter(|s| direct && s.shows(self.out)) {
+            let (sw, sh) = (s.image.w as i32, s.image.h as i32);
+            let from = Window { origin: [-s.x, -s.y], ..Window::whole((s.image.w, s.image.h)) };
+            let area = Rect { x: s.x, y: s.y, w: s.image.w, h: s.image.h };
+            self.draw(&self.ps.sprite_luma, &s.srv, from, &target.luma, area, true);
+            // The chroma samples whose taps reach the sprite: a sample reads columns 2x - 1 to 2x + 1, rows 2y and 2y + 1.
+            let (x, y) = ((s.x - 1).div_euclid(2), s.y.div_euclid(2));
+            let (right, bottom) = ((s.x + sw).div_euclid(2), (s.y + sh - 1).div_euclid(2));
+            let area = Rect { x, y, w: (right - x + 1) as u32, h: (bottom - y + 1) as u32 };
+            self.draw(&self.ps.sprite_chroma, &s.srv, from, &target.chroma, area, true);
+        }
         unsafe {
             self.ctx.PSSetShaderResources(0, Some(&[None]));
             self.ctx.OMSetRenderTargets(None, None);
@@ -329,12 +353,8 @@ impl Composer {
 
     fn upload(&mut self, i: usize, layer: &Layer) -> Result<()> {
         let image = &layer.image;
-        if let Some(s) = self.sprites.get_mut(i).filter(|s| (s.image.w, s.image.h) == (image.w, image.h)) {
-            // A camera sprite keeps its size from picture to picture.
-            unsafe { self.ctx.UpdateSubresource(&s.tex, 0, None, image.data.as_ptr().cast(), image.w * 4, 0) };
-            s.image = image.clone();
-            return Ok(());
-        }
+        // A new texture for every picture, even of the same size: updating one in place made the AMD
+        // driver hold about 14 MB more after a few seconds of a still screen (memprobe, 2026-12-21).
         let err = fail("Uploading a layer");
         let tex = texture(
             &self.dev,
@@ -345,7 +365,7 @@ impl Composer {
         )?;
         let mut srv = None;
         unsafe { self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.map_err(err)?;
-        let sprite = Sprite { image: image.clone(), x: layer.x, y: layer.y, tex, srv: srv.expect("set on success") };
+        let sprite = Sprite { image: image.clone(), x: layer.x, y: layer.y, srv: srv.expect("set on success") };
         match self.sprites.get_mut(i) {
             Some(slot) => *slot = sprite,
             None => self.sprites.push(sprite),
@@ -377,19 +397,9 @@ impl Composer {
             let area = fit(screen.size, self.out);
             self.draw(&self.ps.scale, screen.view(), self.crop(screen), &scene.rtv, area, false);
         }
-        for s in &self.sprites {
-            let (w, h) = (s.image.w as i32, s.image.h as i32);
-            let outside = s.x >= self.out.0 as i32 || s.y >= self.out.1 as i32 || s.x + w <= 0 || s.y + h <= 0;
-            if !outside {
-                self.draw(
-                    &self.ps.sprite,
-                    &s.srv,
-                    Window::whole((s.image.w, s.image.h)),
-                    &scene.rtv,
-                    Rect { x: s.x, y: s.y, w: w as u32, h: h as u32 },
-                    true,
-                );
-            }
+        for s in self.sprites.iter().filter(|s| s.shows(self.out)) {
+            let area = Rect { x: s.x, y: s.y, w: s.image.w, h: s.image.h };
+            self.draw(&self.ps.sprite, &s.srv, Window::whole((s.image.w, s.image.h)), &scene.rtv, area, true);
         }
     }
 
@@ -531,9 +541,49 @@ mod tests {
         assert!(luma.iter().all(|&y| y == 16) && chroma.iter().all(|&c| c == 128), "black");
         let layer = Layer { image: Arc::new(Image { w: 8, h: 8, data: [0, 0, 255, 255].repeat(64) }), x: 0, y: 0 };
         composer.render(&blank, false, &[layer], &target).unwrap();
-        assert!(composer.scene.is_some(), "a layer needs the scene");
+        assert!(composer.scene.is_none(), "a layer is blended without the scene");
         let (luma, _) = planes(&gpu, &target, out);
         assert!(luma[0].abs_diff(63) <= 1 && luma[64 * 20 + 40] == 16, "red layer on black");
+    }
+
+    #[test]
+    fn a_layer_over_an_unscaled_screen_is_blended_into_the_planes_without_a_scene() {
+        // The scene costs a full size texture; a camera bubble over the screen as it is needs none.
+        // A half transparent orange layer at an odd place, hanging over the left edge, over a gradient.
+        let (gpu, out) = (Gpu::warp().unwrap(), (64u32, 36u32));
+        let pixels: Vec<u8> =
+            (0..out.0 * out.1).flat_map(|i| [(i % 64 * 3) as u8, 90, (i / 64 * 6) as u8, 255]).collect();
+        let (lw, lh, lx, ly) = (12u32, 10u32, -3i32, 7i32);
+        let orange = [0u8, 64, 128, 128];
+        let image = Image { w: lw, h: lh, data: orange.repeat((lw * lh) as usize) };
+        let layer = Layer { image: Arc::new(image), x: lx, y: ly };
+        let target = Target::new(&gpu, out, None).unwrap();
+        let mut composer = Composer::new(&gpu, out).unwrap();
+        composer.render(&screen(&gpu, out, &pixels, (0, 0), out), true, &[layer], &target).unwrap();
+        assert!(composer.scene.is_none());
+        let (luma, chroma) = planes(&gpu, &target, out);
+        // The same picture blended on the CPU and converted as the CPU path converts it.
+        let mut blended = pixels.clone();
+        for (i, px) in blended.chunks_mut(4).enumerate() {
+            let (x, y) = ((i % 64) as i32 - lx, (i / 64) as i32 - ly);
+            if (0..lw as i32).contains(&x) && (0..lh as i32).contains(&y) {
+                for (p, o) in px[..3].iter_mut().zip(orange) {
+                    *p = (f32::from(o) + f32::from(*p) * (1.0 - 128.0 / 255.0)).round() as u8;
+                }
+            }
+        }
+        let (w, h) = (out.0 as usize, out.1 as usize);
+        let (mut y, mut uv) = (vec![0; w * h], vec![0; w * h / 2]);
+        crate::color::bgra_to_nv12(
+            &blended,
+            w * 4,
+            (w, h),
+            crate::color::Planes { y: &mut y, uv: &mut uv, stride: w },
+            false,
+        );
+        let worst = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(p, q)| p.abs_diff(*q)).max().unwrap();
+        let (dy, duv) = (worst(&luma, &y), worst(&chroma, &uv));
+        assert!(dy <= 2 && duv <= 3, "luma off by {dy}, chroma by {duv}");
     }
 
     #[test]

@@ -57,11 +57,22 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Done: target textures filled from one seed texture (147 -> 142 MB). The GPU screen starts as one black pixel
   (`Screen::BLANK`) and the compositor makes its full-size scene only when a frame needs it (layers, scaling or zoom).
   Probe peak 125.5-127.8 -> 91.5-92.9 MB, 3 runs each; test `a_blank_screen_is_converted_without_a_scene`.
-- Probe findings: the OS peak (114.8 MB) is set while the probe makes its own window, before the recorder starts.
+- Camera layer (probe with a generated 30 fps camera picture, no device): peak 127-131 MB, GPU memory 109.5 MB in motion
+  and 123.5 MB on a still screen. Two causes: the full-size scene the compositor made for any layer (+10 MB), and the
+  camera texture updated in place with UpdateSubresource, which made the AMD driver keep about 14 MB more after a few
+  seconds of a still screen. Done: layers over an unscaled, unzoomed screen are blended straight into the NV12 planes
+  (shaders `sprite_luma`, `sprite_chroma`; the scene stays for scaled or zoomed output), and each camera picture gets a
+  new texture. After, 3 runs each: peak 109.1-112.9 MB, GPU 97.5 MB in motion and still; without a camera unchanged
+  (90.3-92.9 MB). Test `a_layer_over_an_unscaled_screen_is_blended_into_the_planes_without_a_scene` (CPU reference, luma
+  within 2, chroma within 3). Chroma differs from blending first only where alpha changes inside a 2x2 block's taps.
+- Probe findings: the OS peak (114.8 MB without a camera, 117.3 with) is set while the probe makes its own window,
+  before the recorder starts.
   A WGC pool of 3 or 2 buffers instead of the default: no reliable change, dropped. Encoder input slots 4 -> 3: about
   3 MB, not done until a 4K60 throughput test shows no dropped frames.
-- Not verified: the packaged app (UI, preview), with a camera layer (the scene is made then, +10 MB at 1080p), NVIDIA,
-  4K, the software path, mem.py desktop runs.
+- Not verified: the packaged app (UI, preview), NVIDIA, 4K, the software path, mem.py desktop runs, a scaled or zoomed
+  recording with the camera (still uses the scene), the CPU cost of a new camera texture per picture on slow machines.
+  The camera still costs about 17 MB of private memory over no camera, of which 3 MB GPU: the rest is on the CPU side
+  (camera pictures and their conversion), not yet broken down.
 - Next: measure those; then the remaining candidates: the AV1 check device made at app start, the camera file's second
   device, the encoder self-test transient.
 

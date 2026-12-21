@@ -371,6 +371,10 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   the passes read for every pixel, and the scene is made on first need. Memory probe on a synthetic window (AMD, 1080p60,
   3 runs each): recording peak 125.5-127.8 -> 91.5-92.9 MB. Packaged app, camera layer, NVIDIA and 4K not measured yet
   (BACKLOG.md 3).
+- With the camera layer the peak was 127-131 MB: the scene was made for any layer, and updating the camera texture in
+  place made the AMD driver keep about 14 MB more on a still screen. Layers over an unscaled screen are now blended
+  straight into the NV12 planes and each camera picture gets a new texture: peak 109.1-112.9 MB, GPU 109.5/123.5 ->
+  97.5/97.5 MB (motion/still), 3 runs. Still over the 100 MB target with a camera; the rest is CPU side (BACKLOG.md 3).
 
 ## Session 2026-12-19 (consolidation on dev)
 
