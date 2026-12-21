@@ -269,6 +269,8 @@ impl Encoder {
         cheaper: bool,
         setup: &dyn Fn(&ICodecAPI),
     ) -> Result<Self> {
+        // Before the search, whose functions also come from the Media Foundation libraries.
+        let _startup = MediaFoundation::start(MFSTARTUP_FULL).map_err(fail("Starting the video encoder"))?;
         let mut last = Error::Unsupported(format!("there is no {format:?} encoder"));
         for activate in candidates(gpu, format)? {
             match Self::configure(gpu, format, &activate, size, fps, cheaper, setup) {

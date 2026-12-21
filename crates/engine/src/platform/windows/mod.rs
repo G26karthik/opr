@@ -31,6 +31,7 @@ use windows::{
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::CoIncrementMTAUsage,
+            LibraryLoader::LoadLibraryW,
             Performance::*,
             Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW},
         },
@@ -59,12 +60,22 @@ fn init_com() {
     APARTMENT.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
 }
 
+/// Loads the libraries the Media Foundation functions are delay-loaded from. Windows N editions lack them
+/// until the Media Feature Pack is installed, and the first call into a missing one ends the process.
+fn load_media() -> windows::core::Result<()> {
+    for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
+        unsafe { LoadLibraryW(dll) }?;
+    }
+    Ok(())
+}
+
 /// Media Foundation for as long as it lives. `flags` is MFSTARTUP_FULL or MFSTARTUP_LITE.
 struct MediaFoundation;
 
 impl MediaFoundation {
     fn start(flags: u32) -> windows::core::Result<Self> {
         init_com();
+        load_media()?;
         unsafe { MFStartup(MF_VERSION, flags) }?;
         Ok(Self)
     }
