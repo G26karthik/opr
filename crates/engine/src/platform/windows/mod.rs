@@ -31,7 +31,7 @@ use windows::{
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::CoIncrementMTAUsage,
-            LibraryLoader::LoadLibraryW,
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Performance::*,
             Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW},
         },
@@ -62,11 +62,19 @@ fn init_com() {
 
 /// Loads the libraries the Media Foundation functions are delay-loaded from. Windows N editions lack them
 /// until the Media Feature Pack is installed, and the first call into a missing one ends the process.
+/// Loads once per process, from System32 only; the references are kept until the process ends, and the
+/// outcome is cached, so installing the pack needs a restart of the application.
 fn load_media() -> windows::core::Result<()> {
-    for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
-        unsafe { LoadLibraryW(dll) }?;
-    }
-    Ok(())
+    static LOADED: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    LOADED
+        .get_or_init(|| {
+            // If a later library fails, the earlier ones stay loaded (harmless, freed at exit).
+            for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
+                unsafe { LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
+            }
+            Ok(())
+        })
+        .clone()
 }
 
 /// Media Foundation for as long as it lives. `flags` is MFSTARTUP_FULL or MFSTARTUP_LITE.
@@ -112,4 +120,26 @@ pub fn free_space(path: &Path) -> Option<u64> {
     let mut free = 0;
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(super::existing_dir(path)), Some(&mut free), None, None) }.ok()?;
     Some(free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+
+    #[test]
+    fn media_libraries_load_repeatedly_from_system32() {
+        for _ in 0..3 {
+            load_media().expect("Media Foundation libraries load");
+        }
+        let system32 = format!("{}\\system32\\", std::env::var("SystemRoot").unwrap()).to_lowercase();
+        for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
+            // What the delay-load stubs resolve through.
+            let module = unsafe { GetModuleHandleW(dll) }.expect("module stays loaded");
+            let mut buffer = [0u16; 260];
+            let length = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
+            let path = String::from_utf16_lossy(&buffer[..length]).to_lowercase();
+            assert!(path.starts_with(&system32), "{path}");
+        }
+    }
 }

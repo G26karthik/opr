@@ -17,7 +17,12 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   line breaker (c1173b1); duplicate Linux crates removed (31cf74a); AppImage zstd level 19.
 - Limits: Linux is over the target. Parley is a vendored copy (`vendor/parley`) whose only change is in Cargo.toml;
   Thai, Lao, Khmer and Burmese wrap only at spaces.
-- Next: Parley upstream options and a smaller patch (research running); a .tar.xz Linux package (binary alone xz -9e
+- Parley (2026-12-21): no Slint or Cargo setting removes the feature (Slint master and parley 0.14 still
+  enable it), so the patch stays; its tests were deleted (626K -> 520K) and CI now fails on any other difference
+  from crates.io. Upgrade steps in BUILDING.md. Measured: Chinese, Japanese, Korean, Indic scripts and Arabic wrap
+  exactly as before; Thai, Lao, Khmer, Burmese wrap at spaces only; word jumps in Chinese and Japanese text fields are
+  coarser. Asking Slint for a desktop opt-out is open.
+- Next: a .tar.xz Linux package (binary alone xz -9e
   about 4.1 MB) changes the release files, so it needs the owner's approval; measure the macOS dmg on CI.
 
 ## 2. Warm start (target under 70 ms) - partial
@@ -86,7 +91,8 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 
 ## 12. Windows N editions - simulated
 - Done: the missing Media Foundation is detected and reported instead of crashing (df29b8c).
-- Running: load the three Media Foundation DLLs once per process from System32 only.
+- Done (2026-12-21): the three Media Foundation DLLs load once per process, from System32 only, and stay loaded;
+  the simulated N edition still shows the Media Feature Pack notice. Installing the pack needs a restart of OPR.
 - Limit: tested by renaming the imports in a copy of the exe, never on a real N edition.
 
 ## 13. Simplicity
