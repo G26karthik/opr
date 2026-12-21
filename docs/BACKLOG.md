@@ -26,12 +26,18 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   about 4.1 MB) changes the release files, so it needs the owner's approval; measure the macOS dmg on CI.
 
 ## 2. Warm start (target under 70 ms) - partial
-- Evidence (packaged app, this laptop, warm): window handle about 56 ms (v0.1.3); WaitForInputIdle 151.7 -> 48.1 ms
-  after the AV1 probe moved off the UI thread (9cc2627); first paint 85-113 ms from launch.
-- Limits: WaitForInputIdle is not proof of a responsive window. The AV1 probe is a OnceLock the Record path also
-  reads, so pressing Record in the first ~0.1 s may wait for it.
-- Next: measure launch -> visible window, -> responsive (message round trip), Record -> first captured picture, and
-  Record right after launch (`crates/bench/scripts/startup.py`, running); fix the Record path if it blocks.
+- Evidence (packaged v0.1.3 vs release build of df29b8c, this laptop, warm, medians of 20 launches / 16 recordings,
+  `crates/bench/scripts/startup.py`, other builds running so absolute times are noisy):
+  launch -> first visible window 281 -> 90 ms; launch -> UI answers a message 331 -> 145 ms; Record -> first picture
+  with the app idle 155 -> 145 ms; Record pressed at once after launch 242 -> 326 ms (p90 1684 -> 395 ms; v0.1.3
+  needed a second press in 5 of 16 runs because the window list was not ready, df29b8c in 1 of 16). No UI stall
+  longer than about 6 ms after start-up. Earlier: WaitForInputIdle 151.7 -> 48.1 ms (9cc2627).
+- Limits: the two builds differ in more than the probe (size-optimised build). The immediate-Record case is 181 ms
+  slower than idle on df29b8c against 87 ms on v0.1.3; about 90 ms of that is probably the AV1 probe wait, not isolated.
+- Cause found: `video_request` (crates/app/src/app/record.rs) calls `platform::av1_available()` on every recording
+  even when the codec is H.264, the default.
+- Next: ask for the probe only when the codec is AV1 (test first), then re-run `startup.py record --scenario immediate`.
+  Visible window at 90 ms is still above the 70 ms target: profile the first frame.
 
 ## 3. Recording memory (target under 100 MB) - verified, target not met
 - Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M), software 163-166 MB; v0.1.2 116-118 MB.
