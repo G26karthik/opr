@@ -8,6 +8,9 @@ Notable changes per release. Releases are betas and the builds are not code-sign
   about 3 MB of word-break data for Thai, Lao, Khmer, Burmese, Chinese and Japanese; OPR now builds a copy of the
   parley crate without it (vendor/parley). Text in those scripts wraps at spaces and, for Chinese and Japanese,
   between characters, instead of between dictionary words.
+- Smaller Linux download: the x86_64 AppImage falls from 8.86 to about 6.4 MiB (local build, same packaging). With the
+  parley change above, the screen-sharing portal library moved back one version (ashpd 0.13), so OPR links one D-Bus
+  library instead of two.
 
 ## 0.1.3 (2026-12-21)
 

@@ -424,11 +424,11 @@ async fn start(cursor: bool, ask: bool) -> ashpd::Result<(Session<Screencast>, u
     let portal = Screencast::new().await?;
     let session = portal.create_session(Default::default()).await?;
     let modes = portal.available_cursor_modes().await.unwrap_or_default();
-    let mode = if cursor && modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
+    let mode = if cursor && modes.contains(CursorMode::Embedded) { CursorMode::Embedded } else { CursorMode::Hidden };
     let token = if ask { None } else { TOKEN.lock().unwrap_or_else(PoisonError::into_inner).clone() };
     let options = SelectSourcesOptions::default()
         .set_cursor_mode(mode)
-        .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+        .set_sources(SourceType::Monitor | SourceType::Window)
         .set_multiple(false)
         .set_persist_mode(PersistMode::Application)
         .set_restore_token(token.as_deref());

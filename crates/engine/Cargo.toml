@@ -40,7 +40,7 @@ x11rb = { version = "0.14", features = ["shm", "damage", "xfixes", "randr"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts", "screencast"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts", "screencast"] }
 futures-core = "0.3"
 pipewire = "0.10"
 # Blocks on the portal's async calls; MIT or Apache-2.0.
