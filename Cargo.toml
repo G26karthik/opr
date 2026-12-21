@@ -114,3 +114,59 @@ opt-level = "s"
 
 [profile.release.package.parley]
 opt-level = "s"
+
+# Linux desktop glue that never runs on the recording path: D-Bus (portal, accessibility), the browser
+# launcher and its URL parsing, settings JSON, and the Wayland/X11 window-system bindings.
+[profile.release.package.zbus]
+opt-level = "s"
+
+[profile.release.package.zbus_names]
+opt-level = "s"
+
+[profile.release.package.zvariant]
+opt-level = "s"
+
+[profile.release.package.zvariant_utils]
+opt-level = "s"
+
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+
+[profile.release.package.accesskit_atspi_common]
+opt-level = "s"
+
+[profile.release.package.atspi-common]
+opt-level = "s"
+
+[profile.release.package.atspi-proxies]
+opt-level = "s"
+
+[profile.release.package.ashpd]
+opt-level = "s"
+
+[profile.release.package.async-io]
+opt-level = "s"
+
+[profile.release.package.async-executor]
+opt-level = "s"
+
+[profile.release.package.webbrowser]
+opt-level = "s"
+
+[profile.release.package.url]
+opt-level = "s"
+
+[profile.release.package.idna]
+opt-level = "s"
+
+[profile.release.package.serde_json]
+opt-level = "s"
+
+[profile.release.package.wayland-client]
+opt-level = "s"
+
+[profile.release.package.x11-dl]
+opt-level = "s"
+
+[profile.release.package.smithay-clipboard]
+opt-level = "s"
