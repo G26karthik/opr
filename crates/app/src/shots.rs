@@ -263,6 +263,17 @@ fn every_view_renders() {
         st.set_result_note("".into());
         st.set_file_name("Recording 2026-12-13 14.05.09".into());
 
+        // Settings opened from the finished recording leads back to it, and from Home back to Home.
+        for from in [Page::Result, Page::Home] {
+            st.set_page(from);
+            render(main.window(), &adapter, (440, 1100), 1.0, ground);
+            click(398.0, 42.0);
+            assert_eq!(st.get_page(), Page::Settings, "the gear opens Settings from {from:?}");
+            render(main.window(), &adapter, (440, 1100), 1.0, ground);
+            click(42.0, 42.0);
+            assert_eq!(st.get_page(), from, "Back returns to {from:?}");
+        }
+
         st.set_page(Page::Draw);
         shoot("draw", 1.0);
         st.set_page(Page::Home);

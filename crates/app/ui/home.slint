@@ -161,7 +161,7 @@ export component Home inherits VerticalLayout {
         }
         Rectangle { horizontal-stretch: 1; }
         IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 44px; clicked => { State.open-folder(); } }
-        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.page = Page.settings; } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.settings-from = State.page; State.page = Page.settings; } }
     }
     Rectangle {
         height: 225px;
@@ -302,7 +302,7 @@ export component Home inherits VerticalLayout {
             Chip {
                 horizontal-stretch: 1;
                 glyph: Glyph.quality;
-                label: "Quality: " + ["Auto", "Compact", "High", "Max", "Custom"][State.quality];
+                label: "Quality: " + ["Automatic", "Compact", "High", "Max", "Custom"][State.quality];
                 name: "Quality";
                 toggles: false;
                 items: ["Automatic", "Compact", "High quality", "Maximum", "Custom"];

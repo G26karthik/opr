@@ -499,7 +499,9 @@ impl App {
             Ok(Recording { files, aux, warning }) => {
                 Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
             }
-            Err(e) => Err(format!("The recording could not be saved: {e}")),
+            Err(e) => Err(format!(
+                "The recording could not be saved. The file may still be in your recordings folder, and OPR tries to repair it the next time it starts - {e}"
+            )),
         };
         self.dispatch(Event::Stopped(result));
     }

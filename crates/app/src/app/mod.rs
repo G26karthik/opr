@@ -192,7 +192,12 @@ impl App {
         if !portal {
             match Hotkeys::new(|action| on_ui(move |app| app.hotkey(action))) {
                 Ok(hotkeys) => *self.hotkeys.borrow_mut() = Some(hotkeys),
-                Err(e) => self.state().set_notice(format!("Global shortcuts are unavailable: {e}").into()),
+                Err(e) => self.state().set_notice(
+                    format!(
+                        "The keyboard shortcuts do not work right now. Use the buttons in the OPR window instead - {e}"
+                    )
+                    .into(),
+                ),
             }
         }
         self.apply_shortcuts();
@@ -232,7 +237,7 @@ impl App {
     fn flush(&self) {
         self.saver.stop();
         if let Err(e) = self.settings.borrow().save(&self.dir) {
-            self.notice(&format!("Your settings could not be saved: {e}"));
+            self.notice(&format!("Your settings could not be saved, so they may be lost when OPR closes. Check that the disk has room - {e}"));
         }
     }
 
@@ -481,7 +486,7 @@ impl App {
         let opened =
             std::fs::create_dir_all(&folder).map_err(Into::into).and_then(|()| opr_engine::platform::open(&folder));
         if let Err(e) = opened {
-            self.notice(&format!("The folder could not be opened: {e}"));
+            self.notice(&format!("The folder could not be opened. Choose another folder in Settings - {e}"));
         }
     }
 

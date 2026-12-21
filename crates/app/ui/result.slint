@@ -47,7 +47,7 @@ export component Result inherits VerticalLayout {
         spacing: 8px;
         Text { color: Theme.ink; text: State.recovered ? "Recovered recording" : "Saved"; font-size: 22px; font-weight: 650; vertical-alignment: center; accessible-role: text; horizontal-stretch: 1; }
         IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 44px; clicked => { State.open-folder(); } }
-        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.page = Page.settings; } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.settings-from = State.page; State.page = Page.settings; } }
     }
     Stage { playable: true; play => { State.play(); } }
     if !root.renaming: Text { color: Theme.ink; text: State.file-name; font-weight: 650; overflow: elide; height: 32px; vertical-alignment: center; accessible-role: text; }

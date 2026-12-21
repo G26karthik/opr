@@ -128,8 +128,9 @@ impl App {
 
     /// Saves the part between two times as a new file next to the recording, which stays as it is.
     fn trim(&self, from: &str, to: &str) {
-        let (Some(t0), Some(t1)) = (seconds(from, 0), seconds(to, i64::MAX / 2)) else {
-            return self.toast("Write the times as minutes and seconds, for example 1:30.", true);
+        let (t0, t1) = match cut_times(from, to) {
+            Ok(times) => times,
+            Err(why) => return self.toast(why, true),
         };
         let Some(src) = self.shown_file() else { return };
         let length = self.result.borrow().as_ref().and_then(|d| d.duration);
@@ -157,7 +158,7 @@ impl App {
                     });
                     app.show_result(Done { files: vec![out], aux, duration, notice, recovered: false });
                 }
-                Err(e) => app.toast(&e.to_string(), true),
+                Err(e) => app.toast(&format!("The cut could not be saved. Check the times and try again - {e}"), true),
             });
         });
     }
@@ -212,6 +213,15 @@ fn clock(ns: i64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The start and end of a cut in nanoseconds; an empty end means the end of the recording.
+fn cut_times(from: &str, to: &str) -> Result<(i64, i64), &'static str> {
+    match (seconds(from, 0), seconds(to, i64::MAX / 2)) {
+        (Some(t0), Some(t1)) if t1 <= t0 => Err("The end of the cut must be after the start. Change the To time."),
+        (Some(t0), Some(t1)) => Ok((t0, t1)),
+        _ => Err("Write the times as minutes and seconds, for example 1:30."),
     }
 }
 
@@ -275,7 +285,10 @@ fn repair(files: Vec<PathBuf>, recover: impl Fn(&Path) -> EngineResult<bool>) ->
             Err(_) if fs::metadata(&file).is_ok_and(|m| m.len() == 0) => drop(fs::remove_file(&file)),
             Err(e) => {
                 done.again |= matches!(e, Error::Io(_));
-                done.problem = Some(format!("{} could not be repaired: {e}", file.display()));
+                done.problem = Some(format!(
+                    "{} could not be repaired. Record again, or keep this file as it is - {e}",
+                    file.display()
+                ));
             }
         }
     }
@@ -296,6 +309,18 @@ mod tests {
         for bad in ["1:2:3:4", "-5", "a", "1:", "inf"] {
             assert_eq!(seconds(bad, 0), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_cut_must_end_after_it_starts() {
+        let s = 1_000_000_000;
+        assert_eq!(cut_times("1:00", "2:00"), Ok((60 * s, 120 * s)));
+        assert_eq!(cut_times("", "30"), Ok((0, 30 * s)));
+        assert_eq!(cut_times("1:00", ""), Ok((60 * s, i64::MAX / 2)));
+        for (from, to) in [("1:00", "0:30"), ("1:00", "1:00"), ("", "0"), ("90", "1:30")] {
+            assert!(cut_times(from, to).unwrap_err().contains("after the start"), "{from} to {to}");
+        }
+        assert!(cut_times("a", "").unwrap_err().contains("minutes and seconds"));
     }
 
     #[test]

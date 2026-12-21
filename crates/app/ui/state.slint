@@ -8,6 +8,8 @@ export enum List { displays, windows, cameras, microphones }
 
 export global State {
     in-out property <Page> page: Page.home;
+    /// The page that opened Settings, so that Back returns to it, not always to Home.
+    in-out property <Page> settings-from: Page.home;
     in property <string> notice;
     /// Linux, no H.264 encoder: the notice offers Cisco's OpenH264 to download.
     in property <bool> offer-h264;
