@@ -77,5 +77,5 @@ to BGRA as linux/camera.rs does, 20 decodes of each valid picture and 3,000 muta
 | Linux x86_64 release `opr` | 13,652,328 B (xz -9e 4,149,248) | 14,031,720 B (xz -9e 4,274,552) |
 
 Many UVC webcams send MJPEG frames without DHT; 0.5.15 only fills in the standard tables when the AVI1 marker is
-present, so such a camera would show nothing on Linux. Taken for 0.4: +379 KB uncompressed, +125 KB compressed, for a
+present, so such a camera would show nothing on Linux. Taken for 0.1.4: +379 KB uncompressed, +125 KB compressed, for a
 webcam class that works and half the decode time.
