@@ -370,7 +370,8 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   from the packed bytes; output bit-identical. Probe with a camera, 5 interleaved pairs: peak 97.5 -> 96.4 MB in motion,
   97.1 -> 96.0 still (medians).
 - The 109-115 MB runs are the first launch of a new exe on the AMD driver (it writes its shader cache then and keeps about
-  15 MB); the next launch is normal. Not solved (BACKLOG.md 3).
+  15 MB); the next launch is normal. Each pixel shader is now made the first time a frame needs it: first launch with a
+  camera 113-114 -> 106 MB, without 102-104 -> 92-97 MB (2 fresh copies each). Later launches unchanged (BACKLOG.md 3).
 - The compositor's shaders ship as compiled bytecode: no HLSL compile (about 70 ms of CPU) at each recording start and no
   d3dcompiler_47.dll import. Memory about 1 MB lower, within noise. A test fails when shaders.hlsl changes without new bytecode.
 

@@ -13,7 +13,7 @@ use crate::{
     frame::{Image, Layer, Rect},
     zoom::View,
 };
-use std::sync::Arc;
+use std::{cell::OnceCell, sync::Arc};
 use windows::Win32::Graphics::{Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Direct3D11::*, Dxgi::Common::*};
 
 /// The bytecode of an entry of shaders.hlsl, compiled ahead (`D3DCompile`, O3): a recording neither loads the HLSL
@@ -121,12 +121,31 @@ impl Sprite {
 }
 
 struct Passes {
-    scale: ID3D11PixelShader,
-    sprite: ID3D11PixelShader,
-    luma: ID3D11PixelShader,
-    chroma: ID3D11PixelShader,
-    sprite_luma: ID3D11PixelShader,
-    sprite_chroma: ID3D11PixelShader,
+    scale: Pass,
+    sprite: Pass,
+    luma: Pass,
+    chroma: Pass,
+    sprite_luma: Pass,
+    sprite_chroma: Pass,
+}
+
+/// A pixel shader made the first time a frame needs it, so the driver compiles only the passes in use and not all at
+/// once: made together, the AMD driver kept about 8 MB more on the first launch of a new exe (memprobe, 2026-12-23).
+struct Pass(&'static [u8], OnceCell<ID3D11PixelShader>);
+
+impl Pass {
+    fn new(code: &'static [u8]) -> Self {
+        Pass(code, OnceCell::new())
+    }
+
+    fn get(&self, dev: &ID3D11Device) -> Result<&ID3D11PixelShader> {
+        if let Some(shader) = self.1.get() {
+            return Ok(shader);
+        }
+        let mut shader = None;
+        unsafe { dev.CreatePixelShader(self.0, None, Some(&mut shader)) }.map_err(fail("Preparing the compositor"))?;
+        Ok(self.1.get_or_init(|| shader.expect("set on success")))
+    }
 }
 
 /// The BGRA picture that the screen is scaled into and the layers are blended over.
@@ -182,18 +201,13 @@ impl Composer {
     pub fn new(gpu: &Gpu, out: (u32, u32)) -> Result<Self> {
         let err = fail("Preparing the compositor");
         let (dev, ctx) = (gpu.dev.clone(), gpu.ctx.clone());
-        let pixel = |code: &[u8]| -> Result<ID3D11PixelShader> {
-            let mut shader = None;
-            unsafe { dev.CreatePixelShader(code, None, Some(&mut shader)) }.map_err(&err)?;
-            Ok(shader.expect("set on success"))
-        };
         let ps = Passes {
-            scale: pixel(bytecode!("scale"))?,
-            sprite: pixel(bytecode!("sprite"))?,
-            luma: pixel(bytecode!("luma"))?,
-            chroma: pixel(bytecode!("chroma"))?,
-            sprite_luma: pixel(bytecode!("sprite_luma"))?,
-            sprite_chroma: pixel(bytecode!("sprite_chroma"))?,
+            scale: Pass::new(bytecode!("scale")),
+            sprite: Pass::new(bytecode!("sprite")),
+            luma: Pass::new(bytecode!("luma")),
+            chroma: Pass::new(bytecode!("chroma")),
+            sprite_luma: Pass::new(bytecode!("sprite_luma")),
+            sprite_chroma: Pass::new(bytecode!("sprite_chroma")),
         };
         let mut vs = None;
         unsafe { dev.CreateVertexShader(bytecode!("vs"), None, Some(&mut vs)) }.map_err(&err)?;
@@ -273,24 +287,31 @@ impl Composer {
                 self.scene = Some(Scene::new(&self.dev, self.out)?);
             }
             if fresh || changed || !self.scene_ok {
-                self.draw_scene(screen);
+                self.draw_scene(screen)?;
                 self.scene_ok = true;
             }
             (source, from) = (&self.scene.as_ref().expect("made above").srv, Window::whole(self.out));
         }
         let (w, h) = self.out;
-        self.draw(&self.ps.luma, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
-        self.draw(&self.ps.chroma, source, from, &target.chroma, Rect { x: 0, y: 0, w: w / 2, h: h / 2 }, false);
+        self.draw(self.ps.luma.get(&self.dev)?, source, from, &target.luma, Rect { x: 0, y: 0, w, h }, false);
+        self.draw(
+            self.ps.chroma.get(&self.dev)?,
+            source,
+            from,
+            &target.chroma,
+            Rect { x: 0, y: 0, w: w / 2, h: h / 2 },
+            false,
+        );
         for s in self.sprites.iter().filter(|s| direct && s.shows(self.out)) {
             let (sw, sh) = (s.image.w as i32, s.image.h as i32);
             let from = Window { origin: [-s.x, -s.y], ..Window::whole((s.image.w, s.image.h)) };
             let area = Rect { x: s.x, y: s.y, w: s.image.w, h: s.image.h };
-            self.draw(&self.ps.sprite_luma, &s.srv, from, &target.luma, area, true);
+            self.draw(self.ps.sprite_luma.get(&self.dev)?, &s.srv, from, &target.luma, area, true);
             // The chroma samples whose taps reach the sprite: a sample reads columns 2x - 1 to 2x + 1, rows 2y and 2y + 1.
             let (x, y) = ((s.x - 1).div_euclid(2), s.y.div_euclid(2));
             let (right, bottom) = ((s.x + sw).div_euclid(2), (s.y + sh - 1).div_euclid(2));
             let area = Rect { x, y, w: (right - x + 1) as u32, h: (bottom - y + 1) as u32 };
-            self.draw(&self.ps.sprite_chroma, &s.srv, from, &target.chroma, area, true);
+            self.draw(self.ps.sprite_chroma.get(&self.dev)?, &s.srv, from, &target.chroma, area, true);
         }
         unsafe {
             self.ctx.PSSetShaderResources(0, Some(&[None]));
@@ -345,7 +366,7 @@ impl Composer {
         self.view = view;
     }
 
-    fn draw_scene(&self, screen: &Screen) {
+    fn draw_scene(&self, screen: &Screen) -> Result<()> {
         let scene = self.scene.as_ref().expect("render makes the scene first");
         if screen.size == self.out && !self.view.zoomed() {
             // Nothing to scale: a copy costs a fraction of a pass.
@@ -361,12 +382,20 @@ impl Composer {
         } else {
             unsafe { self.ctx.ClearRenderTargetView(&scene.rtv, &[0.0, 0.0, 0.0, 1.0]) };
             let area = fit(screen.size, self.out);
-            self.draw(&self.ps.scale, screen.view(), self.crop(screen), &scene.rtv, area, false);
+            self.draw(self.ps.scale.get(&self.dev)?, screen.view(), self.crop(screen), &scene.rtv, area, false);
         }
         for s in self.sprites.iter().filter(|s| s.shows(self.out)) {
             let area = Rect { x: s.x, y: s.y, w: s.image.w, h: s.image.h };
-            self.draw(&self.ps.sprite, &s.srv, Window::whole((s.image.w, s.image.h)), &scene.rtv, area, true);
+            self.draw(
+                self.ps.sprite.get(&self.dev)?,
+                &s.srv,
+                Window::whole((s.image.w, s.image.h)),
+                &scene.rtv,
+                area,
+                true,
+            );
         }
+        Ok(())
     }
 
     /// The part of `screen` that the view shows.

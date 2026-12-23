@@ -74,7 +74,13 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   A second level at 109-115 MB: it is the first launch of an exe the AMD driver has not seen. That launch writes new
   files to `%LOCALAPPDATA%\AMD\DxCache` and keeps about 15 MB more (8 MB without a camera) until the process ends; the next
   launch is normal (fresh copies of the probe, 3 of 3). A real user meets it on the first recording after an install or
-  update. Not solved: the driver compiles the shaders' bytecode for the GPU then.
+  update. It grows with the shaders made at once: with the 7 made together from bytecode (below) it was 120-122 MB,
+  with a 12 ms pause between them 108-113, and a device made with PREVENT_INTERNAL_THREADING_OPTIMIZATIONS used
+  12 MB more while recording (dropped). Done: each pixel shader is made the first time a frame needs it (`Pass`), so an
+  unscaled recording without a camera makes 2 of 6 and the camera passes come with the first camera picture. First
+  launch, 2 fresh copies each: camera 113.3/114.5 (shaders compiled at start) and 121.8/121.1 (all made at once) ->
+  106.1/106.7 MB in motion; no camera 103.9/101.7 -> 96.5/92.2. Later launches unchanged (camera about 97, none
+  about 91). Heap in use after the recording on a first launch: 36-38 -> 27 MB (17.8 on later launches).
 - Shaders compiled ahead (2026-12-23): the compositor compiled its 7 shaders from HLSL with `D3DCompile` at every
   recording start (about 70 ms of CPU, measured as 349 ms for 5 rounds) and the exe imported d3dcompiler_47.dll. Now it
   creates them from stripped bytecode in `video/shaders/` (7.8 KB); the test
