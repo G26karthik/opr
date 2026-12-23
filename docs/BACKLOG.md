@@ -246,6 +246,14 @@ GNOME title bar (UX cost); 256 K AppImage blocks; caching the encoder self-test 
 (3-4 %); AMD low-latency mode at 60 fps; long-term reference slots after the self-test (AV1 driver crash); X11
 row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PROGRESS.md).
 
+## Frame-accurate cut (not in v0.1.4 yet)
+- Implemented for H.264 on Windows on the local branch `smart-cut-wip` (b87d6b4, 1ab3ef0; not pushed): Media Foundation
+  decodes from the key frame before the cut, OPR's encoder whose SPS/PPS equal the file's re-encodes up to the next key
+  frame (QP 20), the rest is copied; otherwise the key-frame cut as before. Synthetic 30 fps file, cut at 1.350 s: start
+  2.000 -> 1.350 s, decoded counters exactly the kept frames, tail byte-identical, nothing before the cut. Not yet: real
+  recordings, NVIDIA and Intel, above 1080p, quality of the re-encoded head, non-Windows build. Kept out of the release
+  candidate until it has run on real recordings.
+
 ## Release
 Release candidate (2026-12-23): draft PR #7 dev -> main. The release workflow built all six packages from dev 1a2c8a6;
 the Windows x64 package reports 0.1.4 in its version resource and carries the licences; the Linux x86_64 AppImage
