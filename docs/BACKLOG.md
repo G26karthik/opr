@@ -10,6 +10,10 @@ Targets: download under 5 MB; recording memory under 100 MB; warm start under 70
 screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recordings.
 
 ## 1. Download size (target under 5 MB) - partial
+- Release workflow on dev 1a2c8a6 (2026-12-23, manual run 51297606672, GitHub-hosted runners, artifacts only): Windows
+  x64 zip 3,671,149 B (v0.1.3 5,973,568), Windows arm64 zip 3,414,080 (5,700,596), macOS arm64 dmg 3,702,313
+  (6,268,890), macOS x64 dmg 4,098,425 (6,869,146), Linux x86_64 AppImage 6,261,240 (9,292,280), Linux aarch64
+  AppImage 5,868,040 (8,874,504). Only the AppImages are over 5 MB; the local .tar.xz below is 4,171,104.
 - Evidence: Windows x64 zip 3.45 MiB (local build of dev after c1173b1, opr.exe plus licences; published v0.1.3
   5.70 MiB, 5.56 for the local build before the parley change). Linux x86_64 AppImage about 6.4 MiB (6,703,608 B, local
   WSL build packed like appimagetool 1.9.1; published v0.1.3 8.86 MiB). macOS dev builds not measured (published v0.1.3
@@ -243,6 +247,10 @@ GNOME title bar (UX cost); 256 K AppImage blocks; caching the encoder self-test 
 row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PROGRESS.md).
 
 ## Release
+Release candidate (2026-12-23): draft PR #7 dev -> main. The release workflow built all six packages from dev 1a2c8a6;
+the Windows x64 package reports 0.1.4 in its version resource and carries the licences; the Linux x86_64 AppImage
+starts under Xvfb (WSL). Not yet: the packaged-app memory run on the CI build (the synthetic window was not first in
+the window list, so the harness refused to record), macOS packages run on a Mac.
 v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
 "Unreleased" lists what dev has over v0.1.3. No merge, tag
 or publication without the owner's approval.
