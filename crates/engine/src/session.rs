@@ -755,6 +755,7 @@ impl VideoLoop<'_> {
         // The camera changes almost every frame; only screen changes hold back the sharp pass.
         let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
         let mut wait = 0;
+        let mut resumed = false;
         // However it ends, what the encoder still holds is flushed afterwards.
         let ran = (|| -> Result<()> {
             while !shared.stop.load(Relaxed) {
@@ -803,8 +804,13 @@ impl VideoLoop<'_> {
 
                 let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
                     changed = Some(Change::WHOLE); // show the present state right after a pause
+                    resumed = true;
                     continue;
                 };
+                if let Some(left) = after_resume(&mut resumed, self.last_pts, pts, step) {
+                    wait = left;
+                    continue;
+                }
                 let t_ms = pts / 1_000_000;
                 match self.pointer.as_mut().map(|p| p.sample(t_ms, (w, h))) {
                     Some(Err(e)) => shared.warn(&e),
@@ -841,6 +847,14 @@ impl VideoLoop<'_> {
         let flushed = path.finish(&mut sink);
         ran.and(flushed)
     }
+}
+
+/// A pause adds no media time, so the wait after the last frame before it is still owed when it ends:
+/// without it the next frame lands a poll later and the one after that late. The time left to wait, if any.
+fn after_resume(resumed: &mut bool, last: i64, pts: i64, step: i64) -> Option<i64> {
+    let left = if *resumed { last.saturating_add(step).saturating_sub(pts) } else { 0 };
+    *resumed = left > 0;
+    (left > 0).then_some(left)
 }
 
 /// Records the camera alone into a file of its own, on the screen recording's clock. The file starts with the
@@ -930,6 +944,7 @@ fn write_camera(
     let step = SECOND / fps as i64;
     let mut scheduler = Scheduler::camera_file(quality, (w, h), fps);
     let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
+    let mut resumed = false;
     let (mut check_space_at, mut picture_at, mut silent) = (0, platform::now(), false);
     let mut run = || -> Result<()> {
         while !shared.stop.load(Relaxed) {
@@ -957,7 +972,14 @@ fn write_camera(
                 shared.warn_as(Topic::Camera, Error::platform("The camera", why).to_string());
             }
             changed = merge(changed, picture);
-            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
+            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
+                resumed = true;
+                continue;
+            };
+            if let Some(left) = after_resume(&mut resumed, last, pts, step) {
+                wait = left;
+                continue;
+            }
             // Nothing before the first picture: the file starts with it.
             if pts <= last || (last == i64::MIN && changed.is_none()) {
                 continue;

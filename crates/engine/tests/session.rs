@@ -13,8 +13,9 @@ use opr_engine::{
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    sync::mpsc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed},
     },
     thread::sleep,
@@ -220,6 +221,60 @@ fn probe(file: &Path, stream: &str) -> Option<(f64, usize)> {
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
+}
+
+/// Sends the time of every picture to the test.
+struct Timed(Replay, mpsc::Sender<i64>);
+
+impl VideoPath for Timed {
+    fn update(&mut self) -> Result<Option<Change>> {
+        self.0.update()
+    }
+
+    fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        let _ = self.1.send(pts);
+        self.0.encode(layers, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.0.finish(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+/// A pause adds no media time, so the wait after the last frame before it must still be served after it.
+#[test]
+fn the_first_frame_after_a_pause_keeps_the_frame_interval() {
+    let (sent, frames) = mpsc::channel();
+    let sent = Mutex::new(Some(sent));
+    let video: OpenVideo = Box::new(move || Ok(Box::new(Timed(replay(), sent.lock().unwrap().take().unwrap()))));
+    let recorder = Recorder::start(config(&output("resume"), video)).unwrap();
+    let next = || frames.recv_timeout(Duration::from_secs(10)).unwrap();
+    let step = 1_000_000_000 / 30;
+    let mut joins = Vec::new();
+    for _ in 0..5 {
+        for _ in 0..5 {
+            next();
+        }
+        // Right after a frame, so that hardly any media time passes before the pause.
+        let mut last = next();
+        recorder.pause();
+        sleep(Duration::from_millis(100));
+        while let Ok(late) = frames.try_recv() {
+            last = late;
+        }
+        recorder.resume();
+        joins.push(next() - last);
+    }
+    recorder.stop().unwrap();
+    assert!(joins.iter().all(|&gap| gap >= step), "{joins:?}");
 }
 
 #[test]
