@@ -147,6 +147,36 @@ impl Sink for File {
     }
 }
 
+#[cfg(test)]
+struct NoDisk;
+
+#[cfg(test)]
+impl Write for NoDisk {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("the disk is gone"))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Seek for NoDisk {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+impl Sink for NoDisk {
+    fn truncate(&mut self, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        Err(io::Error::other("the disk is gone"))
+    }
+}
+
 /// Writes `bufs` at `at`. On failure the file is cut back to `at`, so it ends at a complete fragment.
 fn write_all(out: &mut dyn Sink, at: u64, bufs: &[&[u8]]) -> io::Result<()> {
     out.seek(SeekFrom::Start(at))?;
@@ -238,6 +268,12 @@ impl Drop for Mp4Writer {
 }
 
 impl Mp4Writer {
+    /// From now on the disk refuses everything, for tests of a final write that fails.
+    #[cfg(test)]
+    pub(crate) fn lose_disk(&mut self) {
+        self.out = Box::new(NoDisk);
+    }
+
     pub fn create(path: &Path, video: VideoTrack, audio: Vec<AudioTrack>) -> Result<Self> {
         if audio.len() > MAX_AUDIO {
             return Err(err("too many audio tracks"));

@@ -121,6 +121,7 @@ enum Topic {
     Slept,
     /// Why the recording ended by itself.
     End,
+    Unfinished,
 }
 
 #[derive(Default)]
@@ -144,6 +145,8 @@ struct Shared {
     created: Mutex<Vec<PathBuf>>,
     /// `None` when the replay is off, so that the writer takes no lock for it.
     replay: Option<Mutex<Ring>>,
+    /// A file could not be completed.
+    unfinished: AtomicBool,
 }
 
 impl Shared {
@@ -158,6 +161,13 @@ impl Shared {
             warnings.retain(|(t, _)| *t != topic);
             warnings.push((topic, text));
         }
+    }
+
+    /// A file was left without its final index.
+    fn incomplete(&self, e: &Error) {
+        self.unfinished.store(true, Relaxed);
+        let text = format!("A file could not be completed; OPR tries to repair it the next time it starts. {e}");
+        self.warn_as(Topic::Unfinished, text);
     }
 
     fn unwarn(&self, topic: Topic) {
@@ -199,7 +209,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Recorder {
     shared: Arc<Shared>,
-    writer: Option<JoinHandle<Result<Vec<PathBuf>>>>,
+    writer: Option<JoinHandle<Vec<PathBuf>>>,
     camera: Option<JoinHandle<()>>,
     /// The names of the pointer log and camera file, whether or not this recording gets to create them.
     extras: Vec<PathBuf>,
@@ -214,6 +224,8 @@ pub struct Recording {
     pub aux: Vec<PathBuf>,
     /// Why the recording may be shorter or poorer than expected.
     pub warning: Option<String>,
+    /// A file could not be completed: keep the crash marker, so that it is repaired later.
+    pub unfinished: bool,
 }
 
 impl Recorder {
@@ -276,10 +288,10 @@ impl Recorder {
         let writer = {
             let shared = shared.clone();
             spawn("writer", move || {
-                let result = Writer::new(&shared, &output, has_audio, ready).run(&queue);
+                let files = Writer::new(&shared, &output, has_audio, ready).run(&queue);
                 shared.end(); // also reached when writing failed
                 shared.finished.store(true, Relaxed);
-                result
+                files
             })
         };
         let camera_thread = camera_file.clone().map(|(camera, path)| {
@@ -369,26 +381,29 @@ impl Recorder {
     pub fn stop(mut self) -> Result<Recording> {
         self.shared.end();
         let writer = self.writer.take().expect("stop runs once");
-        let files = writer.join().unwrap_or_else(|_| Err(Error::platform("Writing the file", "internal error")));
+        let files = writer.join().unwrap_or_else(|_| {
+            self.shared.incomplete(&Error::platform("Writing the file", "internal error"));
+            self.created().into_iter().filter(|p| !self.extras.contains(p)).collect()
+        });
         match self.camera.take().map(|camera| join_within(camera, CAMERA_END)) {
-            Some(Some(Err(_))) => self.shared.warn(&Error::platform("The camera file", "internal error")),
-            Some(None) => {
-                self.shared.warn(&Error::platform("The camera file", "it did not finish in time and may be incomplete"))
-            }
+            Some(Some(Err(_))) => self.shared.incomplete(&Error::platform("The camera file", "internal error")),
+            Some(None) => self
+                .shared
+                .incomplete(&Error::platform("The camera file", "it did not finish in time and may be incomplete")),
             _ => {}
         }
-        let files = files?;
+        let unfinished = self.shared.unfinished.load(Relaxed);
         self.shared.unwarn(Topic::Slept); // nothing is left to resume
         let warnings = mem::take(&mut *lock(&self.shared.warnings));
         let ended = warnings.iter().any(|(t, _)| *t == Topic::End);
         let mut warnings: Vec<String> = warnings.into_iter().map(|w| w.1).collect();
-        if ended && !files.is_empty() {
+        if ended && !files.is_empty() && !unfinished {
             warnings.push("What was recorded is saved.".into());
         }
         let warning = (!warnings.is_empty()).then(|| warnings.join(" "));
         let created = self.created();
         let aux = mem::take(&mut self.extras).into_iter().filter(|p| created.contains(p) && p.exists()).collect();
-        Ok(Recording { files, aux, warning })
+        Ok(Recording { files, aux, warning, unfinished })
     }
 }
 
@@ -1001,7 +1016,7 @@ fn write_camera(
     let result = run();
     let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
     match mp4 {
-        Some(file) => result.and(file.finish(duration)),
+        Some(file) => result.and(file.finish(duration).inspect_err(|e| shared.incomplete(e))),
         None => result,
     }
 }
@@ -1093,7 +1108,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes until both streams ended. Whatever happens, the files are completed.
-    fn run(mut self, queue: &Receiver<Packet>) -> Result<Vec<PathBuf>> {
+    fn run(mut self, queue: &Receiver<Packet>) -> Vec<PathBuf> {
         let mut stopped_at = None;
         while self.audio_running || self.video_running {
             let now = platform::now();
@@ -1109,7 +1124,7 @@ impl<'a> Writer<'a> {
             if let Err(e) = written {
                 if let Some(ready) = self.ready.take() {
                     let _ = ready.send(Err(e));
-                    return Ok(self.files);
+                    return self.files;
                 }
                 self.shared.warn_as(Topic::End, write_failure(&e));
                 break;
@@ -1117,11 +1132,14 @@ impl<'a> Writer<'a> {
         }
         self.shared.end();
         self.drop_empty();
-        let previous = self.close_previous();
+        let _ = self.close_previous(); // reports its own failure
         let end = self.end();
-        let current = self.part.take().map_or(Ok(()), |part| part.mp4.finish(end - part.start));
-        previous.and(current)?;
-        Ok(self.files)
+        if let Some(part) = self.part.take()
+            && let Err(e) = part.mp4.finish(end - part.start)
+        {
+            self.shared.incomplete(&e);
+        }
+        self.files
     }
 
     fn end(&self) -> i64 {
@@ -1228,7 +1246,7 @@ impl<'a> Writer<'a> {
     fn close_previous(&mut self) -> Result<()> {
         let Some(closing) = self.closing.take() else { return Ok(()) };
         let end = self.part.as_ref().map_or_else(|| self.end(), |p| p.start);
-        closing.mp4.finish(end - closing.start)
+        closing.mp4.finish(end - closing.start).inspect_err(|e| self.shared.incomplete(e))
     }
 
     fn check_space(&mut self, now: i64) -> Result<()> {
@@ -1348,6 +1366,39 @@ mod tests {
         let why = recording.warning.unwrap_or_default();
         assert!(why.contains("could not restart") && why.contains("gone") && why.contains("is saved"), "{why}");
         assert_eq!(recording.files.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_final_write_still_returns_every_file_and_the_earlier_warning() {
+        let dir = std::env::temp_dir().join(format!("opr-final-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (output, camera) = (dir.join("out.mp4"), dir.join("out.camera.mp4"));
+        fs::write(&camera, b"x").unwrap();
+        let shared = Arc::new(Shared::default());
+        lock(&shared.created).push(camera.clone()); // as the camera thread would have
+        shared.warn_as(Topic::Microphone, "The microphone was lost.");
+        let writer = {
+            let (shared, output) = (shared.clone(), output.clone());
+            thread::spawn(move || {
+                let (ready, _opened) = sync_channel(1);
+                let mut writer = Writer::new(&shared, &output, false, ready);
+                let track = VideoTrack { w: 64, h: 64, codec: Default::default() };
+                writer.write(Packet::VideoStart(track, 0)).unwrap();
+                writer.write(Packet::Video(VideoPacket { pts: 0, key: true, data: key_frame() })).unwrap();
+                writer.part.as_mut().unwrap().mp4.lose_disk();
+                let (packets, queue) = sync_channel(1);
+                packets.send(Packet::VideoEnd).unwrap();
+                writer.run(&queue)
+            })
+        };
+        let recorder = Recorder { shared, writer: Some(writer), camera: None, extras: vec![camera.clone()] };
+        let recording = recorder.stop().unwrap();
+        assert_eq!((recording.files, recording.aux), (vec![output], vec![camera]));
+        let why = recording.warning.unwrap_or_default();
+        assert!(why.contains("microphone was lost") && why.contains("the disk is gone"), "{why}");
+        assert!(recording.unfinished);
         let _ = fs::remove_dir_all(dir);
     }
 

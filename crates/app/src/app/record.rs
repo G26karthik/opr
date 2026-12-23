@@ -586,17 +586,17 @@ impl App {
 
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
         // After a failure the file stays registered, so the next start repairs it.
-        if stopped.is_ok() {
+        if stopped.as_ref().is_ok_and(|r| !r.unfinished) {
             self.clear_marker();
             self.flush();
         }
         let result = match stopped {
-            Ok(Recording { files, aux, warning }) if files.is_empty() => {
+            Ok(Recording { files, aux, warning, .. }) if files.is_empty() => {
                 // A pointer log without a video is of no use to anyone.
                 drop(files::delete(&[], &aux));
                 Err(nothing_recorded(warning))
             }
-            Ok(Recording { files, aux, warning }) => {
+            Ok(Recording { files, aux, warning, .. }) => {
                 Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
             }
             Err(e) => Err(format!(
@@ -610,7 +610,7 @@ impl App {
     pub(super) fn wrap_up(&self) {
         let recorder = self.recording.borrow_mut().recorder.take();
         if let Some(recorder) = recorder
-            && recorder.stop().is_ok()
+            && recorder.stop().is_ok_and(|r| !r.unfinished)
         {
             self.clear_marker();
         }
