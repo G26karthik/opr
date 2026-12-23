@@ -10,7 +10,8 @@ use opr_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -217,7 +218,11 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let temp = dir.join(format!("{FILE}.tmp"));
-        fs::write(&temp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        // It holds the crash marker: on disk before it takes the old file's place, or a power cut can leave it empty.
+        file.sync_all()?;
+        drop(file);
         fs::rename(temp, dir.join(FILE))
     }
 
