@@ -150,3 +150,16 @@ new 88.8. Frames per 10 s recording were 297-302 in all, except one new first re
 The default case needs about 5-10 MB more. Options, none free: long-term references off (-9, larger files); an AAC
 encoder that is not Media Foundation's (a new dependency); measuring what the camera adds beyond its buffers with a
 heap profiler. With separate tracks, 2 x 9 MB of AAC encoders would have to go: encode those two tracks after Stop.
+
+## How small a difference counts (2026-12-24)
+
+One binary under six file names and folders, still window, no camera, 3 runs each, private MB while recording:
+159.6, 160.3, 160.3, 164.1 (always the highest: 163.5-164.1), 159.0 and 161.7 (medians; the presenter harness, which
+draws and samples in the same process). Runs of one name spread by up to 8 MB. So a difference below about 5 MB
+between two builds is no evidence. Compare with a switch inside one binary, as the three encoder pictures were
+(117.3 -> 112.8 MB at 1080p60, 300 -> 286 MB at 4K), or swap the file names and repeat.
+
+Tried and dropped: one reused texture for the camera bubble, filled through a staging texture, instead of a new texture
+for every picture (compose.rs `upload`). With the names swapped halfway (4 and 3 runs), 180.7 MB against 177.7 for the
+present code, processor time 18.2 against 19.1 % of one core: nothing gained. The driver releases textures that are made
+with their picture; it only keeps what `UpdateSubresource` sends.
