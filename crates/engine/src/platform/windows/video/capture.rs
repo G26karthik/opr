@@ -39,8 +39,8 @@ use windows::{
     core::{HSTRING, Interface, factory},
 };
 
-/// Frames the pool holds. More than the callers need, so that a late tick still finds the newest, and one
-/// more than that for the frame that is kept while the screen is read in place.
+/// Frames the pool holds. More than the callers need, so that a late tick still finds the newest: one of them
+/// may be the frame that is kept while the screen is read in place, and one the picture that waits for its turn.
 const BUFFERS: i32 = 4;
 /// How often the copy path copies the whole picture whatever the regions say.
 const REFRESH: i64 = 5 * SECOND;
@@ -145,6 +145,10 @@ pub(super) struct Capture {
     /// The frame whose surface is the screen, kept (open) until a newer one replaces it: a static screen
     /// sends no new frames, and the recorder still encodes from this one.
     held: Option<Direct3D11CaptureFrame>,
+    /// Pictures pulled from the pool and not taken yet, oldest first, with their capture times.
+    waiting: Vec<(i64, Direct3D11CaptureFrame)>,
+    /// A frame of the recording.
+    step: i64,
     /// Views of the pool surfaces, which the pool reuses.
     views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     pub screen: Screen,
@@ -231,6 +235,8 @@ impl Capture {
             crop,
             cpu,
             held: None,
+            waiting: Vec::new(),
+            step: SECOND / i64::from(fps.max(1)),
             views: Vec::new(),
             screen: Screen::new(gpu, if cpu { size } else { Screen::BLANK }, cpu)?,
             regions,
@@ -284,14 +290,22 @@ impl Capture {
         if gone || self.closed.load(Relaxed) {
             return Err(Error::SourceClosed);
         }
-        let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
-            self.note(&frame);
-            if let Some(old) = newest.replace(frame) {
-                let _ = old.Close();
-            }
+            // In 100 ns units of QueryPerformanceCounter time.
+            let time = frame.SystemRelativeTime().map_or_else(|_| platform::now(), |t| t.duration * 100);
+            self.waiting.push((time, frame));
         }
-        let Some(frame) = newest else { return Ok(None) };
+        let times: Vec<i64> = self.waiting.iter().map(|w| w.0).collect();
+        let skip = choose(&times, self.step);
+        for (_, old) in self.waiting.drain(..skip).collect::<Vec<_>>() {
+            self.note(&old); // what a skipped picture changed is still to be shown
+            let _ = old.Close();
+        }
+        if self.waiting.is_empty() {
+            return Ok(None);
+        }
+        let (_, frame) = self.waiting.remove(0);
+        self.note(&frame);
         let content = frame.ContentSize().map_err(&err)?;
         // A minimised window reports an empty picture; the last one stays.
         if content.Width <= 0 || content.Height <= 0 {
@@ -305,6 +319,7 @@ impl Capture {
                 .Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, content)
                 .map_err(&err)?;
             self.pool_size = content;
+            self.waiting.clear(); // pictures of the old buffers
             self.views.clear();
             self.whole = true;
         }
@@ -423,6 +438,9 @@ impl Drop for Capture {
         if let Some(frame) = self.held.take() {
             let _ = frame.Close();
         }
+        for (_, frame) in self.waiting.drain(..) {
+            let _ = frame.Close();
+        }
         // StopCapture once never answered (ALPC wait inside Close); a bounded wait keeps the recording
         // thread free. The pool closes first (as OBS does; it is in-process) so that a hung session.Close
         // no longer keeps the pool's GPU buffers. shortcut: a hung Close still leaves its helper thread,
@@ -440,6 +458,15 @@ impl Drop for Capture {
     }
 }
 
+/// Which of the pictures that wait, by their capture times (oldest first), to take now: the newest, or the
+/// one before it when the two are a frame apart, so that each gets a frame of its own.
+fn choose(times: &[i64], step: i64) -> usize {
+    match times {
+        [.., before, last] if last - before >= step * 3 / 4 => times.len() - 2,
+        _ => times.len().saturating_sub(1),
+    }
+}
+
 /// Whether an area recording's display changed its size: the area keeps its pixels and may now show something else.
 fn area_outdated(area: Option<Rect>, window: bool, was: (i32, i32), now: (i32, i32)) -> bool {
     area.is_some() && !window && was != now
@@ -448,6 +475,16 @@ fn area_outdated(area: Option<Rect>, window: bool, was: (i32, i32), now: (i32, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_that_arrive_in_pairs_each_get_a_frame() {
+        let step = 16_666_667;
+        assert_eq!(choose(&[0], step), 0);
+        assert_eq!(choose(&[0, step], step), 0, "a slot apart: the older now, the newer next");
+        assert_eq!(choose(&[0, step, 2 * step], step), 1, "never more than one behind");
+        assert_eq!(choose(&[0, 6_900_000], step), 1, "a source faster than the recording: the newest");
+        assert_eq!(choose(&[0, step], 2 * step), 1, "60 pictures a second into 30 frames");
+    }
 
     #[test]
     fn only_an_area_on_a_display_that_changed_size_is_outdated() {

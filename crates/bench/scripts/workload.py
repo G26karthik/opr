@@ -128,6 +128,9 @@ def classify(paints, frames, fps, samples):
     uneven = sorted(
         abs(first[b] - first[a] - max(after[a] - at[a], step)) * 1000 for a, b in zip(shown, shown[1:]) if a in after
     )
+    # How far the time between two new pictures in the file is from the time between their paints: the unevenness
+    # of the motion itself, whatever the output rate (judder compares with a regular output instead).
+    motion = sorted(abs(first[b] - first[a] - (at[b] - at[a])) * 1000 for a, b in zip(shown, shown[1:]))
     times = [t for _, t in paints] + [pts for pts, _ in frames]
     origin = min(times, default=0)
     used = {int((t - origin) / step) for t in times}
@@ -145,6 +148,8 @@ def classify(paints, frames, fps, samples):
         pts_err_p95_ms=p95(errors),
         judder=sum(u > step * 500 for u in uneven),
         judder_p95_ms=p95(uneven),
+        motion_err_p95_ms=p95(motion),
+        motion_errors=sum(u > 8 for u in motion),
     )
 
 
@@ -240,6 +245,14 @@ def test_classify():
     r = classify(fast, good, 30, [])
     assert (r["missed_cadence"], r["lost_pressure"], r["lost_unexplained"], r["stale_repeats"], r["judder"]) == (29, 0, 0, 0, 0), r
     assert 9 < r["pts_err_median_ms"] < 11, r
+    assert r["motion_errors"] == 0, r
+    # The output takes pictures 0, 2, 5, 7 of a 60 paints/s source at regular times: the motion is uneven although
+    # the output is not. Timed as painted, it is even.
+    some = [0, 2, 6, 8]
+    regular = classify(fast[:9], [(i / 30, n) for i, n in enumerate(some)], 30, [])
+    timed = classify(fast[:9], [(n / 60, n) for n in some], 30, [])
+    assert (regular["motion_errors"], timed["motion_errors"]) == (1, 0), (regular, timed)
+    assert timed["judder"] > regular["judder"], (regular, timed)
     paints = [(n, n * step) for n in range(30)] + [(30, 2.0)]  # then one second without a change
     frames = [(p + 0.01, n) for n, p in paints]
     r = classify(paints, frames, 30, [])
