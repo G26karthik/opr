@@ -146,15 +146,24 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   comparable perceptual quality, favourable and unfavourable results both reported.
 
 ## 6. Speech, camera sync and long recordings - partial
-- Presenter workload (2026-12-23, crates/engine/examples/presenter.rs and crates/bench/scripts/workload.py, results in
-  crates/bench/results/workload.md): engine-only synthetic (Recorder on a ghost window, synthetic camera with correlated
-  noise, text-to-speech as a fake microphone, camera moved, resized and hidden, one pause), this laptop, AMD H.264 unless
-  noted. 10 minutes: 23,656 frames, none dropped, private memory 131.0 -> 132.4 MB first to last quarter, GPU memory
-  flat, A/V 19-56 ms over 120 markers (includes the harness's drawing delay). Killed after 10 s: recovery gave a playable
-  9.9 s file. Software encoder (Microsoft H.264 on the CPU): 91 % of a core and 21 dropped frames at 1080p30 (57 in a
-  trial); 3840x2160 on AMD: 3 dropped, 348 MB private, 901 MB GPU. The harness's own buffers count in its private
-  memory, so these are not comparable with the memory probe. Next: the same scenarios in the packaged app once virtual
-  camera and microphone devices exist; OpenH264 on Windows as a CPU fallback (the software path uses Microsoft's encoder).
+- Presenter workload (2026-12-23, crates/engine/examples/presenter.rs and crates/bench/scripts/workload.py): engine-only
+  synthetic (Recorder on a ghost window, synthetic camera with correlated noise, text-to-speech as a fake microphone,
+  camera moved, resized and hidden, one pause), this laptop. Long runs (results/workload.md) requested **60 fps** (first
+  written up as 1080p30), build of dev 217d67f, AMD H.264 unless noted. 10 minutes: 23,656 frames, none counted dropped,
+  private memory 131.0 -> 132.4 MB first to last quarter, DXGI allocation flat, A/V 19-56 ms over 120 markers (includes
+  the harness's drawing delay). Killed after 10 s: recovery gave a playable 9.9 s file. Software encoder (Microsoft H.264
+  on the CPU) at 1080p60: 91 % of a core and 21 dropped; 3840x2160 on AMD: 3 dropped, 348 MB private, 901 MB DXGI.
+- 30 against 60 fps (results/compare.md, build f9ca8c2, 1080p, median of 3 x 20 s, frames read back from the file). CPU
+  of one core, harness's drawing and camera threads excluded, code / motion: AMD 30 fps 14 / 15 %, 60 fps 16 / 19 %;
+  software 30 fps 55 / 108 %, 60 fps 84 / 165 %. Private memory: AMD 125-134 MB, software 191-192 MB, harness alone 30 MB
+  (CPU alone 16 / 34 %, total with the recorder on AMD 31-32 / 51-54 %).
+- Found: a moving 60 paints/s source (about 54 painted per second measured) reaches a 60 fps AMD file at about 50
+  distinct pictures per second (45 in one run of three), with 39 repeats and 61 lost pictures in 20 s while the engine
+  counted 0 dropped. Software at 60 fps: 43 per second, 110 repeats, 203 lost, 13 counted dropped. Inferred, not proven:
+  the engine's fixed tick and the source's beat against each other. Next: encode on picture arrival, or pace the tick to
+  the capture, and measure with these columns. The memory figures include the harness, so they are not comparable with
+  the memory probe. Next also: the packaged app once virtual camera and microphone devices exist; OpenH264 on Windows
+  as a CPU fallback.
 - Evidence: A/V offset of system sound, one Windows laptop, flash-and-beep scene, 60 s runs: live bench medians +1.2
   and +2.1 ms (app, `124cb30`, live_raw.csv); later engine runs on 2026-12-18 read about 6 or about 16 ms per run (15
   runs, raw files not committed, PROGRESS.md; cause is in the loopback timestamps, not settled which clock is right).
