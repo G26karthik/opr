@@ -54,6 +54,8 @@ Notable changes per release. Releases are betas and the builds are not code-sign
   (tested on a simulated N edition only).
 - Windows: opr.exe carries its version, so Explorer and Task Manager show it.
 - Linux: MJPEG webcam pictures without Huffman tables decode (zune-jpeg 0.5.17), and twice as fast.
+- Camera colours follow the matrix and range the camera declares (BT.601 by default); a chosen window's preview shows
+  only that window; the first frames after Resume keep the frame interval.
 - Record says what it waits for: "Finding windows..." while the window list loads and "Starting the camera..." while a
   camera that is switched on opens, instead of a press that fails.
 

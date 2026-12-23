@@ -201,9 +201,12 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   colour bars mean RGB error 0.4; bubble moves within 1 px of the request, resize 576x324 -> 697x392; 120 frames with the
   camera hidden show no bubble; microphone SNR 36 dB median (14 min, not explained yet); camera picture 36 ms behind
   the sound at start and end; Media Foundation decodes all 932 frames; 31 s, 12.8 MB; 137 MB private, 42 % of one core
-  including the synthetic camera's own work. Found: camera NV12 was assumed BT.709 whatever the device says (a BT.601
-  NV12 camera would record green 161 instead of 191), the Window preview is a crop of a desktop screenshot, and the
-  first frames after resume land 9 ms then 59 ms apart (fixes in progress). Lip sync: camera frames carry no capture
+  including the synthetic camera's own work. Found and fixed the same day: camera NV12 was read as BT.709 whatever the device said (a BT.601
+  NV12 camera recorded green 161 instead of 191; Media Foundation's MJPEG output is full range, also misread), the
+  Window preview was a crop of a desktop screenshot (now the window's own picture through PrintWindow; a capture session
+  for it cost 133 MB idle against 76), and the first frames after resume landed 9 ms then 59 ms apart. Rerun on dev:
+  no frame pairs under 20 ms, ffmpeg decodes without warnings, colour bars mean error 0.40, idle 75.7 MB, recording
+  140.3 MB, after Stop 47.1 MB private. Camera behind the sound: 35-37, 22-25 and 34 ms in three runs. Lip sync: camera frames carry no capture
   time, so a real webcam's latency (often 50-150 ms) adds to the 36 ms; next: take the camera's own sample time and
   measure it on a real webcam (needs the owner), then decide whether the sound should follow the face.
 - Evidence: separate camera file 5973 -> 3028 KB/min (synthetic desktop and noisy fake camera, Windows software
