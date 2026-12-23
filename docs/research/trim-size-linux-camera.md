@@ -59,3 +59,23 @@ command line.
 **Next experiment:** on X11, float the bubble with `set_window_level` and check that the composited camera covers the
 captured bubble with no visible edge (needs an X11 desktop with a window manager; Xvfb alone has none). On GNOME
 Wayland, keep the composited camera and let the user move it from OPR's own window during the recording.
+
+## zune-jpeg 0.5.15 -> 0.5.17 (dependabot PR #5), 2026-12-23
+
+zune-jpeg decodes MJPEG webcam pictures on Linux; on every platform it is also linked through Slint's `image` and
+`resvg` (one copy, `cargo tree -d` shows no duplicate). Measured in WSL (Ubuntu, x86_64) with a harness that decodes
+to BGRA as linux/camera.rs does, 20 decodes of each valid picture and 3,000 mutants each (truncation, 1-8 bit flips,
+64 zeroed bytes), catching panics. Pictures: two webcam-like MJPEG frames made with ffmpeg (`-c:v mjpeg -huffman 0`,
+1280x720 4:2:2 and 640x480 4:2:0) from Windows' own wallpapers, and one 826 KB photograph.
+
+| | 0.5.15 | 0.5.17 |
+|---|---|---|
+| 720p frame decode | 4.92 ms | 2.52 ms |
+| 480p frame decode | 1.60 ms | 0.79 ms |
+| Frame without Huffman tables (DHT) and without an AVI1 marker | fails: "No DC table for component Y" | decodes with the standard tables |
+| Panics in 9,000 mutants | 0 | 0 |
+| Linux x86_64 release `opr` | 13,652,328 B (xz -9e 4,149,248) | 14,031,720 B (xz -9e 4,274,552) |
+
+Many UVC webcams send MJPEG frames without DHT; 0.5.15 only fills in the standard tables when the AVI1 marker is
+present, so such a camera would show nothing on Linux. Taken for 0.4: +379 KB uncompressed, +125 KB compressed, for a
+webcam class that works and half the decode time.

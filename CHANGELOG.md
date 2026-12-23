@@ -53,6 +53,7 @@ Notable changes per release. Releases are betas and the builds are not code-sign
 - Windows N editions without the Media Feature Pack: OPR starts and explains what is missing instead of closing
   (tested on a simulated N edition only).
 - Windows: opr.exe carries its version, so Explorer and Task Manager show it.
+- Linux: MJPEG webcam pictures without Huffman tables decode (zune-jpeg 0.5.17), and twice as fast.
 - Record says what it waits for: "Finding windows..." while the window list loads and "Starting the camera..." while a
   camera that is switched on opens, instead of a press that fails.
 
