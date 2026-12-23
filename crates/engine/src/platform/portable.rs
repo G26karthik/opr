@@ -37,7 +37,7 @@ pub fn set_capturable(_: u64, _: bool) -> Result<()> {
     Ok(())
 }
 
-/// No claim is made: starting twice is possible on these systems.
+/// Always the first: the application holds a lock file in its configuration folder instead.
 pub fn single_instance(_: &str) -> bool {
     true
 }
