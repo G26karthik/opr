@@ -79,8 +79,71 @@ Without camera and sound, packaged builds (`mem_app.py`, 4 runs, median of the p
   (up to 152 MB). Dropped.
 - Long-term references off: 110.8 -> 102 MB. They save up to 26 % of the bytes when the screen returns to an earlier
   picture (compression.md 10) and cost 8 % on typing. Owner's choice; kept.
-- After a recording with the separate camera file, 122-143 MB stayed private in 8 of 10 runs (32 in the other two), in
-  b0f204c too. Flushing the context before `Trim` did not help. Not explained.
+
+## The separate camera file: cause and fix
+
+The camera's own encoder had its own Direct3D device and wrote each picture with `UpdateSubresource` into the NV12
+encoder texture. For that call the AMD driver keeps upload memory: about 90 MB after 4 s of 720p30, and how much of it
+came back after Stop depended on the order in which the two devices closed (probe: an ignored test that was not
+kept, synthetic pictures, private bytes, one run per row).
+
+| Probe: 1080p screen encoder + 720p camera encoder | Camera adds, MB | Left after closing both, MB |
+|---|---|---|
+| Second device, `UpdateSubresource` (before), closed one after the other / at once | 132 | 34 / 137 |
+| Second device, one staging texture + `CopyResource` | 37 | 33 / 55 |
+| Shared device, `UpdateSubresource` | 95 | 119 |
+| Shared device, staging texture (now) | 10-17 | 39-44 |
+| Screen encoder alone | - | 33 |
+
+Of the second device's cost, the device itself is 13-14 MB and the hardware encoder 25 MB (15 MB on the shared
+device). A `Flush` after each `UpdateSubresource` did not bound it.
+
+Fix: one staging texture for the camera's pictures, and one device per adapter (`Gpu::shared`) for the screen and the
+camera file. The device goes (with `Trim`) when the last of the two lets go.
+
+| Median of 3, private MB | b0f204c | new |
+|---|---|---|
+| Camera file + mixed sound, recording (peak) | 273.4 (278.5) | 147.3 (154.6) |
+| After Stop | 134.8-142.9 (3 of 3; 31 and 137 in 2 more) | 30.4-34.6 (8 of 8, 1080p30 and 60) |
+| The same at 1080p60, recording (peak) | 281.9 (287.1) | 156.8 (167.9) |
+| CPU at 30 / 60 fps, % of one core | 37.5 / 50.6 | 35.2 / 48.8 |
+
+Frames: at 30 fps one new run had one gap over 1.5 frames in the camera file (b0f204c had one run with two); the other
+runs none. At 60 fps the screen file had 0-2 gaps in both. v0.1.3 has no camera file test devices and cannot run this.
+The camera file's picture is checked by decoding it (`the_hardware_camera_encoder_keeps_the_picture_when_there_is_one`);
+its bytes go through the same encoder, only the upload differs. Memory rule:
+`the_hardware_camera_encoder_memory_stays_flat` (ignored; run alone).
+
+## Camera and mixed sound in the default case
+
+- Mixed sound adds about 12 MB: 9 MB AAC encoder and 2.8 MB of the test devices' sounds. Nothing of the app's to remove.
+- The camera adds about 13 MB, of which 3.8 MB is the test devices' scene and one picture. A new bubble texture per
+  picture (as the compositor does) did not grow memory in the probe. Nothing was found to remove; not fully split.
+
+## Long-term reference slots: two kept
+
+| Slots (screen only, private MB while recording, 3 runs) | 2 (now) | 1 | 0 |
+|---|---|---|---|
+| | 80.1-83.3 | 75.8-76.7 | 73.0-73.5 |
+
+One slot saves about 5 MB and loses the whole benefit on the A/B scene of compression.md 10 (`ltr_end_to_end` from
+b0f204c, AMD, 180 frames): without 5 699 660 bytes, two slots 4 219 539 (-26 %), one slot 5 699 663. The one slot
+always holds the picture just left, so the earlier one is never found. Kept at two.
+
+## Whole session with this change (`app_presenter.py`, camera and three tracks, medians of 3)
+
+| | b0f204c | new |
+|---|---|---|
+| Peak private while recording, MB | 141.5 | 137.8 |
+| Frames / largest gap, ms | 932 / 44 | 932 / 45 |
+| Text PSNR, median, dB | 42.68 | 42.68 |
+| Camera PSNR / VMAF | 33.04 / 78.2 | 33.05 / 78.1 |
+| Camera pictures repeated / skipped | 0 / 3 (one run 34 / 36) | 1 / 3 |
+| Microphone SNR, dB | 35.9 | 35.6 |
+| CPU, % of one core | 50.7 | 47.8 |
+
+Packaged builds without camera and sound (`mem_app.py`, 3 runs, median of the peaks): v0.1.3 127.0 MB, b0f204c 92.9,
+new 88.8. Frames per 10 s recording were 297-302 in all, except one new first recording with 291.
 
 ## To get under 100 MB
 
