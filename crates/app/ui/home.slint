@@ -199,10 +199,17 @@ export component Home inherits VerticalLayout {
                 Rectangle { horizontal-stretch: 1; }
                 Icon { glyph: Glyph.chevron; size: 14px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
             }
+            // Record was pressed with no window chosen: the picker opens once it is on screen, also when that press
+            // brought this page back.
+            Timer {
+                interval: 1ms;
+                running: State.picker-wanted;
+                triggered => {
+                    State.picker-wanted = false;
+                    picker.open();
+                }
+            }
             picker := Menu {
-                // Record was pressed with no window chosen.
-                property <int> request: State.picker-request;
-                changed request => { self.open(); }
                 model: State.source-items;
                 current: State.source-current;
                 menu-width: 360px;

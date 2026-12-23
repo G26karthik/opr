@@ -228,7 +228,7 @@ impl App {
                 self.notice("");
                 let st = self.state();
                 st.set_page(Page::Home);
-                st.set_picker_request(st.get_picker_request() + 1);
+                st.set_picker_wanted(true);
             }
         }
         false

@@ -237,9 +237,23 @@ fn every_view_renders() {
         st.set_source_current(-1);
         st.set_source_name("Choose a window".into());
         render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        st.set_picker_request(st.get_picker_request() + 1);
+        st.set_picker_wanted(true);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        std::thread::sleep(std::time::Duration::from_millis(5)); // the picker opens on a timer
         shoot("home-window-choose", 1.0);
         assert!(listed.get(), "the window picker did not open");
+        assert!(!st.get_picker_wanted(), "it opens once");
+        click(5.0, 5.0);
+        // Pressed on another page, Record brings Home back and the picker opens there.
+        listed.set(false);
+        st.set_page(Page::Settings);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        st.set_picker_wanted(true);
+        st.set_page(Page::Home);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        assert!(listed.get(), "the window picker did not open after a page change");
         click(5.0, 5.0);
         st.set_source_current(0);
 

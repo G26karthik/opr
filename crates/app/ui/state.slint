@@ -32,8 +32,8 @@ export global State {
     /// The window list is not here yet: Record waits.
     /// What Record waits for (the window list, the camera); empty when it can be pressed.
     in property <string> record-wait;
-    /// Counts the times the application asks for the window picker to open.
-    in property <int> picker-request;
+    /// The window picker is to open (Record was pressed with no window chosen); Home resets it when it opens it.
+    in-out property <bool> picker-wanted;
     in property <image> stage;
     in property <string> stage-note;
     in property <length> pic-x;
