@@ -635,6 +635,12 @@ fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
         row[..w as usize / 2].fill(40);
         row[w as usize / 2..].fill(200);
     }
+    // And the colour planes, which follow the luma in the same rows: U high on the left, low on the right.
+    for row in frame.data[(w * h) as usize..].chunks_mut(w as usize) {
+        for (x, pair) in row.chunks_mut(2).enumerate() {
+            pair.copy_from_slice(if x < w as usize / 4 { &[200, 128] } else { &[60, 128] });
+        }
+    }
     let mut packets = Vec::new();
     let mut sink = |p: VideoPacket| {
         packets.push(p);
@@ -650,16 +656,60 @@ fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
     let decoded = Command::new(ffmpeg)
         .args(["-v", "error", "-f", "h264", "-i"])
         .arg(&file)
-        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .args(["-f", "rawvideo", "-pix_fmt", "nv12", "-"])
         .output()
         .unwrap();
     let _ = std::fs::remove_file(&file);
     assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
-    let last = &decoded.stdout[19 * (w * h) as usize..];
+    let (luma, chroma) = decoded.stdout[19 * frame.data.len()..].split_at((w * h) as usize);
+    let u = |x: usize| chroma[(h / 4) as usize * w as usize + x];
+    assert!(u(w as usize / 4) > u(3 * w as usize / 4) + 100, "{} {}", u(w as usize / 4), u(3 * w as usize / 4));
+    let last = luma;
     let mean = |x0: usize, x1: usize| {
         let sum: usize = last.chunks(w as usize).map(|r| r[x0..x1].iter().map(|&v| v as usize).sum::<usize>()).sum();
         sum / (h as usize * (x1 - x0))
     };
     let (left, right) = (mean(0, w as usize / 2), mean(w as usize / 2, w as usize));
     assert!(right > left + 100, "left {left}, right {right}");
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MemoryCounters {
+    cb: u32,
+    faults: u32,
+    others: [usize; 8],
+    private: usize,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn K32GetProcessMemoryInfo(process: isize, counters: *mut MemoryCounters, size: u32) -> i32;
+}
+
+fn private_mb() -> usize {
+    let mut c = MemoryCounters::default();
+    unsafe { K32GetProcessMemoryInfo(-1, &mut c, size_of::<MemoryCounters>() as u32) };
+    c.private >> 20
+}
+
+#[test]
+#[ignore = "reads the memory of the whole process: run it alone"]
+fn the_hardware_camera_encoder_memory_stays_flat() {
+    let (w, h) = (1280, 720);
+    let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
+    let mut frame = Nv12::new(w, h);
+    let mut sink = |_: VideoPacket| Ok(());
+    let mut run = |frames: std::ops::Range<i64>| {
+        for i in frames {
+            frame.data.fill(i as u8);
+            encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26, camera: 0 }, &mut sink).unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    run(0..10);
+    let before = private_mb();
+    run(10..160);
+    let after = private_mb();
+    assert!(after < before + 30, "{before} MB after 10 pictures, {after} MB after 160");
 }

@@ -28,7 +28,13 @@ use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
 use std::{sync::OnceLock, thread, time::Duration};
-use windows::{Graphics::Capture::GraphicsCaptureItem, Win32::Foundation::HWND};
+use windows::{
+    Graphics::Capture::GraphicsCaptureItem,
+    Win32::{
+        Foundation::HWND,
+        Graphics::{Direct3D11::*, Dxgi::Common::*},
+    },
+};
 
 /// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
 /// GPU path really encodes a test frame, because some drivers only fail then.
@@ -116,11 +122,16 @@ impl Nv12Encoder for Because {
     }
 }
 
+const UPLOAD: &str = "Uploading a camera picture";
+
 /// The hardware H.264 encoder of the first display's adapter, fed pictures from memory. It is the screen's
 /// own `Encoder`, which takes Direct3D textures, so each picture is copied into the texture it hands out.
 struct HardwareMft {
     // The encoder goes first: it must be dropped before the device it was made on.
     encoder: Encoder,
+    /// Each picture is written here, then copied into the encoder's texture.
+    staging: ID3D11Texture2D,
+    size: (u32, u32),
     gpu: Gpu,
 }
 
@@ -130,15 +141,42 @@ impl HardwareMft {
         let gpu = Gpu::on(&output.adapter)?;
         let mut encoder = Encoder::open(Some(&gpu), VideoCodec::H264, size, fps, false)?;
         encoder.test()?;
-        Ok(Self { encoder, gpu })
+        // Not `UpdateSubresource`: for an NV12 texture the AMD driver keeps the memory of every upload, about
+        // 90 MB after a few seconds at 720p, and much of it after the recording ended (docs/research/memory-camera-audio.md).
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            ..Default::default()
+        };
+        let mut staging = None;
+        unsafe { gpu.dev.CreateTexture2D(&desc, None, Some(&mut staging)) }.map_err(device::fail(UPLOAD))?;
+        Ok(Self { encoder, staging: staging.expect("set on success"), size, gpu })
     }
 }
 
 impl Nv12Encoder for HardwareMft {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         let texture = self.encoder.acquire(&mut *sink)?.tex.clone();
-        // The rows of both planes follow one another at the width, which is the pitch.
-        unsafe { self.gpu.ctx.UpdateSubresource(&texture, 0, None, frame.data.as_ptr().cast(), frame.w, 0) };
+        if (frame.w, frame.h) != self.size {
+            return Err(Error::platform(UPLOAD, "the camera picture changed its size"));
+        }
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { self.gpu.ctx.Map(&self.staging, 0, D3D11_MAP_WRITE, 0, Some(&mut map)) }
+            .map_err(device::fail(UPLOAD))?;
+        // The rows of both planes follow one another, in the frame and in the texture.
+        for (y, row) in frame.data.chunks_exact(frame.w as usize).enumerate() {
+            // SAFETY: the texture has the frame's size, so it has this row and the row is as long.
+            let to = unsafe { map.pData.cast::<u8>().add(y * map.RowPitch as usize) };
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len()) };
+        }
+        unsafe { self.gpu.ctx.Unmap(&self.staging, 0) };
+        unsafe { self.gpu.ctx.CopyResource(&texture, &self.staging) };
         self.encoder.submit(pts, hint, sink)
     }
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
