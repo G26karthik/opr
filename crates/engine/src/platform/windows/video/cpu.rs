@@ -2,7 +2,7 @@
 //! Microsoft software encoder takes it. It needs no GPU; WARP only gives Windows.Graphics.Capture a device.
 
 use super::{
-    super::init_com,
+    super::{init_com, prioritize_thread},
     capture::{Capture, Item},
     device::{Gpu, fail},
     encode::Encoder,
@@ -138,6 +138,7 @@ impl Threaded {
         let (ready, opened) = channel();
         let worker = thread::spawn(move || {
             init_com();
+            prioritize_thread(); // as the thread that waits for it
             let mut encoder = match open() {
                 Ok(encoder) => encoder,
                 Err(e) => return drop(ready.send(Err(e))),
@@ -172,10 +173,17 @@ impl Nv12Encoder for Threaded {
         let mut picture = self.spare.try_recv().unwrap_or_else(|_| Nv12::new(frame.w, frame.h));
         picture.data.clone_from(&frame.data);
         let sent = self.pictures.as_ref().is_some_and(|p| p.send((picture, pts, hint)).is_ok());
-        for packet in self.packets.try_iter() {
+        if sent {
+            for packet in self.packets.try_iter() {
+                sink(packet?)?;
+            }
+            return Ok(());
+        }
+        // The thread is ending: its last message, which may still be on the way, says why.
+        for packet in self.packets.iter() {
             sink(packet?)?;
         }
-        if sent { Ok(()) } else { Err(stopped()) }
+        Err(stopped())
     }
 
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
