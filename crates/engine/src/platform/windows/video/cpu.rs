@@ -56,6 +56,10 @@ impl CpuCapture for WgcCpu {
         Ok(true)
     }
 
+    fn wait(&mut self, _: Duration, still: Duration) {
+        self.capture.wait(still);
+    }
+
     fn warning(&self) -> Option<&'static str> {
         self.capture.warning()
     }

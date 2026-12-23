@@ -131,6 +131,12 @@ pub trait VideoPath {
     /// `Error::SourceClosed` ends the recording normally.
     fn update(&mut self) -> Result<Option<Change>>;
 
+    /// Waits before the next `update`: for `poll`, or on a path that is told of new pictures until one comes, but no
+    /// longer than `still`.
+    fn wait(&mut self, poll: Duration, _still: Duration) {
+        std::thread::sleep(poll);
+    }
+
     /// Composes the retained picture with `layers` and encodes the result at media time `pts`
     /// (nanoseconds, strictly increasing). Finished packets may belong to earlier calls.
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
@@ -265,6 +271,10 @@ impl Latest {
 pub trait CpuCapture {
     /// Lends the newest frame, if there is one since the last call. Never blocks.
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool>;
+    /// As [`VideoPath::wait`].
+    fn wait(&mut self, poll: Duration, _still: Duration) {
+        std::thread::sleep(poll);
+    }
     fn name(&self) -> String;
     /// As [`VideoPath::warning`].
     fn warning(&self) -> Option<&'static str> {

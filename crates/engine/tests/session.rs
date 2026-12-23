@@ -249,6 +249,51 @@ impl VideoPath for Timed {
     }
 }
 
+/// A screen that never changes, on a path that is told of new pictures. Counts how often it is looked at.
+struct Still(Replay, Arc<AtomicU32>);
+
+impl VideoPath for Still {
+    fn update(&mut self) -> Result<Option<Change>> {
+        Ok((self.1.fetch_add(1, Relaxed) == 0).then_some(Change::WHOLE))
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        sleep(still); // no picture comes
+    }
+
+    fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.0.encode(layers, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.0.finish(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+/// Looking eight times per frame keeps the processor awake for nothing.
+#[test]
+fn a_still_screen_is_looked_at_once_per_frame() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let seen = looks.clone();
+    let video: OpenVideo = Box::new(move || Ok(Box::new(Still(replay(), seen.clone()))));
+    let recorder = Recorder::start(config(&output("still"), video)).unwrap();
+    sleep(Duration::from_millis(500)); // started
+    let before = looks.load(Relaxed);
+    let begin = Instant::now();
+    sleep(Duration::from_secs(1));
+    let (count, frames) = (looks.load(Relaxed) - before, begin.elapsed().as_secs_f64() * 30.0);
+    recorder.stop().unwrap();
+    assert!(count > 0 && f64::from(count) <= frames + 2.0, "{count} looks in {frames:.0} frames");
+}
+
 /// A pause adds no media time, so the wait after the last frame before it must still be served after it.
 #[test]
 fn the_first_frame_after_a_pause_keeps_the_frame_interval() {

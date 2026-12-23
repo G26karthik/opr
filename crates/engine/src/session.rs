@@ -775,13 +775,21 @@ impl VideoLoop<'_> {
         let mut scheduler = Scheduler::new(self.quality, (w, h), self.fps).viewed_at(path.display_scale());
         // The camera changes almost every frame; only screen changes hold back the sharp pass.
         let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
-        let mut wait = 0;
+        // Time that has to pass before the next look, if that is known.
+        let mut rest = Some(0);
+        let poll = Duration::from_nanos((step / POLLS) as u64);
+        // Nothing but the screen can change the picture, so that a still one is looked at once per frame. The
+        // camera and the pointer have no signal of their own.
+        let screen_only = self.camera.is_none() && self.pointer.is_none();
         let mut resumed = false;
         // However it ends, what the encoder still holds is flushed afterwards.
         let ran = (|| -> Result<()> {
             while !shared.stop.load(Relaxed) {
-                thread::sleep(Duration::from_nanos(wait as u64));
-                wait = step / POLLS;
+                match rest.take() {
+                    Some(ns) => thread::sleep(Duration::from_nanos(ns as u64)),
+                    None if screen_only && changed.is_none() => path.wait(poll, Duration::from_nanos(step as u64)),
+                    None => thread::sleep(poll),
+                }
                 changed = merge(changed, path.update()?);
                 if let Some(text) = path.warning() {
                     shared.warn_as(Topic::Picture, text);
@@ -828,8 +836,8 @@ impl VideoLoop<'_> {
                     resumed = true;
                     continue;
                 };
-                if let Some(left) = after_resume(&mut resumed, self.last_pts, pts, step) {
-                    wait = left;
+                rest = after_resume(&mut resumed, self.last_pts, pts, step);
+                if rest.is_some() {
                     continue;
                 }
                 let t_ms = pts / 1_000_000;
@@ -853,7 +861,7 @@ impl VideoLoop<'_> {
                     path.encode(&layers, pts, hint, &mut sink)?;
                     let busy = platform::now() - begin;
                     shared.dropped.fetch_add((busy / step) as u64, Relaxed);
-                    wait = wait.max(scheduler.rest(pts) - busy);
+                    rest = Some(scheduler.rest(pts) - busy).filter(|&left| left > 0);
                     scheduler.spent(spent.take());
                     // Once a second: a path that falls back mid-recording (DMA-BUF to memory) changes its name.
                     if shared.frames.fetch_add(1, Relaxed) % self.fps as u64 == 0 {

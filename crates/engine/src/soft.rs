@@ -9,7 +9,7 @@ use crate::{
     scale::{Scratch, Taps, resample},
     video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
 };
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 /// Output rows converted per resampling pass, so the intermediate strip stays in cache.
 const BAND: usize = 16;
@@ -333,6 +333,10 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
         self.change = crate::video::merge(self.change, change);
         self.blank &= change.is_none();
         Ok(change)
+    }
+
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        self.capture.wait(poll, still);
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {

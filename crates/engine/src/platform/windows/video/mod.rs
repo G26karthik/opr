@@ -24,7 +24,7 @@ use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
-use std::{sync::OnceLock, thread};
+use std::{sync::OnceLock, thread, time::Duration};
 use windows::{Graphics::Capture::GraphicsCaptureItem, Win32::Foundation::HWND};
 
 /// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
@@ -264,6 +264,10 @@ impl VideoPath for Pipeline {
         self.fresh |= change.is_some();
         self.change = crate::video::merge(self.change, change);
         Ok(change)
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        self.capture.wait(still);
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {

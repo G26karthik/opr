@@ -6,9 +6,12 @@ use super::{
     device::{Gpu, fail},
 };
 use crate::{Error, Result, frame::Rect, platform, timeline::SECOND, video::Change};
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering::Relaxed},
+use std::{
+    sync::{
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
 };
 use windows::{
     Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
@@ -134,6 +137,8 @@ pub(super) struct Capture {
     session: GraphicsCaptureSession,
     d3d: IDirect3DDevice,
     closed: Arc<AtomicBool>,
+    /// Set when the pool receives a frame, for `wait`.
+    arrived: Arc<(Mutex<bool>, Condvar)>,
     /// Pool size, which follows the content of a window that is resized.
     pool_size: SizeInt32,
     /// The part of the frame to keep; `None` is all of it.
@@ -221,6 +226,14 @@ impl Capture {
             Ok(())
         }))
         .map_err(&err)?;
+        let arrived = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = arrived.clone();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            *signal.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            signal.1.notify_one();
+            Ok(())
+        }))
+        .map_err(&err)?;
         session.StartCapture().map_err(&err)?;
         let size = crop.map_or((pool_size.Width as u32, pool_size.Height as u32), |c| (c.w, c.h));
         let window = if let Item::Window(w) = source { Some(w) } else { None };
@@ -231,6 +244,7 @@ impl Capture {
             session,
             d3d,
             closed,
+            arrived,
             pool_size,
             crop,
             cpu,
@@ -280,6 +294,17 @@ impl Capture {
             self.dirty.extend(shifted.filter_map(|r| r.intersect(inside))); // none left: all of it
         }
         self.damage.clear();
+    }
+
+    /// Waits for a new picture, at most `still`.
+    pub fn wait(&self, still: Duration) {
+        if !self.waiting.is_empty() {
+            return;
+        }
+        let (arrived, signal) = &*self.arrived;
+        let guard = arrived.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = signal.wait_timeout_while(guard, still, |arrived| !*arrived);
+        *waited.unwrap_or_else(PoisonError::into_inner).0 = false;
     }
 
     /// Takes the newest frame, if any, as the screen and says what it changed. `SourceClosed` ends the recording.
