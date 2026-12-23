@@ -222,6 +222,12 @@ fn locate(
     }
 }
 
+// At the end of the file, so that a release built without the feature keeps its line numbers.
+#[cfg(feature = "test-devices")]
+mod test_devices;
+#[cfg(feature = "test-devices")]
+pub use test_devices::{cameras, microphones, open_camera, open_microphone, open_system_audio, screenshot};
+
 #[cfg(test)]
 mod tests {
     use super::*;

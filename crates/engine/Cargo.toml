@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Synthetic camera and microphone for driving the application in tests; never part of a release.
+test-devices = []
+
 [lints.rust]
 # `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/PROGRESS.md, "Formal checks").
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
