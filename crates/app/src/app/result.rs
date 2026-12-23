@@ -1,7 +1,11 @@
 //! The result view, and repairing a recording that a crash interrupted.
 
 use super::{App, on_ui, with_app};
-use crate::{Page, controller::Done, files};
+use crate::{
+    Page,
+    controller::{Done, Phase},
+    files,
+};
 use opr_engine::{Error, Result as EngineResult, mp4, platform};
 use std::{
     fs,
@@ -13,6 +17,11 @@ use std::{
 
 fn size_of(files: &[PathBuf]) -> u64 {
     files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum()
+}
+
+/// Whether a result that a worker finished may take the window over. A cut names the recording it was made from.
+fn may_show(idle: bool, cut_of: Option<&Path>, shown: Option<&Path>) -> bool {
+    idle && cut_of.is_none_or(|src| shown == Some(src))
 }
 
 fn file_name(path: &Path) -> String {
@@ -110,6 +119,13 @@ impl App {
         self.show_main();
     }
 
+    /// `may_show` for now. A recording started meanwhile would have the window in its picture.
+    fn may_show_late(&self, cut_of: Option<&Path>) -> bool {
+        let idle = self.flow.borrow().phase() == Phase::Idle && !self.picking();
+        let shown = (self.state().get_page() == Page::Result).then(|| self.shown_file()).flatten();
+        may_show(idle, cut_of, shown.as_deref())
+    }
+
     fn rename(&self, name: &str) {
         let Some((files, aux)) = self.result.borrow().as_ref().map(|d| (d.files.clone(), d.aux.clone())) else {
             return;
@@ -151,6 +167,8 @@ impl App {
                 }
             }
             on_ui(move |app| match cut {
+                // The cut is on disk either way.
+                Ok(_) if !app.may_show_late(Some(&src)) => {}
                 Ok((from, to)) => {
                     let duration = length.map(|_| Duration::from_nanos(u64::try_from(to - from).unwrap_or(0)));
                     let notice = (clock(from) != clock(t0)).then(|| {
@@ -197,9 +215,9 @@ impl App {
                     app.clear_marker();
                 }
                 // A file that was complete needed nothing, and then there is nothing to announce.
-                if fixed {
+                if fixed && app.may_show_late(None) {
                     app.show_result(Done { files, aux, duration: None, notice: problem, recovered: true });
-                } else if let Some(problem) = problem {
+                } else if let (false, Some(problem)) = (fixed, problem) {
                     app.notice(&problem);
                 }
             });
@@ -321,6 +339,16 @@ mod tests {
         for bad in ["1:2:3:4", "-5", "a", "1:", "inf"] {
             assert_eq!(seconds(bad, 0), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_result_that_comes_late_never_interrupts() {
+        let (a, b) = (Path::new("a.mp4"), Path::new("b.mp4"));
+        assert!(may_show(true, None, None));
+        assert!(!may_show(false, None, None), "a repair that ends during a recording");
+        assert!(may_show(true, Some(a), Some(a)));
+        assert!(!may_show(false, Some(a), Some(a)), "a cut that ends during a recording");
+        assert!(!may_show(true, Some(a), Some(b)) && !may_show(true, Some(a), None), "that page is gone");
     }
 
     #[test]
