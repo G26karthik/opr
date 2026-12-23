@@ -64,7 +64,7 @@ More detail, including checksums and the Linux libraries: [docs/INSTALL.md](docs
 
 ## What the repository shows
 
-Every number below comes from a file in this repository. They were measured on 13 December 2026, before 0.1.2, and not repeated on 0.1.2 or 0.1.3, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
+Every number below comes from a file in this repository. They were measured on 13 December 2026 on a build of commit `124cb30`, before 0.1.2, and not repeated on 0.1.2 or 0.1.3, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
 
 - **Smaller files, by an amount that depends on the scene.** OPR Automatic (the default) wrote files 21% (slides) to 59% (still document) smaller than OBS at constant quality: 39% smaller over the six scenes by total bytes, 44% by the geometric mean of the six ratios. It was slightly softer on slides, scrolling and fast motion, so this is not a comparison at equal quality. OPR High, about as sharp as OBS, was 7% smaller by total bytes (31% by geometric mean) and 4% larger in fast motion. Source: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), 158 runs in [live_raw.csv](crates/bench/results/live_raw.csv).
 - **Light on the computer.** 4 to 7% of one processor thread and 111 to 120 MB of memory, against 21 to 27% and 283 to 286 MB for OBS (same document).

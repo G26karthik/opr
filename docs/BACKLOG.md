@@ -10,9 +10,10 @@ Targets: download under 5 MB; recording memory under 100 MB; warm start under 70
 screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recordings.
 
 ## 1. Download size (target under 5 MB) - partial
-- Evidence: Windows x64 zip 3.45 MiB (local build of dev, opr.exe plus licences; v0.1.3 5.70 MiB). Linux x86_64
-  AppImage about 6.2 MB (local WSL build packed like appimagetool 1.9.1; v0.1.3 8.86 MB). macOS not measured since
-  v0.1.2 (arm64 dmg 5.9 MiB).
+- Evidence: Windows x64 zip 3.45 MiB (local build of dev after c1173b1, opr.exe plus licences; published v0.1.3
+  5.70 MiB, 5.56 for the local build before the parley change). Linux x86_64 AppImage about 6.4 MiB (6,703,608 B, local
+  WSL build packed like appimagetool 1.9.1; published v0.1.3 8.86 MiB). macOS dev builds not measured (published v0.1.3
+  arm64 dmg 5.98 MiB). Sources: PROGRESS.md metrics table and the v0.1.3 release assets; the local files were not kept.
 - Done: release opt-level "s" with opt-level 3 for the recording crates (8508fbc); Parley without its complex-script
   line breaker (c1173b1); duplicate Linux crates removed (31cf74a); AppImage zstd level 19.
 - Limits: Linux is over the target. Parley is a vendored copy (`vendor/parley`) whose only change is in Cargo.toml;
@@ -27,7 +28,8 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 
 ## 2. Warm start (target under 70 ms) - partial
 - Evidence (packaged v0.1.3 vs release build of df29b8c, this laptop, warm, medians of 20 launches / 16 recordings,
-  `crates/bench/scripts/startup.py`, other builds running so absolute times are noisy):
+  `crates/bench/scripts/startup.py`, Ryzen 9 8945HS laptop, other builds running so absolute times are noisy; the
+  run CSVs were not committed):
   launch -> first visible window 281 -> 90 ms; launch -> UI answers a message 331 -> 145 ms; Record -> first picture
   with the app idle 155 -> 145 ms; Record pressed at once after launch 242 -> 326 ms (p90 1684 -> 395 ms; v0.1.3
   needed a second press in 5 of 16 runs because the window list was not ready, df29b8c in 1 of 16). No UI stall
@@ -49,8 +51,8 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 
 ## 3. Recording memory (target under 100 MB) - partial: met on one probe, unverified elsewhere
-- Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M, mem.py desktop), software 163-166 MB; v0.1.2
-  116-118 MB. About 21 MB are the driver's long-term reference buffers (PROGRESS.md, 2026-12-19).
+- Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M, mem.py desktop, dev of 2026-12-20; mem.py and its
+  output are not in the repo), software 163-166 MB; v0.1.2 116-118 MB. About 21 MB are the driver's long-term reference buffers (PROGRESS.md, 2026-12-19).
 - Probe (2026-12-21, scratch `memprobe`, not in the repo): Recorder on a 1920x1080 window drawn at 60 fps, alpha 1/255,
   click-through and at the bottom of the z-order, so only that window is captured; AMD, H.264, no audio. Process private
   bytes sampled through start, motion, still and stop. Base 125.5-127.8 MB.
@@ -99,8 +101,9 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   device, the encoder self-test transient.
 
 ## 4. CPU and GPU on a still screen - partial
-- Evidence: 1080p60 still screen 3.5 % of a core (AMD 780M); 1080p30 hardware 2.5-6.4 % across six scenes under
-  other load (BENCHMARKS.md).
+- Evidence: 1080p60 still screen 3.5 % of a core (AMD 780M, 30 s, 5 runs each, same before and after the in-place
+  capture read, PROGRESS.md 2026-12-18); 1080p30 hardware 2.5-6.4 % across six scenes (`8ec6c7f`, same laptop, engine
+  without the window, synthetic scenes, under other load; v0.1.2 2.4-5.5 %; BENCHMARKS.md).
 - Idle app, mic and camera off (SP idle.ps1: 30 s, CPU time and summed thread context switches of the opr process,
   fresh settings folder): v0.1.3 and df29b8c both 0.0 ms CPU per second, 0.1-0.9 context switches per second,
   working set 34-43 MB, private 8-9 MB, 10-11 threads, shown or minimised. Verified: nothing polls with both off.
@@ -112,15 +115,19 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   virtual device is available.
 
 ## 5. Quality and compression at 1080p60 and 4K - partial
-- Evidence: BENCHMARKS.md; per scene 21-59 % smaller than v0.1.2 (the 44 % headline is a geometric mean over six
-  scenes); 4K measured offline for dev only; high-DPI quantiser +6 measured on AMD 780M and RTX 4060 with synthetic
-  scenes. The competitor comparison was measured before v0.1.2.
+- Evidence: BENCHMARKS.md. Against OBS 33.0.3 at CQP 24 (not against v0.1.2), OPR Automatic wrote files 21-59 %
+  smaller per scene, 39 % by total bytes, 44 % by geometric mean, slightly softer on three scenes (commit `124cb30`, one
+  Windows laptop, 1080p30, six synthetic scenes, raw rows in `crates/bench/results/live_raw.csv`). dev `8ec6c7f` against
+  v0.1.2: same bit rate and sharpness live; offline typing +8 % and flash-and-beep +28 % on AMD. 4K measured offline for
+  dev only; high-DPI quantiser +6 measured on AMD 780M and RTX 4060 with synthetic scenes (compression.md 11).
 - Next: fresh baseline with the corrected frame accounting (section 7), presenter workloads first; competitors at
   comparable perceptual quality, favourable and unfavourable results both reported.
 
 ## 6. Speech, camera sync and long recordings - partial
-- Evidence: A/V offset median about 16 ms (live bench, short runs); microphone stamps follow the device clock
-  (`audio::block_start`).
+- Evidence: A/V offset of system sound, one Windows laptop, flash-and-beep scene, 60 s runs: live bench medians +1.2
+  and +2.1 ms (app, `124cb30`, live_raw.csv); later engine runs on 2026-12-18 read about 6 or about 16 ms per run (15
+  runs, raw files not committed, PROGRESS.md; cause is in the loopback timestamps, not settled which clock is right).
+  Microphone sync was not measured; microphone stamps follow the device clock (`audio::block_start`).
 - Device loss (already built, found on review): a lost microphone or system sound becomes silence and is reopened
   once a second (`session::Source`); on Windows a capture of the default device also returns lost when the default
   changes, so plugging in headphones moves the recording to them (`audio::Capture::check_default`). Fake-device
@@ -139,9 +146,16 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Next: re-run the live baseline with these columns; older CSVs keep the old accounting.
 
 ## 8. Camera and video (presenter recording) - partial, synthetic
-- Evidence: separate camera file 5973 -> 3028 KB/min; NV12 cameras lent without conversion (0.25 ms per frame);
-  NVIDIA camera-region quantiser -61.5 % camera bytes (synthetic). No real webcam was ever recorded.
-- Measured (synthetic 1080p typing plus a noisy 720p fake camera, AMD H.264): the bubble costs 854 KB/min of
+- Evidence: separate camera file 5973 -> 3028 KB/min (synthetic desktop and noisy fake camera, Windows software
+  encoder, `examples/camsize`); NV12 cameras lent without conversion (0.25 ms per frame).
+- Camera-region quantiser -6 (RTX 4060 NVENC through WSL, synthetic 1080p, one run, compression.md 10.1): camera PSNR
+  +5.1 dB, but on a noisy camera the 40-frame file grew 5.4 times (82,635 -> 444,616 B). It does not save bytes. The
+  -61.5 % once quoted here is NVENC long-term references on repeated synthetic slides, not the camera.
+- Real webcam: the laptop's HP camera was recorded on Windows (smoke test of the published zip; 2026-12-18: on in 10
+  recordings, bubble dragged and resized while recording by posted window messages; PROGRESS.md). Its picture quality,
+  noise, file size and sync with speech were never measured; the separate camera file was never run with a real camera;
+  no real camera on macOS or Linux.
+- Measured (synthetic 1080p typing plus a noisy 720p fake camera, AMD 780M H.264, baseline before f99a98f): the bubble costs 854 KB/min of
   1797. `CameraRenderer::render` 2.3 ms at 302 px, 6.5 ms at 540 px (median, before the CPU pass below). The AMD encoder ignores region quantisers.
 - Implemented (f99a98f): a frame where only the camera changed gets 4 more quantiser steps (never a key or refine
   frame, never a fixed-quantiser quality). Screen + camera 1797 -> 1679 KB/min (-6.6 %), the bubble's own cost -14 %,

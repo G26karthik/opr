@@ -13,7 +13,7 @@
 - Linux sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 decoded in Windows Media Foundation, Edge and macOS AVFoundation when tested (2026-12), and plays in VLC, mpv and Android; the published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
-- Windows on ARM was built but never run. Real webcams, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
+- Windows on ARM was built but never run. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## New in 0.1.3

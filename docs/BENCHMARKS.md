@@ -84,6 +84,9 @@ A flash and a beep once per second for one minute, twice. Offset of the sound ag
 | OBS open | +22.2 ms | -25.5 ms | -22 to 24 ms | 208 |
 | OBS default | +18.8 ms | +30.7 ms | 6 to 29 ms | 6169 |
 
+This is system sound, not a microphone. Later engine-only runs of the same scene (18 December 2026) read about 6 or about
+16 ms per run, from the Windows loopback timestamps ([PROGRESS](PROGRESS.md)); those raw files are not committed.
+
 OBS stores its sound at a constant 160 kbit/s; OPR writes almost nothing while it is silent.
 
 ## The start
@@ -112,7 +115,8 @@ with the tables above. Synthetic scenes from `opr-bench play`, recorded from the
 runs of 15 seconds at 1920x1080 and 30 frames per second each. A heavy program of another project ran at the same time,
 so processor numbers are higher than on an idle computer and compare only with each other. One run (software, fast motion,
 `dev`) is left out: the process tree of the measurement caught an unrelated process through a reused process id
-(fixed in `liveproc.py`, `a55e535`).
+(fixed in `liveproc.py`, `a55e535`). The per-run rows of this section and the next two were not committed; only these
+medians are in the repository.
 
 Recording the display. Bit rate in kbit/s, processor in % of one thread, median of three runs, `dev` / v0.1.2:
 
