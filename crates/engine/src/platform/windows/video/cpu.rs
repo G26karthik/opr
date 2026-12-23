@@ -66,7 +66,7 @@ impl CpuCapture for WgcCpu {
 }
 
 /// Encodes with the Microsoft software encoder. The extra effort that makes its files smaller costs
-/// up to twice the time per frame on fast motion; when that does not fit the frame interval, a
+/// up to twice the time per frame on fast motion; when that does not fit beside the rest of the frame, a
 /// replacement without it takes over (the effort cannot be changed while an encoder runs).
 pub(super) struct SoftMft {
     encoder: Encoder,
@@ -78,10 +78,10 @@ pub(super) struct SoftMft {
     cheaper: bool,
 }
 
-/// The encoder alone uses more than three quarters of the time between frames, which leaves too little
-/// for reading and converting the screen.
+/// The encoder alone uses more than half of the time between frames, which leaves too little for reading
+/// and converting the screen (19 ms of 33 at 1080p on two processors, docs/research/cpu-only.md).
 fn is_slow(spent: Duration, frames: u32, fps: u32) -> bool {
-    spent * 4 * fps > Duration::from_secs(3) * frames
+    spent * 2 * fps > Duration::from_secs(1) * frames
 }
 
 fn start(size: (u32, u32), fps: u32, cheaper: bool) -> Result<Encoder> {
@@ -144,10 +144,11 @@ mod tests {
     use std::process::Command;
 
     #[test]
-    fn an_encoder_is_slow_when_it_takes_three_quarters_of_the_frame_interval() {
+    fn an_encoder_is_slow_when_it_takes_more_than_half_of_the_frame_interval() {
         let ms = Duration::from_millis;
-        assert!(!is_slow(ms(25 * 30), 30, 30) && is_slow(ms(26 * 30), 30, 30));
-        assert!(!is_slow(ms(12 * 60), 60, 60) && is_slow(ms(13 * 60), 60, 60));
+        // Half the interval is the limit: on two processors at 1080p the rest of the frame takes the other half.
+        assert!(!is_slow(ms(16 * 30), 30, 30) && is_slow(ms(17 * 30), 30, 30));
+        assert!(!is_slow(ms(8 * 60), 60, 60) && is_slow(ms(9 * 60), 60, 60));
     }
 
     #[test]
