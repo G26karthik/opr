@@ -15,7 +15,10 @@ use windows::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::*,
         },
-        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        Storage::{
+            FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+            Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+        },
         System::Threading::{
             GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
@@ -153,6 +156,37 @@ pub fn screenshot(display: &str) -> Result<Image> {
     let mut data = copy.pixels().to_vec();
     data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255); // GDI leaves alpha at zero
     Ok(Image { w: rect.w, h: rect.h, data })
+}
+
+/// One picture of the window alone, whatever covers it: what a recording of it shows. A crop of the desktop
+/// would show the windows in front of it too. The compositor draws the window's own content into a bitmap, with
+/// no Direct3D device in this process (a capture session for one picture left about 50 MB behind).
+pub fn window_picture(id: u64) -> Result<Image> {
+    let _physical = Physical::enter();
+    let hwnd = HWND(id as _);
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        return Err(Error::Unsupported("the window is minimised".into()));
+    }
+    let frame = frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0).ok_or(Error::SourceClosed)?;
+    let mut outer = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|e| Error::platform("Capturing the window", e))?;
+    let outer = rect(outer);
+    let mut copy = Dib::new(outer.w, outer.h)?;
+    if !unsafe { PrintWindow(hwnd, copy.dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) }.as_bool() {
+        return Err(Error::Unsupported("the window gave no picture".into()));
+    }
+    // The window's rectangle includes its invisible resize borders; a recording starts at the visible frame.
+    let (dx, dy) =
+        ((frame.x - outer.x).clamp(0, outer.w as i32) as u32, (frame.y - outer.y).clamp(0, outer.h as i32) as u32);
+    let (w, h) = (frame.w.min(outer.w - dx), frame.h.min(outer.h - dy));
+    let (stride, row) = (outer.w as usize * 4, w as usize * 4);
+    let pixels = copy.pixels();
+    let mut data = Vec::with_capacity(row * h as usize);
+    for y in dy as usize..(dy + h) as usize {
+        data.extend_from_slice(&pixels[y * stride + dx as usize * 4..][..row]);
+    }
+    data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255); // GDI leaves alpha at zero
+    Ok(Image { w, h, data })
 }
 
 /// A top-down 32-bit bitmap in memory, for GDI to draw into and for the layered window to show.

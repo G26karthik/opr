@@ -482,7 +482,7 @@ fn a_window_picture_shows_the_window_not_the_desktop_above_it() {
         SetWindowPos(window.handle(), Some(HWND_BOTTOM), 0, 0, 0, 0, flags).unwrap();
     }
     thread::sleep(Duration::from_millis(200)); // painted
-    let picture = window_picture(window.id()).unwrap();
+    let picture = crate::platform::window_picture(window.id()).unwrap();
     assert_eq!((picture.w, picture.h), (w as u32, h as u32));
     // A point inside each quadrant, clear of the square on the middle line.
     for (i, (x, y)) in [(80, 40), (240, 40), (80, 140), (240, 140)].into_iter().enumerate() {

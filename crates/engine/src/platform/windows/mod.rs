@@ -16,8 +16,8 @@ pub use shell::{
     Awake, can_hide_windows, check_media, copy_file, float_window, keep_awake, on_quit, open, reveal, set_capturable,
     single_instance,
 };
-pub use sources::{displays, pointer, screenshot, source_rect, windows};
-pub use video::{av1_available, camera_encoder, open_video, window_picture};
+pub use sources::{displays, pointer, screenshot, source_rect, window_picture, windows};
+pub use video::{av1_available, camera_encoder, open_video};
 
 use std::{
     cell::RefCell,
