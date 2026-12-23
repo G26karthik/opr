@@ -94,7 +94,8 @@ pub struct Status {
     /// Recorded media time.
     pub duration: Duration,
     pub frames: u64,
-    /// Frames skipped because the previous one was still being encoded.
+    /// Frames skipped because the previous one was still being encoded. An estimate from the encode call alone: it
+    /// does not see pictures the OS never delivered or time spent reading the screen back.
     pub dropped: u64,
     pub paused: bool,
     /// Peak microphone level since the last query, 0.0..=1.0.

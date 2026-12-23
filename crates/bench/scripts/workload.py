@@ -23,6 +23,8 @@ SCENARIOS = {
     "slides": ("slides", 34, "normal", True, []),
     "compile-switch": ("log", 30, "normal", True, []),
     "scroll-video": ("motion", 30, "normal", True, []),
+    "video30": ("video30", 20, "normal", True, []),
+    "video60": ("video60", 20, "normal", True, []),
     "lowlight": ("code", 30, "lowlight", True, []),
     "screen-only": ("code", 30, None, False, []),
     "mic+system": ("code", 30, "normal", True, ["--system"]),

@@ -3,7 +3,7 @@
 //! alpha 1/255, at the bottom of the z-order, with one pixel on the display. Driven by
 //! crates/bench/scripts/workload.py.
 //!
-//! `presenter --scene code|slides|log|motion|long --seconds N --seed S --out FILE [--size WxH] [--speech WAV]
+//! `presenter --scene code|slides|log|motion|video30|video60|long --seconds N --seed S --out FILE [--size WxH] [--speech WAV]
 //! [--fps N] [--camera normal|lowlight] [--system] [--software] [--no-record]`, or `presenter --recover FILE`.
 //! Windows only.
 //!
@@ -114,6 +114,8 @@ mod bench {
         Slides,
         Log,
         Motion,
+        Video30,
+        Video60,
         Long,
     }
 
@@ -130,6 +132,9 @@ mod bench {
             Scene::Log => t / 250,
             Scene::Motion if t % 30_000 < 15_000 => t * 60 / 1000,
             Scene::Motion => t * 30 / 1000,
+            // Half a tick off the paint loop's 60 a second, so that rounding never merges or skips a picture.
+            Scene::Video30 => (t + 8) * 30 / 1000,
+            Scene::Video60 => (t + 8) * 60 / 1000,
             Scene::Long => return (key(part(ms), ms) << 2) | ((t / 30_000) % 4),
         };
         (content << 1) | u64::from(marked(ms))
@@ -219,9 +224,13 @@ mod bench {
                     }
                 }
             }
-            Scene::Motion => {
+            Scene::Motion | Scene::Video30 | Scene::Video60 => {
                 // A video: moving gradients and two drifting objects.
-                let s = (t * 30 / 1000) as usize;
+                let s = match scene {
+                    Scene::Video30 => (t + 8) * 30 / 1000,
+                    Scene::Video60 => (t + 8) * 60 / 1000,
+                    _ => t * 30 / 1000,
+                } as usize;
                 for y in 0..h {
                     let row = &mut c.px[y * w..(y + 1) * w];
                     for (x, p) in row.iter_mut().enumerate() {
@@ -642,6 +651,8 @@ mod bench {
                         "slides" => Scene::Slides,
                         "log" => Scene::Log,
                         "motion" => Scene::Motion,
+                        "video30" => Scene::Video30,
+                        "video60" => Scene::Video60,
                         "long" => Scene::Long,
                         other => return Err(format!("unknown scene {other}")),
                     }
