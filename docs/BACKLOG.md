@@ -148,6 +148,13 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   comparable perceptual quality, favourable and unfavourable results both reported.
 
 ## 6. Speech, camera sync and long recordings - partial
+- Frame delivery (2026-12-23, workload.py frame classifier, scenes video30/video60, 3-5 runs of 20 s, AMD and software):
+  pictures are lost or repeated in motion although the engine's dropped counter says 0 (e.g. video60 at 60 fps: 254
+  lost, 128 repeats of about 1,070). Most loss is already in what Windows Graphics Capture delivers: a build that took
+  every delivered frame with no rate limit still lost a median 241 against 259 (delivery gaps 27.8 ms at p95 against
+  16.7 ms paints); no loop variant helped beyond noise, so nothing was changed. The harness's alpha-1 GDI window is a
+  suspect. The dropped counter only counts encodes that last a whole interval. Next: a capture-only probe against a
+  Direct3D flip-model test window; WGC's SystemRelativeTime as the frame time.
 - Presenter workload (2026-12-23, crates/engine/examples/presenter.rs and crates/bench/scripts/workload.py): engine-only
   synthetic (Recorder on a ghost window, synthetic camera with correlated noise, text-to-speech as a fake microphone,
   camera moved, resized and hidden, one pause), this laptop. Long runs (results/workload.md) requested **60 fps** (first
@@ -188,6 +195,17 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Next: re-run the live baseline with these columns; older CSVs keep the old accounting.
 
 ## 8. Camera and video (presenter recording) - partial, synthetic
+- Full presenter session in the app (2026-12-23, crates/bench/scripts/app_presenter.py; packaged-equivalent release build
+  with the test-devices feature, synthetic camera, microphone and system sound, synthetic 1080p window; this laptop, AMD):
+  text PSNR 42.5 dB median (37.8 min), SSIM 0.998; camera bubble PSNR 33.0 dB, VMAF 78 against the noisy source;
+  colour bars mean RGB error 0.4; bubble moves within 1 px of the request, resize 576x324 -> 697x392; 120 frames with the
+  camera hidden show no bubble; microphone SNR 36 dB median (14 min, not explained yet); camera picture 36 ms behind
+  the sound at start and end; Media Foundation decodes all 932 frames; 31 s, 12.8 MB; 137 MB private, 42 % of one core
+  including the synthetic camera's own work. Found: camera NV12 was assumed BT.709 whatever the device says (a BT.601
+  NV12 camera would record green 161 instead of 191), the Window preview is a crop of a desktop screenshot, and the
+  first frames after resume land 9 ms then 59 ms apart (fixes in progress). Lip sync: camera frames carry no capture
+  time, so a real webcam's latency (often 50-150 ms) adds to the 36 ms; next: take the camera's own sample time and
+  measure it on a real webcam (needs the owner), then decide whether the sound should follow the face.
 - Evidence: separate camera file 5973 -> 3028 KB/min (synthetic desktop and noisy fake camera, Windows software
   encoder, `examples/camsize`); NV12 cameras lent without conversion (0.25 ms per frame).
 - Camera-region quantiser -6 (RTX 4060 NVENC through WSL, synthetic 1080p, one run, compression.md 10.1): camera PSNR
@@ -230,6 +248,12 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Next: speech quality per bit rate (device loss and recovery are covered in section 6).
 
 ## 10. First-time user experience - unverified
+- First recording (2026-12-23): Screen (the default) records on the first press and never waits for the window list.
+  With Window, Record shows "Finding windows..." until the list arrives, nothing is preselected, and Record then opens
+  the picker instead of failing; the last explicit choice is selected again when exactly one window has its program
+  and title. A camera that is switched on is waited for ("Starting the camera..."), never left out. The device buttons
+  say "Camera off", "Mic off", "Sound on" (also to screen readers). Recommendation for the owner: echo reduction on by
+  default (speakers plus microphone echo); system sound stays on by default but also records notification sounds.
 - Home screen read through UI Automation (2026-12-23, release build, fresh settings, no clicks): every control has a
   name and takes keyboard focus; Camera Off, Microphone Off, System audio On and the source tabs expose their state
   (TogglePattern); Quality exposes "Quality: Automatic". One press of Record starts a screen recording.
