@@ -7,13 +7,62 @@ slowly moving camera bubble. Measures what each part of the picture got. No scre
 
 ENCODER is amd, nvidia (Windows offline harness, --exe optional) or nvenc (--exe is the Linux test binary, run in WSL).
 PRESENTER=W,H,FPS,SECONDS,BUBBLE (default 1920,1080,30,60,384) sizes the clip.
+CONTENT=head (default, synthetic), photo or lowlight picks the camera picture. The last two show photographs
+(PHOTOS, os.pathsep separated, default: two Windows wallpapers; each gets an equal part of the clip) as a 720p webcam
+would: a 4:3 view, its centre square scaled into the bubble, slow sway and zoom, sensor noise. They are prepared once
+per bubble size and length in OUT_DIR/*.npy. The camera VMAF is over the square inscribed in the bubble.
 """
-import glob, os, subprocess, sys, re
+import glob, json, os, subprocess, sys, re
 import numpy as np
 
 W, H, FPS, SECONDS, BUBBLE = map(int, os.environ.get("PRESENTER", "1920,1080,30,60,384").split(","))
 NOISE = float(os.environ.get("NOISE", "3"))  # standard deviation in grey levels, webcam-like after denoising
 X, Y = W - BUBBLE - 32, H - BUBBLE - 32  # bottom right, like the app's default
+CONTENT = os.environ.get("CONTENT", "head")
+PHOTOS = os.environ.get("PHOTOS", os.pathsep.join(["C:/Windows/Web/Wallpaper/ThemeC/img29.jpg",
+                                                   "C:/Windows/Web/Screen/img102.jpg"])).split(os.pathsep)
+# brightness, noise (grey levels at camera size), pixels it is correlated over, colour blotches
+LIGHT = {"photo": (1.0, 3.0, 2, 0.0), "lowlight": (0.35, 9.0, 3, 4.0)}
+
+
+def prepare(path):
+    """Writes every bubble picture of a photo clip (BGR) to `path`."""
+    rng = np.random.default_rng(2)
+    gain, sigma, span, chroma = LIGHT[CONTENT]
+    # Area resampling of the 720x720 camera square to the bubble, one axis.
+    edges = np.arange(BUBBLE + 1) * 720 / BUBBLE
+    cells = np.arange(720)
+    area = np.clip(np.minimum(edges[1:, None], cells + 1) - np.maximum(edges[:-1, None], cells), 0, None)
+    area = (area * BUBBLE / 720).astype(np.float32)
+    photos = [np.frombuffer(subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", p, "-vf", "scale=1152:864:force_original_aspect_ratio=increase,crop=1152:864",
+         "-pix_fmt", "bgr24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout, np.uint8)
+        .reshape(864, 1152, 3).astype(np.float32) for p in PHOTOS]
+    out = np.lib.format.open_memmap(path + ".part", "w+", np.uint8, (SECONDS * FPS, BUBBLE, BUBBLE, 3))
+    for i in range(len(out)):
+        t = i / FPS
+        photo = photos[i * len(photos) // len(out)]
+        side = 720 * (1 + 0.04 * np.sin(t * 0.35))
+        cx = 576 + 30 * np.sin(t * 1.3) + 6 * np.sin(t * 3.1)
+        cy = 432 + 15 * np.sin(t * 0.9)
+        at = (np.arange(720, dtype=np.float32) + 0.5) / 720 - 0.5
+        x, y = cx + at * side, cy + at * side
+        x0, y0 = x.astype(int), y.astype(int)
+        fx, fy = (x - x0).astype(np.float32)[None, :, None], (y - y0).astype(np.float32)[:, None, None]
+        rows = photo[y0] * (1 - fy) + photo[y0 + 1] * fy
+        cam = (rows[:, x0] * (1 - fx) + rows[:, x0 + 1] * fx) * gain
+        white = rng.standard_normal((720, 720), dtype=np.float32)
+        noise = sum(np.roll(white, (a, b), (0, 1)) for a in range(span) for b in range(span)) * (sigma / span)
+        cam += noise[:, :, None]
+        if chroma:
+            blotch = rng.standard_normal((90, 90, 3), dtype=np.float32) * chroma
+            cam += blotch.repeat(8, 0).repeat(8, 1)
+        cam = np.clip(cam, 0, 255)
+        for c in range(3):
+            out[i, :, :, c] = np.clip(area @ cam[:, :, c] @ area.T + 0.5, 0, 255)
+    out.flush()
+    del out
+    os.replace(path + ".part", path)
 
 
 def frames():
@@ -29,6 +78,7 @@ def frames():
                 page[row:row + 12, col:col + 8][glyphs[rng.integers(64)]] = 30
     yy, xx = np.mgrid[0:BUBBLE, 0:BUBBLE].astype(np.float32) / BUBBLE - 0.5
     disc = xx * xx + yy * yy < 0.25
+    photo = None if CONTENT == "head" else np.load(os.environ["PRESENTER_CACHE"], mmap_mode="r")
     scroll, typed = 0, 0
     screen = page[:H].copy()
     for i in range(SECONDS * FPS):
@@ -42,7 +92,12 @@ def frames():
             x = 40 + 9 * typed
             screen[H // 2:H // 2 + 12, x:x + 8][glyphs[typed % 64]] = 30
             typed += 1
-        out = np.repeat(screen[:, :, None], 4, axis=2)
+        out = (screen * np.uint32(0x01010101)).view(np.uint8).reshape(H, W, 4)
+        if photo is not None:
+            out[Y:Y + BUBBLE, X:X + BUBBLE, :3][disc] = photo[i][disc]
+            out[:, :, 3] = 255
+            yield out
+            continue
         # A head on a textured wall, swaying slowly; the noise is correlated over pixels and new every frame.
         dx, dy = 0.04 * np.sin(t * 1.3), 0.02 * np.sin(t * 0.9)
         u, v = xx - dx, yy - dy
@@ -104,17 +159,34 @@ def measure(prefix):
                             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
     yy, xx = np.mgrid[0:BUBBLE, 0:BUBBLE].astype(np.float32) / BUBBLE - 0.5
     disc = xx * xx + yy * yy < 0.2304  # inside the rim
-    outside = np.ones((H, W), bool)
-    outside[Y:Y + BUBBLE, X:X + BUBBLE] = False
     cam, scr, got = [], [], None
+    side = int(BUBBLE * 0.7) // 2 * 2
+    ox, oy = X + (BUBBLE - side) // 2, Y + (BUBBLE - side) // 2
+    grey = bytes([128]) * (side * side // 2)
+    crops = [open(prefix + ".ref.yuv", "wb"), open(prefix + ".dec.yuv", "wb")]
     for i, source in enumerate(frames()):
         if i in shown:
             raw = dec.stdout.read(W * H * 3 // 2)
             got = np.frombuffer(raw[:W * H], np.uint8).reshape(H, W).astype(np.int16)
-        d = (luma(source) - got).astype(np.int32) ** 2
+        y = luma(source)
+        for f, picture in zip(crops, (y, got)):
+            f.write(picture[oy:oy + side, ox:ox + side].astype(np.uint8).tobytes() + grey)
+        d = (y - got).astype(np.int32) ** 2
         cam.append(psnr(d[Y:Y + BUBBLE, X:X + BUBBLE][disc].mean()))
-        scr.append(psnr(d[outside].mean()))
+        scr.append(psnr((d.sum(dtype=np.int64) - d[Y:Y + BUBBLE, X:X + BUBBLE].sum(dtype=np.int64)) / (W * H - BUBBLE ** 2)))
     cam, scr = np.array(cam), np.array(scr)
+    for f in crops:
+        f.close()
+    raw = ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{side}x{side}", "-i"]
+    name = os.path.basename(prefix)
+    subprocess.run(["ffmpeg", "-v", "error", *raw, name + ".dec.yuv", *raw, name + ".ref.yuv", "-lavfi",
+                    f"libvmaf=n_threads=4:log_fmt=json:log_path={name}.vmaf.json", "-f", "null", "-"],
+                   check=True, cwd=os.path.dirname(os.path.abspath(prefix)))
+    for f in crops:
+        os.remove(f.name)
+    with open(prefix + ".vmaf.json") as f:
+        vmaf = np.array([frame["metrics"]["vmaf"] for frame in json.load(f)["frames"]])
+    os.remove(prefix + ".vmaf.json")
     # The macroblocks in the middle of the bubble: skipped ones inherit a neighbour's number, so these are all moving.
     middle = (slice((Y + BUBBLE // 4) // 16, (Y + 3 * BUBBLE // 4) // 16), slice((X + BUBBLE // 4) // 16, (X + 3 * BUBBLE // 4) // 16))
     # The first pictures ffmpeg decodes while probing are printed twice.
@@ -122,7 +194,8 @@ def measure(prefix):
     total = sum(r[1] for r in rows)
     pts = [r[0] for r in rows]
     gaps = np.diff(pts) / 1e6
-    return {"bytes": total, "screen_psnr": round(float(scr.mean()), 2), "screen_min": round(float(scr.min()), 2),
+    return {"bytes": total, "vmaf": round(float(vmaf.mean()), 2), "vmaf_p5": round(float(np.percentile(vmaf, 5)), 2),
+            "screen_psnr": round(float(scr.mean()), 2), "screen_min": round(float(scr.min()), 2),
             "camera_psnr": round(float(cam.mean()), 2), "camera_std": round(float(cam.std()), 3),
             "camera_step": round(float(np.abs(np.diff(cam)).max()), 2), "frames": len(rows),
             "camera_qp": round(float(camera_qp.mean()), 2), "camera_qp_min": round(float(camera_qp.min()), 1),
@@ -136,6 +209,11 @@ def wsl(path):
 
 def run(out, encoder, name, exe, env):
     os.makedirs(out, exist_ok=True)
+    if CONTENT != "head":
+        cache = os.path.abspath(os.path.join(out, f"{CONTENT}-{BUBBLE}-{FPS}x{SECONDS}.npy"))
+        if not os.path.exists(cache):
+            prepare(cache)
+        os.environ["PRESENTER_CACHE"] = cache
     prefix = os.path.join(out, f"{encoder}-{name}")
     penv = dict(os.environ, OPR_OFFLINE_OUT=prefix, OPR_OFFLINE_ENCODER=encoder, OPR_OFFLINE_QUALITY="automatic",
                 OPR_OFFLINE_SIZE=f"{W}x{H}", OPR_OFFLINE_FPS=str(FPS), OPR_OFFLINE_CAMERA=f"{X},{Y},{BUBBLE},{BUBBLE}", **env)

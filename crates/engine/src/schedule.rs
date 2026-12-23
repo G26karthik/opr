@@ -39,11 +39,11 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
-/// The camera is coded this many quantiser steps above the base: its noise is not worth the base quality
-/// (synthetic: -6.6% of a screen+camera file, docs/BACKLOG.md). A frame that only the camera changed gets them
-/// whole; on the others the encoders that can set a region's quantiser get the difference (`FrameHint::camera`),
-/// so that the face does not change quality with the screen (docs/research/compression.md section 9.3).
-const CAMERA_QP: u8 = 4;
+/// The camera is coded this many quantiser steps above the base: its noise is not worth the base quality. 2 is
+/// the knee of bytes against camera VMAF (docs/research/compression.md section 9.4). A frame that only the camera
+/// changed gets them whole; on the others the encoders that can set a region's quantiser get the difference
+/// (`FrameHint::camera`), so that the face does not change quality with the screen (section 9.3).
+const CAMERA_QP: u8 = 2;
 /// How many steps finer than the rest of the picture the camera may be.
 const CAMERA_FINER: i16 = 6;
 /// A change below this share of the picture counts as small; above it, a new picture (see `refs`).
@@ -298,7 +298,7 @@ mod tests {
         };
         let (base, first, camera) = hints(Quality::Automatic);
         assert!(first.key && first.qp == base, "the key frame stays at the base QP");
-        assert_eq!(camera.qp, base + CAMERA_QP);
+        assert_eq!(camera.qp, base + 2, "the measured offset (docs/research/compression.md section 9.4)");
         let (base, _, camera) = hints(Quality::Maximum);
         assert_eq!(camera.qp, base, "a fixed quantiser stays fixed");
     }

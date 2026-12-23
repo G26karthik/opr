@@ -594,6 +594,8 @@ Sources: Microsoft Learn, "MFSampleExtension_ROIRectangle attribute" and "CODECA
 
 ### 9.3 How the region delta and the camera-only quantiser combine (2026-12-23)
 
+The rule below still holds; the offset of 4 became 2 after the measurement in 9.4.
+
 Since 9.2 a frame that only the camera changed has been coded 4 steps coarser (`CAMERA_QP`). That made its quantiser "raised", so the encoders with a region delta coded the camera at base + 4 - 6: finer than the base. Decoded macroblock quantisers on NVENC (`ffmpeg -debug qp`): frame 28, camera 22, in 1522 of 1800 frames. Now the scheduler sets the delta (`FrameHint::camera`): the camera is coded at base + 4 in every frame, at most 6 steps finer than the screen, and at the base quantiser of a fixed quality the delta is 0.
 
 Clip: `crates/bench/scripts/presenter.py`, 60 s of 1080p30, mostly still text with 3 s of typing and 3 s of scrolling every 15 s, a 384 px bubble (correlated noise, sigma 3, slow motion). Luma PSNR per frame, camera inside the circle, screen outside its square. Rows in `camera-qp.csv`; the strategies other than the kept one were run with temporary switches that are not in the code. NVENC is the RTX 4060 through WSL (Linux path); AMD is the 780M Media Foundation encoder, which ignores regions.
@@ -612,6 +614,42 @@ AMD: neither 9 361 162 bytes (screen 41.92, camera 40.05, std 0.25), camera-only
 **Camera-only bytes and the cap.** They do not feed the screen's rate debts, so nothing held them to the cap: a 1040 px bubble with sigma 8 at 1080p60 wrote 24.7 Mbit/s in camera-only frames (cap 12.4), 22.4 Mbit/s over 30 s on the AMD encoder, for as long as it ran. They now have a debt of their own at the same cap, which raises only the camera's quantiser: the same 30 s came out at 16.2 Mbit/s. This is not a hard cap: a frame where the screen also changed counts against the screen's debt, and on AMD (no region) codes the camera at the screen's quantiser.
 
 Not measured: the NVIDIA Media Foundation path (its encoder did not start while another process filled the GPU; 9.2 measured that it honours positive and negative deltas), VA-API on a driver, a real camera.
+
+### 9.4 The offset chosen on camera-like content: CAMERA_QP is 2 (2026-12-23)
+
+9.3 used one synthetic head, where +4 lost 1.9 dB of camera PSNR against the old code. Measured again with VMAF and photographs.
+
+Provenance: dev b9034df plus a temporary environment switch for the offset (`OPR_OFFLINE_CAMQP`, not committed), debug test binaries, RTX 4060 Laptop NVENC through WSL (Linux path) and Radeon 780M Media Foundation (Windows offline harness), one run per cell, 60 s of 1080p30, the screen of 9.3. Content (`CONTENT` of `presenter.py`, seeded): `head` is the clip of 9.3; `photo` is two Windows wallpapers (ThemeC/img29, Screen/img102, 30 s each, rendered landscapes, not committed) seen as a 720p webcam (4:3 view, centre square scaled into the bubble, slow sway and zoom) with noise of sigma 3 over 2x2 pixels (grey levels, at camera size); `lowlight` is the same at 35 % brightness with sigma 9 over 3x3 and colour blotches (a harsh case: the noise is clearly visible). Cells: file size, mean camera VMAF (vmaf_v0.6.1, the square inscribed in the bubble), camera PSNR ± its standard deviation over frames. In `photo` and `lowlight` most of the deviation is the difference between the two photographs. Screen PSNR outside the camera was 41.22 to 42.06 dB in all 54 runs, within 0.5 dB across strategies of a clip. All rows, with the 5th percentile of VMAF, are in `camera-qp.csv`. "old (both)" is the code before 9.3 (+4 on camera-only frames and -6 whenever raised). AMD ignores regions, so there the offset reaches camera-only frames only.
+
+| NVENC: content, bubble | +0 | +2 | +4 | +6 | old (both) |
+|---|---|---|---|---|---|
+| head, 384 | 11.4 MB, 93.8, 40.5±0.06 | 9.4 MB, 92.3, 40.0±0.05 | 9.0 MB, 90.5, 39.8±0.06 | 9.1 MB, 88.2, 39.5±0.08 | 16.8 MB, 95.2, 41.6±0.51 |
+| head, 540 | 14.3 MB, 93.7, 40.6±0.05 | 10.7 MB, 92.1, 40.1±0.04 | 9.5 MB, 90.3, 39.9±0.05 | 9.4 MB, 88.3, 39.7±0.06 | 24.2 MB, 95.0, 41.7±0.49 |
+| photo, 384 | 11.0 MB, 92.8, 40.9±1.00 | 10.1 MB, 91.1, 40.3±1.36 | 9.7 MB, 88.8, 39.4±1.74 | 9.6 MB, 85.9, 38.6±2.07 | 13.4 MB, 94.2, 41.6±0.82 |
+| photo, 540 | 14.2 MB, 92.5, 40.6±0.71 | 11.6 MB, 90.7, 40.0±1.00 | 10.6 MB, 88.2, 39.3±1.36 | 10.1 MB, 85.4, 38.7±1.69 | 20.6 MB, 94.0, 41.4±0.72 |
+| lowlight, 384 | 37.8 MB, 86.8, 38.5±0.09 | 29.2 MB, 81.9, 36.8±0.08 | 22.6 MB, 75.2, 35.2±0.09 | 16.5 MB, 66.0, 33.9±0.10 | 45.1 MB, 89.0, 39.6±1.28 |
+| lowlight, 540 | 61.8 MB, 87.0, 39.0±0.48 | 49.1 MB, 82.2, 37.6±0.10 | 38.6 MB, 75.5, 36.1±0.09 | 29.2 MB, 67.2, 34.8±0.10 | 65.7 MB, 87.0, 39.3±1.49 |
+
+| AMD: content, bubble | +0 | +2 | +4 | +6 |
+|---|---|---|---|---|
+| head, 384 | 9.4 MB, 92.3, 40.0±0.24 | 8.1 MB, 91.1, 39.8±0.18 | 7.6 MB, 90.1, 39.6±0.22 | 7.4 MB, 88.6, 39.4±0.29 |
+| head, 540 | 11.7 MB, 92.1, 40.1±0.25 | 9.3 MB, 90.9, 39.9±0.17 | 8.3 MB, 89.9, 39.7±0.20 | 7.9 MB, 88.4, 39.6±0.26 |
+| photo, 384 | 9.4 MB, 91.6, 40.5±1.24 | 8.7 MB, 90.3, 40.0±1.37 | 8.3 MB, 89.0, 39.5±1.57 | 8.0 MB, 87.1, 39.0±1.84 |
+| photo, 540 | 12.5 MB, 91.1, 40.2±0.96 | 10.5 MB, 89.7, 39.8±1.05 | 9.6 MB, 88.4, 39.4±1.22 | 9.0 MB, 86.6, 39.0±1.45 |
+| lowlight, 384 | 29.0 MB, 78.0, 36.3±0.92 | 24.4 MB, 73.4, 35.5±0.62 | 20.4 MB, 68.6, 34.7±0.68 | 16.8 MB, 63.4, 34.0±0.95 |
+| lowlight, 540 | 46.1 MB, 75.0, 36.5±1.10 | 39.0 MB, 70.2, 35.7±0.65 | 33.5 MB, 65.7, 35.0±0.68 | 28.1 MB, 60.5, 34.4±0.95 |
+
+VMAF differences under 1 to 2 points are not visible. NVENC, per step of 2:
+
+* 6 to 4: +2.1 to +2.9 VMAF in normal light for 0 to 5 % more bytes, so 6 saves almost nothing there.
+* 4 to 2: +1.8 to +2.5 VMAF for 4 to 12 % more bytes; in low light +6.7 to +6.8 (visible) for 27 to 30 %.
+* 2 to 0: +1.5 to +1.8 VMAF, at the limit of visibility, for 9 to 34 % more bytes; in low light +4.8 to +4.9 for 26 to 29 %.
+
+The knee in normal light is 2. Low light has no knee (bytes and VMAF move together down to 0): there the offset is a choice of rate, and VMAF counts lost noise as loss, so it probably overstates what a viewer misses (not tested with viewers). On AMD 2 buys +1.0 to +1.3 VMAF over 4 in normal light (hardly visible) for 5 to 12 % and +4.5 to +4.7 in low light for 17 to 20 %; one constant serves both, a per-encoder rule would gain little.
+
+Still lost at 2 against the old code on NVENC: 2.9 to 3.3 VMAF in normal light and 7 (384) / 5 (540) in low light, for 25 to 56 % fewer bytes. The old code coded the camera finer than the screen's base.
+
+Not measured: a real webcam and a human face, VA-API, the NVIDIA Media Foundation path, HEVC or AV1, viewers' judgement.
 
 ## 10. Long-term reference frames on the Windows H.264 MFTs (physical hardware, 2026-12-18)
 

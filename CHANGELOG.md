@@ -39,10 +39,10 @@ Notable changes per release. Releases are betas and the builds are not code-sign
   58-64 MB to 22-25 MB between recordings.
 - Recording start: the shaders ship compiled, so starting a recording no longer compiles them (about 70 ms of
   processor time) or loads the HLSL compiler library.
-- Camera: the camera keeps one quality, 4 quantiser steps coarser than the screen's base, in every frame. On NVIDIA the
+- Camera: the camera keeps one quality, 2 quantiser steps coarser than the screen's base, in every frame. On NVIDIA the
   camera region used to be coded 2 steps finer than the base whenever only the camera changed, which cost bytes. A
-  60 s synthetic presenter clip on an RTX 4060: 16.8 -> 9.0 MB, camera PSNR 41.6 -> 39.8 dB and far steadier; on AMD
-  (no region quality) 9.4 -> 7.6 MB against no adjustment. Frames where only the camera changes now have a bitrate
+  60 s synthetic presenter clip on an RTX 4060: 16.8 -> 9.4 MB, camera PSNR 41.6 -> 40.0 dB and far steadier; on AMD
+  (no region quality) 9.4 -> 8.1 MB against no adjustment. In a dim, noisy camera picture the loss against before is larger. Frames where only the camera changes now have a bitrate
   bound of their own (a large noisy bubble had reached twice the cap). Drawing the camera bubble takes about half the
   processor time, with the same pixels.
 - Audio: a microphone recorded alone uses the speech rate on Linux (Opus 48 kbit/s); a wrong-size Opus block is
