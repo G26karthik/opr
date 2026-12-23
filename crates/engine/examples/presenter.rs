@@ -4,11 +4,12 @@
 //! crates/bench/scripts/workload.py.
 //!
 //! `presenter --scene code|slides|log|motion|video30|video60|long --seconds N --seed S --out FILE [--size WxH] [--speech WAV]
-//! [--fps N] [--camera normal|lowlight] [--system] [--software] [--no-record]`, or `presenter --recover FILE`.
+//! [--fps N] [--camera normal|lowlight] [--system] [--software] [--no-record]`, `presenter --render --scene S --seed S
+//! --size WxH` (the source pictures, see `pictures`), or `presenter --recover FILE`.
 //! Windows only.
 //!
 //! Every painted picture carries a counter in the top left corner (the strip of crates/bench/src/marker.rs);
-//! `FILE.log.csv` gets `p,counter,us` per paint and `s,us,media_us,dropped,paused` every 20 ms of the recording,
+//! `FILE.log.csv` gets `p,counter,us,ms` per paint and `s,us,media_us,dropped,paused` every 20 ms of the recording,
 //! times from the harness's start. `--no-record` draws, makes camera pictures and reads the fake audio without a
 //! Recorder, to size the harness itself.
 //!
@@ -282,7 +283,7 @@ mod bench {
         t0: Instant,
         done: &AtomicBool,
         sent: mpsc::Sender<isize>,
-    ) -> Vec<(u16, u64)> {
+    ) -> Vec<(u16, u64, i64)> {
         let hwnd = unsafe {
             let instance = GetModuleHandleW(None).expect("module");
             let class = w!("OprPresenterBench");
@@ -385,7 +386,7 @@ mod bench {
                     unsafe {
                         let _ = GdiFlush();
                     }
-                    paints.push((n, t0.elapsed().as_micros() as u64));
+                    paints.push((n, t0.elapsed().as_micros() as u64, ms));
                     std::mem::swap(&mut shown, &mut next);
                     first = false;
                 }
@@ -641,7 +642,7 @@ mod bench {
         let (mut scene, mut seconds, mut seed, mut size) = (Scene::Code, 30.0, 1u64, (1920, 1080));
         let (mut out, mut speech, mut camera, mut system, mut software) =
             (String::from("presenter.mp4"), None, None, false, false);
-        let (mut fps, mut record) = (30u32, true);
+        let (mut fps, mut record, mut render) = (30u32, true, false);
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
             let number = |e: std::num::ParseIntError| e.to_string();
@@ -667,6 +668,7 @@ mod bench {
                 "--seconds" => seconds = value()?.parse().map_err(|e| format!("{e}"))?,
                 "--fps" => fps = value()?.parse().map_err(number)?,
                 "--no-record" => record = false,
+                "--render" => render = true,
                 "--seed" => seed = value()?.parse().map_err(number)?,
                 "--size" => {
                     let v = value()?;
@@ -680,6 +682,9 @@ mod bench {
                 "--software" => software = true,
                 other => return Err(format!("unknown argument {other}")),
             }
+        }
+        if render {
+            return pictures(scene, seed, size);
         }
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -833,7 +838,7 @@ mod bench {
             t.join().map_err(|_| "the camera failed")?;
         }
         let samples = sampler.join().map_err(|_| "the sampler failed")?;
-        log.extend(paints.iter().map(|(n, us)| format!("p,{n},{us}")));
+        log.extend(paints.iter().map(|(n, us, ms)| format!("p,{n},{us},{ms}")));
         std::fs::write(format!("{out}.log.csv"), log.join("\n")).map_err(|e| e.to_string())?;
         let harness_cpu = harness.load(Relaxed) as f64 / 1e6;
         let cpu_total = process_cpu() - cpu0;
@@ -856,6 +861,23 @@ mod bench {
         ];
         fields.extend(memory_fields(base_private, &samples));
         result(&fields);
+        Ok(())
+    }
+
+    /// The pictures named by the lines `counter ms` on stdin, as raw BGRx on stdout: the references the file is
+    /// compared with.
+    fn pictures(scene: Scene, seed: u64, (w, h): (usize, usize)) -> Result<(), String> {
+        use std::io::{BufRead, Write};
+        let mut c = Canvas { w, h, px: vec![0; w * h] };
+        let mut out = std::io::stdout().lock();
+        for line in std::io::stdin().lock().lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            let (n, ms) = line.split_once(' ').ok_or("lines are `counter ms`")?;
+            draw(&mut c, scene, seed, ms.parse().map_err(|_| "bad ms")?);
+            counter(&mut c, n.parse().map_err(|_| "bad counter")?);
+            let bytes: Vec<u8> = c.px.iter().flat_map(|p| p.to_le_bytes()).collect();
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 

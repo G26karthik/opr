@@ -152,7 +152,10 @@ def read_log(path):
     paints, samples = [], []
     for line in path.read_text().splitlines():
         kind, *v = line.split(",")
-        (paints if kind == "p" else samples).append([int(x) for x in v])
+        if kind == "p":
+            paints.append([int(x) for x in v[:2]])  # the third is the time the picture was drawn for
+        else:
+            samples.append([int(x) for x in v])
     # Media time is harness time less an offset, which a pause makes larger; the media clock stands still in it.
     running = [(t, t - media, d) for t, media, d, paused in samples if media and not paused]
     frozen = next((media for _, media, _, paused in samples if paused), math.inf)
