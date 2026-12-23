@@ -438,9 +438,7 @@ impl App {
         };
         // Written before the recording starts, so that even a crash leaves a way to repair the file. It lists
         // no file yet: each is added once the engine has created it (`mark`).
-        self.update(|s| {
-            (s.active, s.active_aux, s.active_files) = (Some(output.clone()), Vec::new(), Some(Vec::new()))
-        });
+        self.update(|s| s.begin_marker(output.clone()));
         self.flush();
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
@@ -502,10 +500,8 @@ impl App {
     /// The user gave up while the recorder was opening: finish what the engine began and delete it.
     fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
         // A newer recording may have registered its own file by now.
-        if self.settings.borrow().active.as_deref() == Some(output) {
-            self.clear_marker();
-            self.flush();
-        }
+        self.update(|s| s.clear_marker(output));
+        self.flush();
         if let Ok(recorder) = started {
             thread::spawn(move || {
                 if let Ok(Recording { files, aux, .. }) = recorder.stop() {
@@ -525,9 +521,13 @@ impl App {
         }
     }
 
-    /// There is no unfinished recording to repair.
-    pub(super) fn clear_marker(&self) {
-        self.update(|s| (s.active, s.active_aux, s.active_files) = (None, Vec::new(), None));
+    /// The recording under way leaves nothing to repair; earlier ones keep their markers.
+    fn clear_marker(&self) {
+        self.update(|s| {
+            if let Some(path) = s.active.clone() {
+                s.clear_marker(&path);
+            }
+        });
     }
 
     fn poll(self: &Rc<Self>) {

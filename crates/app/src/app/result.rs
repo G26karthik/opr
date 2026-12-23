@@ -5,6 +5,7 @@ use crate::{
     Page,
     controller::{Done, Phase},
     files,
+    settings::Unfinished,
 };
 use opr_engine::{Error, Result as EngineResult, mp4, platform};
 use std::{
@@ -199,28 +200,30 @@ impl App {
         self.sync_meter();
     }
 
-    /// At start: finishes the recording that was running when the application died, with the files that
-    /// continue it. The marker stays while another attempt may help, for example once the disk has room.
+    /// At start: finishes the recordings that were running when the application died, with the files that
+    /// continue them. A marker stays while another attempt may help, for example once the disk has room.
     pub(super) fn recover(self: &Rc<Self>) {
-        let s = self.settings.borrow();
-        let Some(path) = s.active.clone() else { return };
-        let (created, listed) = (s.active_files.clone(), s.active_aux.clone());
-        drop(s);
+        // Taken now: a recording begun later is not one of them.
+        let markers = self.settings.borrow().markers();
+        if markers.is_empty() {
+            return;
+        }
         thread::spawn(move || {
-            let Repaired { files, aux, fixed, problem, again } =
-                repair_recording(&path, created.as_deref(), &listed, mp4::recover);
-            on_ui(move |app| {
-                // A recording begun meanwhile has its own marker by now.
-                if !again && app.settings.borrow().active.as_deref() == Some(path.as_path()) {
-                    app.clear_marker();
-                }
-                // A file that was complete needed nothing, and then there is nothing to announce.
-                if fixed && app.may_show_late(None) {
-                    app.show_result(Done { files, aux, duration: None, notice: problem, recovered: true });
-                } else if let (false, Some(problem)) = (fixed, problem) {
-                    app.notice(&problem);
-                }
-            });
+            for Unfinished { path, aux, files } in markers {
+                let Repaired { files, aux, fixed, problem, again } =
+                    repair_recording(&path, files.as_deref(), &aux, mp4::recover);
+                on_ui(move |app| {
+                    if !again {
+                        app.update(|s| s.clear_marker(&path));
+                    }
+                    // A file that was complete needed nothing, and then there is nothing to announce.
+                    if fixed && app.may_show_late(None) {
+                        app.show_result(Done { files, aux, duration: None, notice: problem, recovered: true });
+                    } else if let (false, Some(problem)) = (fixed, problem) {
+                        app.notice(&problem);
+                    }
+                });
+            }
         });
     }
 }

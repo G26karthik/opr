@@ -128,6 +128,16 @@ pub struct Settings {
     /// Every file that recording has created, and so all that recovery may touch. `None` in a marker from an
     /// older version, which is repaired by its names.
     pub active_files: Option<Vec<PathBuf>>,
+    /// Markers of earlier recordings that still wait for a repair, oldest first.
+    pub unfinished: Vec<Unfinished>,
+}
+
+/// The marker of one recording: see [Settings::active], [Settings::active_aux] and [Settings::active_files].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unfinished {
+    pub path: PathBuf,
+    pub aux: Vec<PathBuf>,
+    pub files: Option<Vec<PathBuf>>,
 }
 
 impl Default for Settings {
@@ -164,6 +174,7 @@ impl Default for Settings {
             active: None,
             active_aux: Vec::new(),
             active_files: None,
+            unfinished: Vec::new(),
         }
     }
 }
@@ -208,6 +219,32 @@ impl Settings {
         let temp = dir.join(format!("{FILE}.tmp"));
         fs::write(&temp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
         fs::rename(temp, dir.join(FILE))
+    }
+
+    /// Marks `output` as the recording under way.
+    pub fn begin_marker(&mut self, output: PathBuf) {
+        let earlier = self.markers();
+        // A marker of the same name lists nothing that exists, or the name would not be free.
+        self.unfinished = earlier.into_iter().filter(|m| m.path != output).collect();
+        (self.active, self.active_aux, self.active_files) = (Some(output), Vec::new(), Some(Vec::new()));
+    }
+
+    /// The recording at `path` is finished, repaired or given up: nothing is left to repair.
+    pub fn clear_marker(&mut self, path: &Path) {
+        self.unfinished.retain(|m| m.path != path);
+        if self.active.as_deref() == Some(path) {
+            (self.active, self.active_aux, self.active_files) = (None, Vec::new(), None);
+        }
+    }
+
+    /// Every recording that still waits for a repair, oldest first.
+    pub fn markers(&self) -> Vec<Unfinished> {
+        let active = self.active.clone().map(|path| Unfinished {
+            path,
+            aux: self.active_aux.clone(),
+            files: self.active_files.clone(),
+        });
+        self.unfinished.iter().cloned().chain(active).collect()
     }
 
     /// Puts quality, size, frame rate and sound back to their defaults and leaves the rest alone.
@@ -330,6 +367,26 @@ mod tests {
         let mut s = Settings { microphone: "usb".into(), ..chosen };
         s.restore_recording_defaults();
         assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn a_new_recording_does_not_forget_one_that_still_needs_repair() {
+        let dir = temp("markers");
+        let mut s = Settings::default();
+        s.begin_marker("a.mp4".into());
+        s.active_files = Some(vec!["a.mp4".into()]);
+        // Its stop failed; the user records again, and that recording finishes.
+        s.begin_marker("b.mp4".into());
+        s.save(&dir).unwrap();
+        let mut s = Settings::load(&dir);
+        s.clear_marker(Path::new("b.mp4"));
+        let left = s.markers();
+        assert_eq!(left.len(), 1, "a.mp4 is still waiting: {left:?}");
+        assert_eq!((left[0].path.as_path(), &left[0].files), (Path::new("a.mp4"), &Some(vec!["a.mp4".into()])));
+        // Repaired while a third one records: only its own marker goes.
+        s.begin_marker("c.mp4".into());
+        s.clear_marker(Path::new("a.mp4"));
+        assert_eq!(s.markers().iter().map(|m| m.path.as_path()).collect::<Vec<_>>(), [Path::new("c.mp4")]);
     }
 
     #[test]
