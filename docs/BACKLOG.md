@@ -150,13 +150,10 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   comparable perceptual quality, favourable and unfavourable results both reported.
 
 ## 6. Speech, camera sync and long recordings - partial
-- Frame delivery (2026-12-23, workload.py frame classifier, scenes video30/video60, 3-5 runs of 20 s, AMD and software):
-  pictures are lost or repeated in motion although the engine's dropped counter says 0 (e.g. video60 at 60 fps: 254
-  lost, 128 repeats of about 1,070). Most loss is already in what Windows Graphics Capture delivers: a build that took
-  every delivered frame with no rate limit still lost a median 241 against 259 (delivery gaps 27.8 ms at p95 against
-  16.7 ms paints); no loop variant helped beyond noise, so nothing was changed. The harness's alpha-1 GDI window is a
-  suspect. The dropped counter only counts encodes that last a whole interval. Next: a capture-only probe against a
-  Direct3D flip-model test window; WGC's SystemRelativeTime as the frame time.
+- Frame delivery ([research/frame-delivery.md](research/frame-delivery.md)): most of the loss first seen at 60 fps was the
+  harness's GDI window; full-picture motion now uses a Direct3D flip-model window. Fixed: a camera picture took the
+  frame of a screen picture about to arrive (video60 at 60, AMD: median 18 lost, worst 139, to 3, worst 13). Open:
+  pictures delivered in pairs, software encoder at 60, capture time as frame time.
 - Presenter workload (2026-12-23, crates/engine/examples/presenter.rs and crates/bench/scripts/workload.py): engine-only
   synthetic (Recorder on a ghost window, synthetic camera with correlated noise, text-to-speech as a fake microphone,
   camera moved, resized and hidden, one pause), this laptop. Long runs (results/workload.md) requested **60 fps** (first

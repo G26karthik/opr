@@ -22,9 +22,10 @@ SCENARIOS = {
     "code": ("code", 30, "normal", True, []),
     "slides": ("slides", 34, "normal", True, []),
     "compile-switch": ("log", 30, "normal", True, []),
-    "scroll-video": ("motion", 30, "normal", True, []),
-    "video30": ("video30", 20, "normal", True, []),
-    "video60": ("video60", 20, "normal", True, []),
+    # Full-picture motion is painted through a swap chain: of GDI paints, capture only sees about 80 %.
+    "scroll-video": ("motion", 30, "normal", True, ["--flip"]),
+    "video30": ("video30", 20, "normal", True, ["--flip"]),
+    "video60": ("video60", 20, "normal", True, ["--flip"]),
     "lowlight": ("code", 30, "lowlight", True, []),
     "screen-only": ("code", 30, None, False, []),
     "mic+system": ("code", 30, "normal", True, ["--system"]),
@@ -116,7 +117,7 @@ def classify(paints, frames, fps, samples):
             continue
         hold = after[n] - t
         # A source faster than the output cannot show every picture, as long as its neighbours are close.
-        if hold < 0.75 * step and before and at[shown[before]] - at[shown[before - 1]] <= 1.5 * step:
+        if hold < 0.75 * step and before and first[shown[before]] - first[shown[before - 1]] <= 1.5 * step:
             lost["missed_cadence"] += 1
             continue
         start = next((d for s, d in reversed(samples) if s <= t), 0)
@@ -243,6 +244,14 @@ def test_classify():
     frames = [(p + 0.01, n) for n, p in paints]
     r = classify(paints, frames, 30, [])
     assert r["idle_slots"] >= 28 and r["lost_unexplained"] == 0 and r["stale_repeats"] == 0, r
+    # 60 paints/s into 30 fps where the output takes pictures 0, 3, 4, 7, ... and every fourth paint is 2 ms late:
+    # no output interval is empty, so the pictures passed over are cadence, although their neighbours were painted
+    # 52 ms apart.
+    paints = [(n, n / 60 + (0.002 if n % 4 == 3 else 0)) for n in range(60)]
+    r = classify(paints, [(k * step + 0.06, 2 * k + k % 2) for k in range(30)], 30, [])
+    assert (r["lost_unexplained"], r["missed_cadence"], r["lost_tail"]) == (0, 30, 0), r
+    paints = [(n, n * step) for n in range(30)] + [(30, 2.0)]
+    frames = [(p + 0.01, n) for n, p in paints]
     bad = [f for f in frames if f[1] not in (5, 20)]
     bad += [(12 * step + 0.02, 10), (12.5 * step, None), (21 * step + 0.005, 19)]  # backwards, damaged, stale
     r = classify(paints, sorted(bad, key=lambda f: f[0]), 30, [(19 * step, 0), (21 * step, 1)])

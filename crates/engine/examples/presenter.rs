@@ -4,9 +4,13 @@
 //! crates/bench/scripts/workload.py.
 //!
 //! `presenter --scene code|slides|log|motion|video30|video60|long --seconds N --seed S --out FILE [--size WxH] [--speech WAV]
-//! [--fps N] [--camera normal|lowlight] [--system] [--software] [--no-record]`, `presenter --render --scene S --seed S
+//! [--fps N] [--camera normal|lowlight] [--system] [--software] [--flip] [--no-record]`, `presenter --render --scene S --seed S
 //! --size WxH` (the source pictures, see `pictures`), or `presenter --recover FILE`.
 //! Windows only.
+//!
+//! The window is painted with GDI, or with `--flip` through a Direct3D flip-model swap chain. Full-picture motion
+//! needs the latter: of 60 GDI pictures a second, Windows Graphics Capture only ever saw about 80 % on a 144 Hz
+//! display (docs/research/frame-delivery.md).
 //!
 //! Every painted picture carries a counter in the top left corner (the strip of crates/bench/src/marker.rs);
 //! `FILE.log.csv` gets `p,counter,us,ms` per paint and `s,us,media_us,dropped,paused` every 20 ms of the recording,
@@ -50,7 +54,12 @@ mod bench {
     use windows::{
         Win32::{
             Foundation::{COLORREF, FILETIME, HWND, LPARAM, LRESULT, WPARAM},
-            Graphics::{Dxgi::*, Gdi::*},
+            Graphics::{
+                Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+                Direct3D11::*,
+                Dxgi::{Common::*, *},
+                Gdi::*,
+            },
             System::{LibraryLoader::GetModuleHandleW, Threading::*},
             UI::{HiDpi::*, WindowsAndMessaging::*},
         },
@@ -275,12 +284,58 @@ mod bench {
         }
     }
 
+    /// A flip-model swap chain on the harness window; every picture is uploaded whole.
+    struct Flip(ID3D11DeviceContext, IDXGISwapChain1);
+
+    impl Flip {
+        fn open(hwnd: HWND, (w, h): (usize, usize)) -> windows::core::Result<Self> {
+            let (mut dev, mut ctx) = (None, None);
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    Default::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                )?;
+            }
+            let (dev, ctx) = (dev.expect("device"), ctx.expect("context"));
+            let factory: IDXGIFactory2 = unsafe { dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()? };
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w as u32,
+                Height: h as u32,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                ..Default::default()
+            };
+            let chain = unsafe { factory.CreateSwapChainForHwnd(&dev, hwnd, &desc, None, None)? };
+            Ok(Self(ctx, chain))
+        }
+
+        fn present(&self, c: &Canvas) {
+            let Flip(ctx, chain) = self;
+            unsafe {
+                let back: ID3D11Texture2D = chain.GetBuffer(0).expect("back buffer");
+                ctx.UpdateSubresource(&back, 0, None, c.px.as_ptr().cast(), c.w as u32 * 4, 0);
+                chain.Present(0, DXGI_PRESENT(0)).ok().expect("present");
+            }
+        }
+    }
+
     /// Owns the window: repaints the rectangle that changed, 60 times a second at most.
     fn screen(
         scene: Scene,
         seed: u64,
         (w, h): (usize, usize),
         t0: Instant,
+        flip: bool,
         done: &AtomicBool,
         sent: mpsc::Sender<isize>,
     ) -> Vec<(u16, u64, i64)> {
@@ -319,6 +374,7 @@ mod bench {
             SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags).expect("bottom");
             hwnd
         };
+        let flip = flip.then(|| Flip::open(hwnd, (w, h)).expect("swap chain"));
         sent.send(hwnd.0 as isize).expect("main waits");
         let mut shown = Canvas { w, h, px: vec![0; w * h] };
         let mut next = Canvas { w, h, px: vec![0; w * h] };
@@ -381,10 +437,14 @@ mod bench {
                         }
                     };
                     // The strip on its own, so that it does not stretch the changed rectangle to the corner.
-                    blit((left, top, right - left, bottom - top));
-                    blit((0, 0, (CELLS * CELL).min(w), CELL.min(h)));
-                    unsafe {
-                        let _ = GdiFlush();
+                    if let Some(flip) = &flip {
+                        flip.present(&next);
+                    } else {
+                        blit((left, top, right - left, bottom - top));
+                        blit((0, 0, (CELLS * CELL).min(w), CELL.min(h)));
+                        unsafe {
+                            let _ = GdiFlush();
+                        }
                     }
                     paints.push((n, t0.elapsed().as_micros() as u64, ms));
                     std::mem::swap(&mut shown, &mut next);
@@ -642,6 +702,7 @@ mod bench {
         let (mut scene, mut seconds, mut seed, mut size) = (Scene::Code, 30.0, 1u64, (1920, 1080));
         let (mut out, mut speech, mut camera, mut system, mut software) =
             (String::from("presenter.mp4"), None, None, false, false);
+        let mut flip = false;
         let (mut fps, mut record, mut render) = (30u32, true, false);
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -680,6 +741,7 @@ mod bench {
                 "--camera" => camera = Some(value()? == "lowlight"),
                 "--system" => system = true,
                 "--software" => software = true,
+                "--flip" => flip = true,
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -699,7 +761,7 @@ mod bench {
             let done = done.clone();
             let harness = harness.clone();
             thread::spawn(move || {
-                let paints = screen(scene, seed, size, t0, &done, sent);
+                let paints = screen(scene, seed, size, t0, flip, &done, sent);
                 account(&harness);
                 paints
             })
