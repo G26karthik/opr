@@ -31,6 +31,12 @@ item is a lead with a measurement to run first. "Found" = in the code, "document
 2. A still screen wakes the video loop 8 x fps times a second (240 at 30 fps), the camera-file loop the same, audio
    every 10 ms, the Windows camera preview every 16 ms. Waiting on FrameArrived with a deadline would save battery.
    Measure context switches and package power over 5 idle minutes.
+   **Done for the Windows video loop without a camera or pointer log (2026-12-24):** it waits for FrameArrived and
+   looks once per frame otherwise. Presenter harness, mostly still slides, 3 runs each, loaded machine, whole process
+   including the harness and its fake audio: thread switches per second 504 -> 309 at 30 fps and 779 -> 409 at 60 fps
+   (medians); processor time over 8 s 4.7 -> 3.9 and 4.7 -> 3.3 % of one core. Video at 30 and 60 fps: lost
+   pictures, judder, timing error and processor time unchanged beyond noise. Package power was not measured. The
+   camera, the audio threads and the other platforms still poll.
 3. No GPU scheduling priority on Windows (only MMCSS "Capture"); OBS sets GPU thread priority except on Intel.
    Measure 60 fps under GPU load with and without it.
 4. AMD at 60 fps: low latency off, four encoder slots, a 300 us poll when all are busy. Histogram the time in acquire;
