@@ -22,7 +22,9 @@ pub use video::{Frames, Sound, av1_available, camera_encoder, open_video};
 use std::{
     cell::RefCell,
     path::Path,
-    sync::{Once, OnceLock},
+    sync::{Once, OnceLock, mpsc},
+    thread,
+    time::Duration,
 };
 use windows::{
     Win32::{
@@ -63,6 +65,23 @@ pub fn now() -> i64 {
 fn init_com() {
     static APARTMENT: Once = Once::new();
     APARTMENT.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
+}
+
+/// Drops what may hang in a graphics driver, on a thread of its own, and waits for that a moment: AMD's encoder, once
+/// it had stopped responding, did not come back from its release either. What hangs stays behind until the process ends.
+pub fn let_go<T: 'static>(held: T) {
+    struct Held<T>(T);
+    // SAFETY: every thread belongs to the multithreaded apartment, where these objects are free-threaded, and nothing
+    // else refers to `held` any more.
+    unsafe impl<T> Send for Held<T> {}
+    let held = Held(held);
+    let (done, released) = mpsc::channel();
+    let _ = thread::Builder::new().name("release".into()).spawn(move || {
+        let held = held;
+        drop(held);
+        let _ = done.send(());
+    });
+    let _ = released.recv_timeout(Duration::from_secs(2));
 }
 
 /// Loads the libraries the Media Foundation functions are delay-loaded from. Windows N editions lack them

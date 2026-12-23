@@ -56,6 +56,11 @@ pub fn check_media() -> Result<()> {
     Ok(())
 }
 
+/// Only Windows' encoders were seen to hang in their release.
+pub fn let_go<T: 'static>(held: T) {
+    drop(held);
+}
+
 /// There is no floating camera bubble on X11 and Wayland: it would be recorded twice. The camera is
 /// still recorded, and the stage shows where.
 #[cfg(target_os = "linux")]

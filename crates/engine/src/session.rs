@@ -679,6 +679,7 @@ fn record_video(
         if video.delivered.take() {
             failing_since = platform::now();
         }
+        platform::let_go(path);
         path = match open_and_wait(shared, open, failing_since + REOPEN_TIMEOUT - platform::now()) {
             Ok(path) => path,
             Err(e) => {

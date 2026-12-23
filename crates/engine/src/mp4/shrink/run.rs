@@ -172,15 +172,6 @@ impl Scaler {
     }
 }
 
-/// Releasing a hardware encoder that stopped responding can block for ever (seen with AMD's): a stalled one is
-/// left alone, so that the job ends with its error and removes its file.
-fn abandon(encoder: Box<dyn Nv12Encoder>, e: Error) -> Error {
-    if !matches!(e, Error::Io(_)) {
-        std::mem::forget(encoder);
-    }
-    e
-}
-
 /// One pass: writes the whole copy to `part`, aiming the video at `plan`. The mean quantiser of its frames;
 /// None when `may_give_up` and the pass was on course to be unreadable.
 fn encode(
@@ -274,11 +265,13 @@ fn encode(
             None => &picture,
         };
         if let Err(e) = encoder.encode(frame, pts, FrameHint { key, qp, camera: 0 }, &mut |p| out.video(p)) {
-            return Err(abandon(encoder, e));
+            platform::let_go(encoder);
+            return Err(e);
         }
     }
     if let Err(e) = encoder.finish(&mut |p| out.video(p)) {
-        return Err(abandon(encoder, e));
+        platform::let_go(encoder);
+        return Err(e);
     }
     out.sound_until(i64::MAX / 2)?;
     out.writer.finish(probe.times[kept.len()])?;

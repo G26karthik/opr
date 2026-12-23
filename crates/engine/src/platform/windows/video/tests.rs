@@ -723,8 +723,17 @@ fn the_screen_and_the_camera_file_get_one_device_per_adapter() {
     let first = Gpu::shared(&output.adapter).unwrap();
     let second = thread::scope(|s| s.spawn(|| Gpu::shared(&output.adapter).unwrap()).join().unwrap());
     assert!(Arc::ptr_eq(&first, &second));
+    // One whose encoder stopped responding is not handed out again.
+    first.stalled.store(true, Relaxed);
+    let third = Gpu::shared(&output.adapter).unwrap();
+    assert!(!Arc::ptr_eq(&first, &third));
     // Nothing else holds it: after a recording the device goes, and with it the driver's memory.
+    // Tests that make smaller copies meanwhile may still be using it.
     let weak = Arc::downgrade(&first);
     drop((first, second));
+    let begin = Instant::now();
+    while weak.strong_count() > 0 && begin.elapsed() < Duration::from_secs(60) {
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(weak.upgrade().is_none());
 }

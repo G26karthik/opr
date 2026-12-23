@@ -20,6 +20,10 @@ use crate::{
 use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -83,6 +87,10 @@ pub(super) struct Encoder {
     flight: VecDeque<(i64, Option<usize>)>,
     credits: u32,
     drained: bool,
+    /// It stopped responding: no call may wait for it again.
+    stalled: bool,
+    /// The same for everyone on its device (`Gpu::stalled`).
+    device_stalled: Option<Arc<AtomicBool>>,
     /// The encoder takes the quantiser per frame; otherwise a quality level stands in for it.
     cqp: bool,
     pub format: VideoCodec,
@@ -405,6 +413,8 @@ impl Encoder {
             flight: VecDeque::new(),
             credits: 0,
             drained: false,
+            stalled: false,
+            device_stalled: gpu.map(|g| g.stalled.clone()),
             cqp,
             format,
             size,
@@ -512,6 +522,9 @@ impl Encoder {
     }
 
     pub fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        if self.stalled {
+            return Ok(()); // reported when it happened
+        }
         unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }.map_err(fail("Finishing the video"))?;
         if self.events.is_some() {
             self.wait_until(sink, |e| e.drained)
@@ -529,6 +542,10 @@ impl Encoder {
                 return Ok(());
             }
             if start.elapsed() > STALL {
+                self.stalled = true;
+                if let Some(device) = &self.device_stalled {
+                    device.store(true, Relaxed);
+                }
                 return Err(Error::platform("Encoding video", "the encoder stopped responding"));
             }
             thread::sleep(POLL);

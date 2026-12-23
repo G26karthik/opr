@@ -485,6 +485,59 @@ fn a_driver_reset_continues_in_a_second_file() {
     }
 }
 
+/// A path whose driver no longer answers: its release hangs too.
+#[cfg(windows)]
+struct Stuck(Replay);
+
+#[cfg(windows)]
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        if self.0.fail_after < u32::MAX {
+            sleep(Duration::from_secs(60));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl VideoPath for Stuck {
+    fn update(&mut self) -> Result<Option<Change>> {
+        self.0.update()
+    }
+
+    fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.0.encode(layers, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.0.finish(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+/// AMD's encoder stopped responding with the GPU busy, and then never came back from its release.
+#[cfg(windows)]
+#[test]
+fn a_driver_that_hangs_in_its_release_does_not_end_the_video() {
+    let path = output("stuck");
+    let opened = Arc::new(AtomicU32::new(0));
+    let count = opened.clone();
+    let video = move || {
+        let fail_after = if count.fetch_add(1, Relaxed) == 0 { 15 } else { u32::MAX };
+        Ok(Box::new(Stuck(Replay { fail_after, ..replay() })) as _)
+    };
+    let recorder = Recorder::start(config(&path, Box::new(video))).unwrap();
+    wait_for(|| opened.load(Relaxed) >= 2 && recorder.status().frames >= 20);
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.files, [path.clone(), path.with_file_name("out (2).mp4")]);
+}
+
 /// Graphics drivers come back in stages: the device opens, then fails again before it has encoded anything.
 #[test]
 fn a_driver_that_fails_again_before_its_first_picture_leaves_no_empty_file() {

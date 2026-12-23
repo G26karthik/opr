@@ -1,7 +1,10 @@
 //! Direct3D 11 devices, and which adapter and monitor show a display or a window.
 
 use crate::{Error, Result};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{
+    Arc, Mutex, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, LUID},
@@ -32,6 +35,8 @@ pub(super) struct Gpu {
     pub vendor: u32,
     /// `None` for WARP, the CPU renderer.
     pub luid: Option<LUID>,
+    /// An encoder on this device stopped responding: whoever opens next needs another device.
+    pub stalled: Arc<AtomicBool>,
 }
 
 // SAFETY: a Direct3D 11 device is free-threaded, and `create` turns on the lock that serializes the calls on its
@@ -49,8 +54,9 @@ impl Gpu {
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|(_, gpu)| gpu.strong_count() > 0);
         let found = shared.iter().find(|(luid, _)| *luid == desc.AdapterLuid).and_then(|(_, gpu)| gpu.upgrade());
-        // A removed device (driver update or reset) stays removed: make a new one.
-        if let Some(gpu) = found.filter(|g| unsafe { g.dev.GetDeviceRemovedReason() }.is_ok()) {
+        // A removed device (driver update or reset) stays removed, and a stalled one stalled: make a new one.
+        let works = |g: &Arc<Self>| !g.stalled.load(Relaxed) && unsafe { g.dev.GetDeviceRemovedReason() }.is_ok();
+        if let Some(gpu) = found.filter(works) {
             return Ok(gpu);
         }
         let gpu = Arc::new(Self::on(adapter)?);
@@ -66,13 +72,20 @@ impl Gpu {
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let adapter = adapter.cast::<IDXGIAdapter>().map_err(err)?;
         let (dev, ctx) = create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN, flags)?;
-        Ok(Self { dev, ctx, name: wide(&desc.Description), vendor: desc.VendorId, luid: Some(desc.AdapterLuid) })
+        Ok(Self {
+            dev,
+            ctx,
+            name: wide(&desc.Description),
+            vendor: desc.VendorId,
+            luid: Some(desc.AdapterLuid),
+            stalled: Arc::default(),
+        })
     }
 
     /// WARP has no video support, so the device gets none.
     pub fn warp() -> Result<Self> {
         let (dev, ctx) = create(None, D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
-        Ok(Self { dev, ctx, name: "WARP".into(), vendor: 0, luid: None })
+        Ok(Self { dev, ctx, name: "WARP".into(), vendor: 0, luid: None, stalled: Arc::default() })
     }
 }
 
