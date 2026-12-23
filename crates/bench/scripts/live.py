@@ -12,15 +12,19 @@ the file against the player's log. Raw rows go to results/live_raw.csv, the tabl
   python live.py account           # redo the picture accounting of the runs in the work folder from their frames.json
 
 LIVE_AFFINITY=<hex mask> runs the recorder on those logical processors only (a weak computer).
+Every row carries the recorder binary's SHA-256, its version (OBS), the git commit and a hash of the configuration; a results
+file that holds another identity for a recorder is neither resumed nor added to, and the report keeps identities apart.
+
 Stdlib only. The screen is the owner's: nothing runs while there was input in the last 3 minutes, a
 run stops when input arrives, files whose first frame has no marker are deleted (their measurements are kept), and the total screen
 time is capped (the account is kept in the work directory).
 """
-import argparse, bisect, csv, functools, hashlib, itertools, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
+import argparse, bisect, csv, itertools, json, math, os, platform, queue, shutil, statistics, subprocess, sys, threading, time
 from array import array
 from pathlib import Path
 
 import liveproc as lp
+from common import file_sha256, git_rev, identity, script_version
 from live_obs import Obs
 
 HERE = Path(__file__).resolve().parent
@@ -369,6 +373,7 @@ def frame_accounting(marks, shown, t_cmd, t_stop):
     nxt = order[order.index(first) + 1] if ai and first != order[-1] else None
     seq = [m for _, m in known]
     return dict(frames_expected=len(expected), frames_present=len(hit), frames_missing=len(got) - len(hit),
+                frames_missing_single=sum(r == 1 for r in runs),  # mostly the player and recorder sampling each other
                 frames_missing_head=hit[0] if hit else len(got), frames_missing_tail=len(got) - 1 - hit[-1] if hit else 0,
                 gap_max=max(runs, default=0), gaps_multi=sum(r >= 2 for r in runs),
                 frames_unreadable=len(explained), frames_lost_head=ai[0] if ai else len(acc),
@@ -491,7 +496,8 @@ FIELDS = ["id", "time", "recorder", "scene", "rep", "seconds", "fps", "status", 
           "ssim_edge_t", "psnr_edge_t", "video_kbps", "audio_kbps", "frames_missing_head", "frames_missing_tail", "gap_max", "gaps_multi",
           "marker_invalid_head", "marker_invalid_tail", "frames_before_start", "frames_after_stop", "end_loss_s", "first_frame_unmarked", "defects",
           "opr_commit", "recorder_bin", "recorder_sha256", "frames_unreadable", "frames_lost_head", "frames_lost_tail", "gaps_lost_multi",
-          "frames_backwards", "start_delay_max_s", "start_picture_age_s", "end_picture_age_s"]
+          "frames_backwards", "start_delay_max_s", "start_picture_age_s", "end_picture_age_s",
+          "frames_missing_single", "recorder_version", "config_sha256", "identity"]
 
 
 def check_header():
@@ -515,17 +521,43 @@ def append_row(row):
         w.writerow(row)
 
 
-@functools.lru_cache(maxsize=None)
-def sha16(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+def provenance(rec, config):
+    """What produces this recorder's rows: the executable it launches (hashed again each time: a rebuild must show), its
+    version (OBS), the repository commit and the run configuration."""
+    version = ""
+    if isinstance(rec, Obs):
+        exe = rec.root / "bin" / "64bit" / "obs64.exe"
+        version = run_out(["powershell", "-NoProfile", "-Command", f"(Get-Item '{exe}').VersionInfo.ProductVersion"]).stdout.strip()
+    else:
+        exe = {Opr: SESSION, OprApp: TARGET / "opr.exe", Ffmpeg: Path(FFMPEG)}[type(rec)]
+    scripts = script_version(*(HERE / f for f in ("live.py", "live_obs.py", "liveproc.py", "common.py")), BENCH)
+    env = {k: v for k, v in os.environ.items() if k.startswith(("OPR_", "LIVE_AFFINITY"))}
+    config = dict(config, resolution=f"{W}x{H}", recorder=rec.settings, env=env, script=scripts)
+    return dict(identity(file_sha256(exe), version, git_rev(), config), recorder_bin=str(exe))
 
 
-def provenance(rec):
-    """Commit of this repository now (the benchmark code, not necessarily what built the binary) and the executable the recorder launches."""
-    git = lambda *a: run_out(["git", "-C", str(HERE), *a]).stdout.strip()
-    exe = rec.root / "bin" / "64bit" / "obs64.exe" if isinstance(rec, Obs) else {Opr: SESSION, OprApp: TARGET / "opr.exe", Ffmpeg: Path(FFMPEG)}[type(rec)]
-    return {"opr_commit": git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no") else ""),
-            "recorder_bin": str(exe), "recorder_sha256": sha16(str(exe))}
+def raw_rows():
+    path = check_header()
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def check_identity(rows, row):
+    """A results file holds one build and configuration per recorder; anything else is neither resumed nor merged."""
+    if any(r["recorder"] == row["recorder"] and r.get("identity") != row["identity"] for r in rows):
+        raise SystemExit(f"{row['recorder']}: {RESULTS / 'live_raw.csv'} holds runs of another binary, commit or configuration: "
+                         "set LIVE_RESULTS to a new folder")
+
+
+def run_status(row, player_exit):
+    """ok, or error with the reason in row["error"]. player_exit: the player's status if it had ended by itself."""
+    if player_exit not in (None, 0):
+        row["error"] = row.get("error") or f"player ended with status {player_exit}"
+    if row.get("scene") == "avsync" and int(row.get("av_pairs") or 0) < 3:
+        row["error"] = row.get("error") or "avsync: fewer than 3 flash-and-beep pairs"
+    return "error" if row.get("error") else "ok"
 
 
 def usage_stats(rows, t0, t1):
@@ -545,18 +577,19 @@ def usage_stats(rows, t0, t1):
             "handles_growth": b[3] - next(r[3] for r in inside if r[3]), "gpu_pct": ";".join(f"{e.split('_', 2)[-1]}={p:.1f}" for e, p in top if p >= 0.05)}
 
 
-def run_once(recorder, scene, rep, seconds, fps, work, keep):
+def run_once(recorder, scene, rep, seconds, fps, work, keep, config):
     check_idle()
-    rid = f"{recorder}_{scene}_{fps}_r{rep}"
+    rec = make_recorder(recorder)
+    prov = provenance(rec, config)
+    check_identity(raw_rows(), dict(prov, recorder=recorder))
+    rid = f"{recorder}_{scene}_{fps}_r{rep}_{prov['identity'][:8]}"
     out_dir = work / rid
     shutil.rmtree(out_dir, ignore_errors=True)
     out_dir.mkdir(parents=True)
     out = out_dir / "rec.mp4"
-    row = {"id": rid, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "recorder": recorder, "scene": scene, "rep": rep, "seconds": seconds, "fps": fps}
-    rec = make_recorder(recorder)
+    row = {"id": rid, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "recorder": recorder, "scene": scene, "rep": rep, "seconds": seconds, "fps": fps, **prov}
     sampler = player = None
     try:
-        row.update(provenance(rec))
         rec.launch(str(out), fps)  # may take seconds (OBS) and shows nothing
         player = Player(scene, seconds + LEAD_OUT, fps, out_dir / "play.csv")
         ready = player.ready
@@ -588,7 +621,7 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep):
         else:
             result = analyse(file, scene, fps, log, t_cmd, t_stop, 2, out_dir / "frames.json")
             row.update(result)
-            row["status"] = "error" if "error" in result else "ok"
+            row["status"] = run_status(row, status)
             row["defects"] = defects(row)
             unmarked = result.get("first_frame_unmarked") and not os.environ.get("LIVE_KEEP_BAD")  # the file may show private desktop content
             if (unmarked or not keep) and Path(file).exists():
@@ -629,14 +662,28 @@ def env_info():
         "- Python: " + platform.python_version()])
 
 
+def label(r):
+    """The recorder's name with what tells its build and configuration apart; rows from before identities keep the plain name."""
+    parts = [f"{name} {r[k][:n]}" for name, k, n in (("rev", "opr_commit", 7), ("bin", "recorder_sha256", 12), ("cfg", "config_sha256", 8)) if r.get(k)]
+    return r["recorder"] + (f" [{', '.join(parts)}]" if parts else "")
+
+
 def report():
     rows = list(csv.DictReader(open(RESULTS / "live_raw.csv", newline="", encoding="utf-8")))
+    names, builds = {}, {}
+    for r in rows:  # grouped and labelled by build from here on: two builds are never averaged
+        names[label(r)] = r["recorder"]
+        if r.get("recorder_sha256"):
+            builds[label(r)] = f"binary sha256 {r['recorder_sha256']}, version {r.get('recorder_version') or '-'}, commit {r.get('opr_commit')}, config sha256 {r.get('config_sha256') or '-'}"
+        r["recorder"] = label(r)
     ok = [r for r in rows if r["status"] == "ok"]
     recs = [r for r in dict.fromkeys(r["recorder"] for r in rows)]
     md = ["# Live recorder benchmark\n", "## Environment\n", env_info(), "",
           f"Runs: {len(ok)} ok of {len(rows)}; ok means the run finished and was analysed, not that it was free of missing pictures (see the defect table). Cells are median [min..max] over repetitions. CPU is in percent of one core "
           "(1600 = the whole 16-thread machine), over the recorder's process tree only, from start command to stop command.\n",
-          "## Recorder settings\n"] + [f"- {r}: {make_recorder(r).settings}" for r in recs] + [""]
+          "## Recorder settings\n"] + [f"- {r}: {make_recorder(names[r]).settings}" for r in recs] + [""]
+    if builds:
+        md += ["## Builds\n"] + [f"- {k}: {v}" for k, v in builds.items()] + [""]
     cols = [("size MB", lambda r: float(r["bytes"]) / 1e6, 2), ("kbps", lambda r: r.get("kbps", ""), 0), ("present/missing/dup", None, 0),
             ("ival sd ms", lambda r: r.get("ival_sd_ms", ""), 2), ("pts jitter ms", lambda r: r.get("pts_jitter_p95_ms", ""), 1), ("pts drift ms/min", lambda r: r.get("pts_drift_ms_per_min", ""), 1),
             ("ssim edge", lambda r: r.get("ssim_edge", ""), 4), ("by time", lambda r: r.get("ssim_edge_t", ""), 4), ("psnr edge", lambda r: r.get("psnr_edge", ""), 1), ("CPU %", lambda r: r.get("cpu_core_pct", ""), 1),
@@ -667,16 +714,21 @@ def report():
             if g:
                 md.append(f"| {rec} (n={len(g)}) | " + " | ".join(med_range([r[k] for r in g], 1) for k in ("av_med_ms", "av_p5_ms", "av_p95_ms", "av_drift_ms_per_min")) + " | " + med_range([r["av_pairs"] for r in g], 0) + " |")
         md.append("")
-    md += ["### Picture defects\n", "Runs = rows, ok = finished and analysed. The two 'with' columns count ok runs that have the column: any missing picture, "
-           "a gap of 2 or more consecutive pictures (a stall; single misses are mostly sampling aliasing of the player's 30 fps on a 144 Hz display). Worst = largest in one run.\n",
-           "| recorder | scene | runs | ok | with missing | with gap>=2 | worst missing | worst gap |", "|---|---|---|---|---|---|---|---|"]
+    defect_cols = [("missing", "frames_missing", 1), ("single misses (sampling)", "frames_missing_single", 1), ("unreadable marker", "marker_invalid", 1),
+                   ("unknown marker", "marker_unknown", 1), ("repeated", "frames_duplicated", 1), ("out of order", "frames_backwards", 1),
+                   ("before start", "frames_before_start", 1), ("gap>=2", "gap_max", 2), ("interval > 100 ms", "ival_max_ms", 100.5), ("player late", "player_late", 1)]
+    md += ["### Picture defects\n", "Runs = rows, ok = finished and analysed. Each other cell: ok runs with that defect / ok runs that have the column, and the "
+           "largest value in one run. A single missed picture is mostly the recorder and the player (30 fps on a 144 Hz display) sampling each other; "
+           "2 or more in a row is a stall. A recorder that skips unchanged pictures has long intervals on a still screen.\n",
+           "| recorder | scene | runs | ok | " + " | ".join(c[0] for c in defect_cols) + " |", "|" + "---|" * (len(defect_cols) + 4)]
     for rec in recs:
         for scene in [None] + list(dict.fromkeys(r["scene"] for r in rows if r["recorder"] == rec)):
             g = [r for r in rows if r["recorder"] == rec and scene in (None, r["scene"])]
-            col = lambda k: [float(r[k]) for r in g if r["status"] == "ok" and r.get(k) not in ("", None)]
-            frac = lambda k, lim: f"{sum(v >= lim for v in col(k))}/{len(col(k))}" if col(k) else "-"
-            worst = lambda k: f"{max(col(k)):.0f}" if col(k) else "-"
-            md.append(f"| {rec} | {scene or 'all'} | {len(g)} | {sum(r['status'] == 'ok' for r in g)} | {frac('frames_missing', 1)} | {frac('gap_max', 2)} | {worst('frames_missing')} | {worst('gap_max')} |")
+            cells = []
+            for _, k, lim in defect_cols:
+                v = [float(r[k]) for r in g if r["status"] == "ok" and r.get(k) not in ("", None)]
+                cells.append(f"{sum(x >= lim for x in v)}/{len(v)}, worst {max(v):.0f}" if v else "-")
+            md.append(f"| {rec} | {scene or 'all'} | {len(g)} | {sum(r['status'] == 'ok' for r in g)} | " + " | ".join(cells) + " |")
     md.append("")
     bad = [r for r in rows if r["status"] != "ok"]
     if bad:
@@ -720,7 +772,53 @@ def selftest():
     # a still screen: picture 3 stays up until long after the stop; held for 3.7 s, nothing lost, nothing late
     still = frame_accounting([2] * 3 + [3] * 100, {0: 0.0, 1: 0.1, 2: 0.2, 3: 0.3, 4: 5.0}, 0.25, 4.0)
     assert (still["frames_missing"], still["end_loss_s"], still["end_picture_age_s"], still["start_delay_s"], still["start_delay_max_s"], defects(still)) == (0, 0, 3.7, 0, 0.05, ""), still
+    assert acc([2, 3, 4, 6, 7, 10])["frames_missing_single"] == 1 and clean["frames_missing_single"] == 0
+    selftest_identity()
+    selftest_report()
     print("selftest ok")
+
+
+def selftest_identity():
+    cfg = dict(seconds=15, avsync_seconds=60, fps=30, resolution="1920x1080", scenes=["slides"], recorder="Automatic", affinity="", script="s1")
+    ident = lambda sha="a" * 64, version="", rev="abc1234", **kw: identity(sha, version, rev, cfg | kw)
+    base = ident()
+    assert base["recorder_sha256"] == "a" * 64 and base == ident() and len(base["config_sha256"]) == 64
+    changed = [ident("b" * 64), ident(version="33.0.4"), ident(rev="abc1234-dirty")] + [
+        ident(**{k: v}) for k, v in dict(seconds=30, avsync_seconds=30, fps=60, resolution="3840x2160", scenes=["desktop"],
+                                         recorder="High", affinity="1", script="s2").items()]
+    assert len({i["identity"] for i in [base] + changed}) == len(changed) + 1, "something does not change the identity"
+    row = dict(base, recorder="app")
+    check_identity([row, dict(changed[0], recorder="ffmpeg")], row)  # its own rows and another recorder's: fine
+    for old in [dict(changed[0], recorder="app"), {"recorder": "app"}]:  # another build; a row from before identities
+        try:
+            check_identity([old], row)
+            raise AssertionError(f"mixed with {old}")
+        except SystemExit:
+            pass
+    assert label(row) != label(dict(changed[0], recorder="app")) and label(row).startswith("app [") and label({"recorder": "app"}) == "app"
+    assert label({"recorder": "app", "opr_commit": "c1", "recorder_sha256": "a" * 16}) != label({"recorder": "app", "opr_commit": "c1", "recorder_sha256": "b" * 16})
+    assert run_status({}, None) == "ok" and run_status({}, 0) == "ok"
+    assert run_status({"error": "player clock is not the benchmark clock"}, None) == "error"
+    assert run_status({}, 1) == "error"
+    assert run_status({"scene": "avsync", "av_pairs": 0}, None) == "error" and run_status({"scene": "avsync", "av_pairs": 60}, None) == "ok"
+
+
+def selftest_report():
+    """Two builds of one recorder stay two lines, each defect has its own column."""
+    global RESULTS, env_info
+    import tempfile
+    real = RESULTS, env_info
+    with tempfile.TemporaryDirectory() as tmp:
+        RESULTS, env_info = Path(tmp), lambda: "-"
+        try:
+            for sha, kbps in (("a" * 64, 100), ("b" * 64, 300)):
+                append_row(dict(identity(sha, "", "abc1234", {}), id=sha[:8], recorder="app", scene="slides", status="ok", bytes=1, kbps=kbps,
+                                frames_present=9, frames_missing=0, frames_duplicated=0, gpu_pct=""))
+            report()
+            text = (RESULTS / "live.md").read_text(encoding="utf-8")
+        finally:
+            RESULTS, env_info = real
+    assert "| 100 |" in text and "| 300 |" in text and "| 200 " not in text and "bin " + "b" * 12 in text and "single misses (sampling)" in text, text
 
 
 def account():
@@ -769,8 +867,12 @@ def main():
     if total > left:
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"
-    raw = check_header()  # runs that are in it are not repeated, so a stopped benchmark continues
-    done = {r["id"] for r in csv.DictReader(open(raw, newline="", encoding="utf-8"))} if raw.exists() else set()
+    config = dict(seconds=a.seconds, avsync_seconds=a.avsync_seconds, fps=a.fps, scenes=sorted(scenes))
+    rows = raw_rows()  # runs that are in it are not repeated, so a stopped benchmark continues
+    idents = {n: provenance(make_recorder(n), config)["identity"] for n in names}
+    for n in names:  # refuse before any screen time
+        check_identity(rows, {"recorder": n, "identity": idents[n]})
+    done = {r["id"] for r in rows}
     for n in range(max(a.reps, a.avsync)):
         rep = a.rep_start + n
         todo = [(s, a.seconds) for s in scenes if n < a.reps] + ([("avsync", a.avsync_seconds)] if n < a.avsync else [])
@@ -779,12 +881,12 @@ def main():
             for name in names[turn:] + names[:turn]:
                 if scene == "avsync" and not make_recorder(name).audio:
                     continue
-                if f"{name}_{scene}_{a.fps}_r{rep}" in done:
+                if f"{name}_{scene}_{a.fps}_r{rep}_{idents[name][:8]}" in done:
                     continue
                 r = None
                 while r is None:
                     try:
-                        r = run_once(name, scene, rep, secs, a.fps, work, a.keep)
+                        r = run_once(name, scene, rep, secs, a.fps, work, a.keep, config)
                     except InputAbort as e:
                         print(f"{name} {scene} r{rep}: repeated later, {e}", flush=True)
                 print(r["id"], r["status"], {k: r.get(k) for k in ("kbps", "frames_missing", "gap_max", "defects", "frames_duplicated", "ssim_edge", "cpu_core_pct", "finalise_s", "start_delay_s", "av_med_ms", "error")}, flush=True)

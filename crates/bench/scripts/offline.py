@@ -16,10 +16,12 @@ exact picture. One row per scene and setting goes to the CSV.
 
 Needs the engine tests built (CARGO_TARGET_DIR=... cargo test -p opr-engine --no-run) and opr-bench
 (cargo build --release in crates/bench). Everything runs below normal priority, one job at a time.
-Stdlib only.
+Stdlib only. Each row carries the binary's SHA-256, the git commit and a configuration hash; a CSV is not resumed across them.
 """
 import argparse, csv, glob, math, os, re, statistics, subprocess, sys, time
 from pathlib import Path
+
+from common import file_sha256, git_rev, identity, script_version
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ["CARGO_TARGET_DIR"])
@@ -33,7 +35,7 @@ FPS, SECONDS = int(os.environ.get("OFFLINE_FPS", 30)), int(os.environ.get("OFFLI
 BELOW_NORMAL = 0x4000
 REST_MS = 500  # a picture counts as at rest when it has not changed for at least this long (ms)
 FIELDS = ["scene", "encoder", "quality", "setting", "kbps", "frames", "keys", "ssim", "ssim_rest", "ssim_w5", "ssim_coded",
-          "psnr", "psnr_rest", "psnr_w5", "rest_share", "mean_qp", "max_frame_kb", "ms_frame", "seconds", "error"]
+          "psnr", "psnr_rest", "psnr_w5", "rest_share", "mean_qp", "max_frame_kb", "ms_frame", "seconds", "error", "recorder_sha256", "recorder_version", "opr_commit", "config_sha256", "identity"]
 
 
 def engine_test():
@@ -120,20 +122,62 @@ def summarise(prefix):
             "mean_qp": round(statistics.fmean(int(p["qp"]) for p in packets), 1), "max_frame_kb": round(max(sizes) / 1000, 1)}
 
 
+def provenance(encoder, quality, setting, env):
+    """The encoding binary (the engine's test, or ffmpeg for the comparison encoder), the commit and the configuration."""
+    exe = FFMPEG if encoder == "ffmpeg-amf" else engine_test()
+    env = {**{k: v for k, v in os.environ.items() if k.startswith("OPR_")}, **env}
+    config = dict(encoder=encoder, quality=quality, setting=setting, env=env, resolution=f"{W}x{H}", fps=FPS, seconds=SECONDS,
+                  scenes=SCENES, script=script_version(__file__, HERE / "common.py", BENCH))
+    return identity(file_sha256(exe), "", git_rev(), config)
+
+
+def key(r):
+    return r["encoder"], r["quality"], r["setting"]
+
+
+def check_identity(rows, row):
+    """Rows of one setting come from one binary, commit and configuration; anything else is neither resumed nor added."""
+    if any(key(r) == key(row) and r.get("identity") != row["identity"] for r in rows):
+        raise SystemExit(f"{' '.join(key(row))}: the CSV holds rows of another binary, commit or configuration: use another --csv or --setting")
+
+
+def label(r):
+    return " ".join(key(r)) + (f" [{r['identity'][:8]}]" if r.get("identity") else "")
+
+
+def selftest():
+    row = dict(identity("a" * 64, "", "r1", {"setting": "-"}), encoder="amd", quality="automatic", setting="-", scene="slides")
+    check_identity([row, dict(row, setting="x", identity="other")], row)
+    for old in (dict(row, identity=identity("b" * 64, "", "r1", {})["identity"]), {k: row[k] for k in ("encoder", "quality", "setting")}):
+        try:
+            check_identity([old], row)
+            raise AssertionError(f"mixed with {old}")
+        except SystemExit:
+            pass
+    assert label(row) != label(dict(row, identity="b" * 64))
+    print("selftest ok")
+
+
 def run(a):
     scenes = SCENES if a.scenes == "all" else a.scenes.split(",")
     env = dict(kv.split("=", 1) for kv in a.env)
     setting = a.setting or "-"
-    done = set()
-    if Path(a.csv).exists():
-        done = {(r["scene"], r["encoder"], r["quality"], r["setting"]) for r in csv.DictReader(open(a.csv)) if not r["error"]}
-    new = not Path(a.csv).exists()
+    rows, new = [], not Path(a.csv).exists()
+    if not new:
+        with open(a.csv, newline="") as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames != FIELDS:
+                raise SystemExit(f"{a.csv} has other columns than this script writes: use another --csv")
+            rows = list(reader)
+    prov = provenance(a.encoder, a.quality, setting, env)
+    check_identity(rows, dict(prov, encoder=a.encoder, quality=a.quality, setting=setting))
+    done = {(r["scene"], r["encoder"], r["quality"], r["setting"]) for r in rows if not r["error"]}
     for scene in scenes:
         if (scene, a.encoder, a.quality, setting) in done and not a.force:
             continue
         start = time.time()
         row = run_one(scene, a.encoder, a.quality, setting, env, WORK / "runs" / f"{scene}-{a.encoder}-{a.quality}-{setting}.h264")
-        row.update(scene=scene, encoder=a.encoder, quality=a.quality, setting=setting, seconds=round(time.time() - start, 1))
+        row.update(scene=scene, encoder=a.encoder, quality=a.quality, setting=setting, seconds=round(time.time() - start, 1), **prov)
         with open(a.csv, "a", newline="") as f:
             w = csv.DictWriter(f, FIELDS, restval="")
             if new:
@@ -147,15 +191,15 @@ def table(a):
     rows = list(csv.DictReader(open(a.csv)))
     for key in ("kbps", "ssim", "ssim_rest", "ssim_w5"):
         print(f"\n{key}")
-        settings = sorted({(r["encoder"], r["quality"], r["setting"]) for r in rows})
+        settings = sorted({label(r) for r in rows})
         scenes = [s for s in SCENES if any(r["scene"] == s for r in rows)]
         print("setting".ljust(36), *[s[:9].rjust(9) for s in scenes])
         for st in settings:
             cells = []
             for s in scenes:
-                m = [r for r in rows if r["scene"] == s and (r["encoder"], r["quality"], r["setting"]) == st]
+                m = [r for r in rows if r["scene"] == s and label(r) == st]
                 cells.append((m[-1][key] if m and not m[-1]["error"] else "").rjust(9))
-            print(" ".join(st).ljust(36), *cells)
+            print(st.ljust(36), *cells)
 
 
 if __name__ == "__main__":
@@ -171,5 +215,6 @@ if __name__ == "__main__":
     r.add_argument("--force", action="store_true")
     t = sub.add_parser("table")
     t.add_argument("csv", nargs="?", default=str(WORK / "offline.csv"))
+    sub.add_parser("selftest")
     a = p.parse_args()
-    {"run": run, "table": table}[a.cmd](a)
+    {"run": run, "table": table, "selftest": lambda _: selftest()}[a.cmd](a)

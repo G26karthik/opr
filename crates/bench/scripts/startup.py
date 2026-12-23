@@ -9,6 +9,7 @@
 draws a counter in the strip format of crates/bench/src/marker.rs). Before a run the script checks that this window
 is the first one the application lists (the application picks the first of its Z-ordered list). Every output
 file is decoded for the marker and deleted at once; a run whose frames carry no marker is reported and dropped.
+Each row carries the binary's SHA-256, the git commit and a hash of the run configuration; the summary never averages across them.
 Every run gets a fresh, empty OPR_CONFIG_DIR. Only processes this script started are stopped, by pid."""
 import argparse
 import csv
@@ -23,6 +24,9 @@ import threading
 import time
 from ctypes import wintypes as wt
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from common import file_sha256, git_rev, identity, script_version
 
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -324,12 +328,28 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, round(q * (len(xs) - 1)))]
 
 
+def selftest():
+    rows = [dict(exe="release/opr.exe", identity=i, recorder_sha256=i * 8, visible_ms=v) for i, v in (("a", 1), ("b", 3), ("a", 1))]
+    got = {k: len(v) for k, v in by_build(rows).items()}
+    assert sorted(got.values()) == [1, 2] and all("bin " in k for k in got), got  # two builds at the same path stay apart
+    assert list(by_build([{"exe": "old/opr.exe"}])) == ["old/opr.exe"]
+    print("selftest ok")
+
+
+def by_build(rows):
+    """Rows per binary and run identity, labelled: two builds at the same path are never averaged."""
+    groups = {}
+    for r in rows:
+        tag = f" [bin {r['recorder_sha256'][:12]}, run {r['identity'][:8]}]" if r.get("identity") else ""
+        groups.setdefault(r["exe"] + tag, []).append(r)
+    return groups
+
+
 def summary(path):
     rows = list(csv.DictReader(open(path)))
     print(f"{path}: {len(rows)} rows")
-    for exe in sorted({r["exe"] for r in rows}):
-        mine = [r for r in rows if r["exe"] == exe]
-        print(f"  {exe}: {len(mine)} runs, {sum(bool(r.get('error')) for r in mine)} failed")
+    for build, mine in sorted(by_build(rows).items()):
+        print(f"  {build}: {len(mine)} runs, {sum(bool(r.get('error')) for r in mine)} failed")
         for col in mine[0]:
             if not col.endswith(("_ms", "_s")) and col != "presses":
                 continue
@@ -340,12 +360,14 @@ def summary(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["launch", "record", "summary", "marker"])
+    ap.add_argument("mode", choices=["launch", "record", "summary", "marker", "selftest"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--runs", type=int, default=15)
     ap.add_argument("--scenario", default="warm")
     ap.add_argument("--out", default=".")
     a = ap.parse_args()
+    if a.mode == "selftest":
+        return selftest()
     if a.mode == "marker":
         return marker_child(a.args[0])
     if a.mode == "summary":
@@ -354,6 +376,9 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     name = "launch" if a.mode == "launch" else a.scenario
+    config = dict(mode=name, runs=a.runs, script=script_version(__file__, Path(__file__).parent / "liveproc.py"))
+    rev = git_rev()
+    idents = {exe: identity(file_sha256(exe), "", rev, config) for exe in exes}  # a CSV is written whole, never resumed
     rows = []
     for i in range(a.runs):
         for exe in (exes if i % 2 == 0 else exes[::-1]):  # alternate who goes first
@@ -362,7 +387,7 @@ def main():
             row = one_launch(exe, run / "cfg") if a.mode == "launch" else one_record(exe, run, a.scenario == "immediate")
             if a.mode == "launch":
                 shutil.rmtree(run, ignore_errors=True)
-            rows.append({"exe": f"{exe.parent.name}/{exe.name}", "run": i, **row})
+            rows.append({"exe": f"{exe.parent.name}/{exe.name}", "run": i, **row, **idents[exe]})
             print(rows[-1], flush=True)
             time.sleep(1.0)
     keys = list(dict.fromkeys(k for r in rows for k in r))
@@ -375,5 +400,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).parent))
     main()
