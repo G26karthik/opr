@@ -80,15 +80,12 @@ struct Result_ {
     ms: f64,
 }
 
-/// `delta` None leaves the camera out; the encoder takes the area from the product path (`camera`), with the
-/// quantiser counted as raised. `qp` is the fixed quantiser.
+/// `delta` None leaves the camera out; the encoder takes the area from the product path (`camera`). `qp` is the fixed quantiser.
 fn run(vendor: u32, delta: Option<i32>, qp: u8, dir: &str) -> std::result::Result<Result_, String> {
     let pending = Pending::default();
     let mut hw = hardware(vendor, pending.clone(), VideoCodec::H264);
     hw.encoder.ltr = None;
-    hw.encoder.base_qp = 0;
     hw.encoder.camera(delta.map(|_| SPRITE));
-    hw.encoder.camera_delta = delta.unwrap_or(0);
     let mut spent = Duration::ZERO;
     let (mut sizes, mut stream) = (Vec::new(), Vec::new());
     let mut sink = |p: VideoPacket| {
@@ -104,7 +101,11 @@ fn run(vendor: u32, delta: Option<i32>, qp: u8, dir: &str) -> std::result::Resul
         hw.composer.render(&hw.screen, hw.fresh, &[], target).map_err(|e| e.to_string())?;
         hw.fresh = false;
         hw.encoder
-            .submit(i as i64 * 1_000_000_000 / 30, FrameHint { key: i == 0, qp }, &mut sink)
+            .submit(
+                i as i64 * 1_000_000_000 / 30,
+                FrameHint { key: i == 0, qp, camera: delta.unwrap_or(0) as i8 },
+                &mut sink,
+            )
             .map_err(|e| e.to_string())?;
         spent += started.elapsed();
     }

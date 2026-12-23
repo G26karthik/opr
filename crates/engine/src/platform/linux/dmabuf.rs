@@ -40,7 +40,7 @@ pub(super) fn open(mut capture: portal::Capture, mut encoder: VaApi, w: u32, h: 
     let tried = match capture.take_dma() {
         Ok(Some(first)) => {
             // Converting once proves the import and the VPP on this driver before anything is recorded.
-            match encoder.convert_dmabuf(&first, FrameHint { key: true, qp: 26 }) {
+            match encoder.convert_dmabuf(&first, FrameHint { key: true, qp: 26, camera: 0 }) {
                 Ok(_) => Ok(first),
                 Err(e) => Err(format!("the first picture did not convert: {e}")),
             }

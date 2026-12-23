@@ -148,7 +148,7 @@ pub(super) fn nal_types(data: &[u8]) -> Vec<u8> {
 /// corrupting a recording. The caller resets the encoder's own state.
 fn blank_key_frame_is_valid(encoder: &mut impl Nv12Encoder, w: u32, h: u32) -> Result<bool> {
     let mut packets = Vec::new();
-    encoder.encode(&Nv12::new(w, h), -1, FrameHint { key: true, qp: 26 }, &mut |p| {
+    encoder.encode(&Nv12::new(w, h), -1, FrameHint { key: true, qp: 26, camera: 0 }, &mut |p| {
         packets.push(p);
         Ok(())
     })?;
@@ -284,9 +284,9 @@ mod tests {
                 sleep(Duration::from_millis(5));
             }
             let hint = match (tick, changed) {
-                (0, _) => FrameHint { key: true, qp: 26 },
-                (20, _) => FrameHint { key: false, qp: 16 }, // settled: encoded again at higher quality
-                (_, true) => FrameHint { key: false, qp: 26 },
+                (0, _) => FrameHint { key: true, qp: 26, camera: 0 },
+                (20, _) => FrameHint { key: false, qp: 16, camera: 0 }, // settled: encoded again at higher quality
+                (_, true) => FrameHint { key: false, qp: 26, camera: 0 },
                 _ => continue,
             };
             let pts = tick * TICK;

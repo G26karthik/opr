@@ -157,7 +157,7 @@ mod tests {
             if i == 20 {
                 encoder.replace(&mut sink).unwrap();
             }
-            encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 30 }, &mut sink).unwrap();
+            encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 30, camera: 0 }, &mut sink).unwrap();
         }
         encoder.finish(&mut sink).unwrap();
         assert!(encoder.cheaper && keys.len() == 40 && keys[20], "{keys:?}");

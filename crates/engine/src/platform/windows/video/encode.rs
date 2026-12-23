@@ -53,8 +53,6 @@ const EFFORT_BUDGET: u32 = 1920 * 1080 * 60;
 const HIGH_PROFILE: u32 = 100;
 const NVIDIA: u32 = 0x10DE;
 const AMD: u32 = 0x1002;
-/// The quantiser change over the camera: -6 gave the camera +5.6 dB at +37 % bytes on NVIDIA (noise sprite, compression.md 9.2).
-const CAMERA_DELTA: i32 = -6;
 
 /// Long-term reference frames in use: which pictures to keep and which to predict from (see `refs`).
 pub(super) struct Ltr {
@@ -94,20 +92,16 @@ pub(super) struct Encoder {
     /// encoder takes it and ignores it, measured; the others are not measured).
     roi: bool,
     camera: Option<Rect>,
-    /// The finest quantiser asked for so far; a frame coarser than it is under load.
-    pub(super) base_qp: u8,
-    /// The quantiser change over the camera.
-    pub(super) camera_delta: i32,
     _manager: Option<IMFDXGIDeviceManager>,
     _startup: MediaFoundation,
 }
 
-/// The area to code finer: the camera clipped to the picture, while `qp` is above the finest seen. At the
-/// finest the whole picture is already as good as it goes, and nothing is spent on it.
-fn camera_area(camera: Option<Rect>, size: (u32, u32), qp: u8, base_qp: u8, delta: i32) -> Option<ROI_AREA> {
-    let r = camera.filter(|_| qp > base_qp)?.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })?;
+/// The area to code at another quantiser: the camera clipped to the picture, where the scheduler asks for a
+/// difference (`FrameHint::camera`).
+fn camera_area(camera: Option<Rect>, size: (u32, u32), delta: i8) -> Option<ROI_AREA> {
+    let r = camera.filter(|_| delta != 0)?.intersect(Rect { x: 0, y: 0, w: size.0, h: size.1 })?;
     let (right, bottom) = (r.x.saturating_add_unsigned(r.w), r.y.saturating_add_unsigned(r.h));
-    Some(ROI_AREA { rect: RECT { left: r.x, top: r.y, right, bottom }, QPDelta: delta })
+    Some(ROI_AREA { rect: RECT { left: r.x, top: r.y, right, bottom }, QPDelta: delta.into() })
 }
 
 fn subtype(format: VideoCodec) -> GUID {
@@ -415,8 +409,6 @@ impl Encoder {
             ltr,
             roi,
             camera: None,
-            base_qp: u8::MAX,
-            camera_delta: CAMERA_DELTA,
             _manager: manager,
             _startup: startup,
         })
@@ -506,10 +498,7 @@ impl Encoder {
                 self.ltr = None;
             }
         }
-        self.base_qp = self.base_qp.min(hint.qp);
-        if let (true, Some(area)) =
-            (self.roi, camera_area(self.camera, self.size, hint.qp, self.base_qp, self.camera_delta))
-        {
+        if let (true, Some(area)) = (self.roi, camera_area(self.camera, self.size, hint.camera)) {
             // SAFETY: ROI_AREA is plain data.
             let bytes = unsafe { std::slice::from_raw_parts((&raw const area).cast::<u8>(), size_of::<ROI_AREA>()) };
             unsafe { sample.SetBlob(&MFSampleExtension_ROIRectangle, bytes) }.map_err(&err)?;
@@ -620,7 +609,11 @@ impl Encoder {
             sizes.push(p.data.len());
             Ok(())
         };
-        let hint = |i: i64| FrameHint { key: true, qp: [FINE_QP, COARSE_QP].get(i as usize).copied().unwrap_or(30) };
+        let hint = |i: i64| FrameHint {
+            key: true,
+            qp: [FINE_QP, COARSE_QP].get(i as usize).copied().unwrap_or(30),
+            camera: 0,
+        };
         if self.is_hardware() {
             // As many as are ever in flight: an encoder that wants more before it answers would stall.
             for i in 0..SLOTS as i64 {
@@ -655,7 +648,7 @@ impl Encoder {
             while self.events.as_ref().is_some_and(|e| e.GetEvent(MF_EVENT_FLAG_NO_WAIT).is_ok()) {}
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(&err)?;
         }
-        (self.credits, self.drained, self.base_qp) = (0, false, u8::MAX);
+        (self.credits, self.drained) = (0, false);
         self.flight.clear();
         self.free = (0..self.targets.len()).collect();
         Ok(())
@@ -712,14 +705,15 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_is_coded_finer_only_while_the_quantiser_is_raised() {
+    fn the_camera_area_carries_the_schedulers_delta() {
         let camera = Some(Rect { x: 1800, y: 900, w: 300, h: 200 });
-        let area = |camera, qp| camera_area(camera, (1920, 1080), qp, 24, -6).map(|a| (a.rect, a.QPDelta));
+        let area = |camera, delta| camera_area(camera, (1920, 1080), delta).map(|a| (a.rect, a.QPDelta));
         // Clipped to the picture.
-        assert_eq!(area(camera, 30), Some((RECT { left: 1800, top: 900, right: 1920, bottom: 1080 }, -6)));
-        assert_eq!(area(camera, 24), None);
-        assert_eq!(area(None, 30), None);
-        assert_eq!(area(Some(Rect { x: 1920, y: 0, w: 10, h: 10 }), 30), None);
+        assert_eq!(area(camera, -6), Some((RECT { left: 1800, top: 900, right: 1920, bottom: 1080 }, -6)));
+        assert_eq!(area(camera, 4).map(|a| a.1), Some(4));
+        assert_eq!(area(camera, 0), None);
+        assert_eq!(area(None, -6), None);
+        assert_eq!(area(Some(Rect { x: 1920, y: 0, w: 10, h: 10 }), -6), None);
     }
 
     #[test]

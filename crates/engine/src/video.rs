@@ -69,6 +69,9 @@ pub struct FrameHint {
     pub key: bool,
     /// H.264 quantiser for this frame, 0..=51, lower is better. The AV1 encoders take the same number.
     pub qp: u8,
+    /// Quantiser change over the camera rectangle, relative to `qp`; 0 where the camera is coded like the rest.
+    /// Only encoders that take a region quantiser use it.
+    pub camera: i8,
 }
 
 /// One encoded video access unit, in decode order. No backend emits B-frames, so pts == dts.

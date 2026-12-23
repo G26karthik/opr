@@ -245,7 +245,7 @@ fn record(
 }
 
 fn hint(key: bool) -> FrameHint {
-    FrameHint { key, qp: 20 }
+    FrameHint { key, qp: 20, camera: 0 }
 }
 
 /// Decodes to RGB, reading BT.709 limited range explicitly because not every encoder tags it.
@@ -558,7 +558,7 @@ fn check_quantiser(software: bool) {
         .collect();
     let layers = [Layer { image: Arc::new(Image { w: 300, h: 200, data: noise }), x: 20, y: 20 }];
     let size_at = |qp| {
-        let r = record(&source, &layers, 12, |i| FrameHint { key: i == 0 || i == 6, qp });
+        let r = record(&source, &layers, 12, |i| FrameHint { key: i == 0 || i == 6, qp, camera: 0 });
         let keys: Vec<usize> = (0..r.packets.len()).filter(|&i| r.packets[i].key).collect();
         assert_eq!(keys, [0, 6], "only the requested frames are key frames");
         for &k in &keys {
@@ -614,7 +614,7 @@ fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
         Ok(())
     };
     for i in 0..20 {
-        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26 }, &mut sink).unwrap();
+        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26, camera: 0 }, &mut sink).unwrap();
     }
     encoder.finish(&mut sink).unwrap();
     assert!(packets.len() == 20 && packets[0].key, "{} packets", packets.len());

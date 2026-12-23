@@ -39,9 +39,13 @@ const BURST: f64 = 0.5;
 const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
-/// Quantiser steps added to a frame that only the camera changed: its bits are the bubble's, and the
-/// bubble's noise is not worth the base quality (synthetic: -6.6% of a screen+camera file, docs/BACKLOG.md).
+/// The camera is coded this many quantiser steps above the base: its noise is not worth the base quality
+/// (synthetic: -6.6% of a screen+camera file, docs/BACKLOG.md). A frame that only the camera changed gets them
+/// whole; on the others the encoders that can set a region's quantiser get the difference (`FrameHint::camera`),
+/// so that the face does not change quality with the screen (docs/research/compression.md section 9.3).
 const CAMERA_QP: u8 = 4;
+/// How many steps finer than the rest of the picture the camera may be.
+const CAMERA_FINER: i16 = 6;
 /// A change below this share of the picture counts as small; above it, a new picture (see `refs`).
 pub(crate) const SMALL: f32 = 1.0 / 64.0;
 
@@ -63,6 +67,9 @@ pub struct Scheduler {
     debt: f64,
     /// The same for the lower rate at which `easy_steps` are given up.
     easy_debt: f64,
+    /// The same as `debt` for the frames that only the camera changed: they are not the screen's load, and a
+    /// large noisy bubble alone can exceed the cap (measured: twice the cap at 1080p60).
+    camera_debt: f64,
     /// Steps that sustained heavy change may cost before the cap itself matters.
     easy_steps: f64,
     now: i64,
@@ -99,6 +106,7 @@ impl Scheduler {
             cap,
             debt: 0.0,
             easy_debt: 0.0,
+            camera_debt: 0.0,
             easy_steps,
             now: 0,
             last_change: 0,
@@ -141,6 +149,7 @@ impl Scheduler {
         let seconds = (now - self.now) as f64 / 1e9;
         self.debt = (self.debt - self.cap * seconds).max(0.0);
         self.easy_debt = (self.easy_debt - self.cap * EASY * seconds).max(0.0);
+        self.camera_debt = (self.camera_debt - self.cap * seconds).max(0.0);
         self.now = now;
         if screen.is_some() {
             self.last_change = now;
@@ -171,9 +180,17 @@ impl Scheduler {
         };
         // H.264 ends at 51.
         let qp = (self.base_qp + penalty as u8).min(51);
+        let camera_steps =
+            if self.adaptive { CAMERA_QP + steps(self.camera_debt, self.cap).min(MAX_PENALTY) as u8 } else { 0 };
         // Key and refine frames re-code the whole picture and stay sharp; `blurred` ignores the offset.
-        let coarse = if self.adaptive && screen.is_none() && camera && !key && !refine { CAMERA_QP } else { 0 };
+        let coarse = if screen.is_none() && camera && !key && !refine { camera_steps } else { 0 };
         let hint_qp = (qp + coarse).min(51);
+        // A fixed quantiser stays fixed over the camera too.
+        let delta = if self.adaptive {
+            (i16::from((self.base_qp + camera_steps).min(51)) - i16::from(hint_qp)).max(-CAMERA_FINER) as i8
+        } else {
+            0
+        };
         if qp > self.base_qp {
             self.blurred = true;
         } else if !small {
@@ -181,17 +198,18 @@ impl Scheduler {
         }
         // A camera-only frame is the camera's cost, not a sign of heavy screen change.
         self.counted = screen.is_some() || !camera;
-        Some(FrameHint { key, qp: hint_qp })
+        Some(FrameHint { key, qp: hint_qp, camera: delta })
     }
 
     /// Reports the size of every encoded packet.
     pub fn spent(&mut self, bytes: usize) {
-        if !self.counted {
-            return;
-        }
         // A debt beyond the last step would only keep the quality down long after the heavy change has ended.
         let most = |limit: f64, steps: f64| limit * (BURST + (steps + 1.0) / 3.0);
         let (bits, easy) = (bytes as f64 * 8.0, self.cap * EASY);
+        if !self.counted {
+            self.camera_debt = (self.camera_debt + bits).min(most(self.cap, MAX_PENALTY));
+            return;
+        }
         self.debt = (self.debt + bits).min(most(self.cap, MAX_PENALTY));
         self.easy_debt = (self.easy_debt + bits).min(most(easy, self.easy_steps));
     }
@@ -249,22 +267,25 @@ mod tests {
         // with big frames. The screen must still settle and be refined at the base QP, and stay there.
         let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
         let mut after = Vec::new();
-        for i in 0..150 {
+        for i in 0..450 {
             let now = i * 33_333_333;
             let screen = i < 60;
             if let Some(hint) = s.tick(now, screen.then_some(Change::WHOLE), !screen) {
                 s.spent((s.cap / 30.0 * 4.0 / 8.0) as usize);
-                if !screen {
+                if !screen && !hint.key {
                     after.push((now / MS - 2000, hint.qp));
                 }
             }
         }
         assert!(after.iter().any(|&(_, qp)| qp > s.base_qp), "the heavy change raised the QP first");
         assert!(after.iter().any(|&(_, qp)| qp == s.base_qp), "the refine frame is sharp: {after:?}");
+        // Above the cap the camera's own frames get coarser (never finer than its usual quantiser) ...
         assert!(
-            after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp == s.base_qp + CAMERA_QP),
+            after.iter().filter(|&&(t, _)| t >= SETTLE / MS + 40).all(|&(_, qp)| qp >= s.base_qp + CAMERA_QP),
             "{after:?}"
         );
+        // ... and the screen's next change does not pay for them.
+        assert_eq!(s.tick(450 * 33_333_333, Some(Change::WHOLE), true).unwrap().qp, s.base_qp);
     }
 
     #[test]
@@ -280,6 +301,54 @@ mod tests {
         assert_eq!(camera.qp, base + CAMERA_QP);
         let (base, _, camera) = hints(Quality::Maximum);
         assert_eq!(camera.qp, base, "a fixed quantiser stays fixed");
+    }
+
+    #[test]
+    fn the_camera_keeps_one_quality_whatever_the_screen_does() {
+        // The region delta brings the camera to base + CAMERA_QP, at most 6 steps finer than the screen.
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 30);
+        let target = i32::from(s.base_qp + CAMERA_QP);
+        for i in 0..150 {
+            let screen = (i < 90).then_some(Change::WHOLE);
+            if let Some(hint) = s.tick(i * 33_333_333, screen, true) {
+                s.spent((s.cap / 30.0 * if i < 90 { 4.0 } else { 0.1 } / 8.0) as usize);
+                let want = (target - i32::from(hint.qp)).max(-6);
+                assert_eq!(i32::from(hint.camera), want, "frame {i}: {hint:?}");
+            }
+        }
+        // A fixed quantiser stays fixed, over the camera too.
+        let mut s = Scheduler::new(Quality::Maximum, (1920, 1080), 30);
+        assert_eq!(s.tick(0, Some(Change::WHOLE), true).unwrap().camera, 0);
+        assert_eq!(s.tick(33_333_333, None, true).unwrap().camera, 0);
+    }
+
+    #[test]
+    fn a_camera_above_the_cap_is_coded_coarser_without_touching_the_screen() {
+        // A large noisy bubble: every camera-only frame takes `load` times a frame's share of the cap at the
+        // camera's quantiser, and halves every 6 steps.
+        let run = |load: f64| {
+            let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 60);
+            s.tick(0, Some(Change::WHOLE), false);
+            let (mut bits, mut last) = (0.0, None);
+            for i in 1..3600 {
+                let hint = s.tick(i * 16_666_667, None, true).unwrap();
+                let size =
+                    load * s.cap / 60.0 * 2f64.powf((f64::from(s.base_qp + CAMERA_QP) - f64::from(hint.qp)) / 6.0);
+                s.spent((size / 8.0) as usize);
+                if i >= 1800 && !hint.key {
+                    bits += size / (s.cap / 60.0);
+                    last = Some(hint);
+                }
+            }
+            let screen = s.tick(3600 * 16_666_667, Some(Change::WHOLE), true).unwrap();
+            (bits / 1800.0, last.unwrap(), screen, s.base_qp)
+        };
+        let (rate, camera, screen, base) = run(3.0);
+        assert!((0.8..1.15).contains(&rate), "{rate} of the cap");
+        assert!(camera.qp > base + CAMERA_QP && camera.camera == 0, "{camera:?}");
+        assert_eq!(screen.qp, base, "the camera's bytes are no sign of screen change");
+        let (rate, camera, ..) = run(0.8);
+        assert!(rate > 0.79 && camera.qp == base + CAMERA_QP, "under the cap nothing changes: {rate} {camera:?}");
     }
 
     #[test]

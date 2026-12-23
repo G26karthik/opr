@@ -586,11 +586,32 @@ Same method as the AMD run (8 frames, key frame then P frames, 1920x1080 texture
 
 The sprite is noise, the worst case for bytes, so the inside PSNR and the byte cost of a real camera frame will differ; the direction (finer inside, outside unchanged to 0.1 dB) is the result. Delta -6, the Linux value, gives +5.6 dB inside for +37 % bytes at QP 34 on this content.
 
-Implemented (`windows/video/encode.rs`): for the hardware H.264 encoder on an NVIDIA adapter only, `ROIEnabled` is set before the output type; the camera rectangle (`soft::camera_rect`, passed by `Pipeline::encode`) goes on each sample as one `ROI_AREA` with delta -6, only while the frame's quantiser is above the finest seen (the Linux rule), clipped to the picture; `base_qp` is reset in `restart()`. AMD is skipped (ignores it), AV1 and Intel were not measured and are left alone. Through the product path (`roi_probe` at QP 34: none 538 164 bytes, -6 734 808, -12 969 589) the numbers equal the table. Caveats: the product does not export `NvOptimusEnablement`, so on this hybrid laptop it records through the AMD MFT and this path acts only where the NVIDIA MFT starts (NVIDIA-driven machines); a recording whose quantiser never rises above its finest never sends a rectangle, so it costs nothing and gains nothing; the probe is `roi_probe` in `crates/engine/src/platform/windows/video/offline/roi.rs` (ignored; build as in section 10).
+Implemented (`windows/video/encode.rs`): for the hardware H.264 encoder on an NVIDIA adapter only, `ROIEnabled` is set before the output type; the camera rectangle (`soft::camera_rect`, passed by `Pipeline::encode`) goes on each sample as one `ROI_AREA` with delta -6, only while the frame's quantiser is above the finest seen (the Linux rule; replaced by 9.3), clipped to the picture. AMD is skipped (ignores it), AV1 and Intel were not measured and are left alone. Through the product path (`roi_probe` at QP 34: none 538 164 bytes, -6 734 808, -12 969 589) the numbers equal the table. Caveats: the product does not export `NvOptimusEnablement`, so on this hybrid laptop it records through the AMD MFT and this path acts only where the NVIDIA MFT starts (NVIDIA-driven machines); a recording whose quantiser never rises above its finest never sends a rectangle, so it costs nothing and gains nothing; the probe is `roi_probe` in `crates/engine/src/platform/windows/video/offline/roi.rs` (ignored; build as in section 10).
 
 Reading: a per-region QP for the camera is possible on Media Foundation (where the encoder honours it), on VA-API (driver-dependent) and on the direct NVENC API; not on VideoToolbox (as far as the 11.3 headers show) and not on OpenH264. It would be three backend-specific paths for one rectangle, each needing a hardware test first; the temporal filter above works on every backend and needs none. Unknown for all three: the effect on the screen content next to the camera rectangle (macroblock edges at the boundary), and whether the saving is worth it, since at the usual bubble size the filter itself saved nothing at QP 26.
 
 Sources: Microsoft Learn, "MFSampleExtension_ROIRectangle attribute" and "CODECAPI_AVEncVideoROIEnabled property" (learn.microsoft.com/en-us/windows/win32/medfound/, updated 2021-01-07); `ROI_AREA`, `CODECAPI_AVEncVideoROIEnabled`, `MFSampleExtension_ROIRectangle` in the `windows` crate 0.62.2 `Win32/Media/MediaFoundation/mod.rs`; /usr/include/va/va.h (libva 1.20.0); nvEncodeAPI.h from FFmpeg/nv-codec-headers (API 13.1); VideoToolbox headers of MacOSX11.3.sdk (phracker/MacOSX-SDKs); `codec_app_def.h` and `codec_api.h` in `openh264-sys2` 0.9.10 (openh264 2.7).
+
+### 9.3 How the region delta and the camera-only quantiser combine (2026-12-23)
+
+Since 9.2 a frame that only the camera changed has been coded 4 steps coarser (`CAMERA_QP`). That made its quantiser "raised", so the encoders with a region delta coded the camera at base + 4 - 6: finer than the base. Decoded macroblock quantisers on NVENC (`ffmpeg -debug qp`): frame 28, camera 22, in 1522 of 1800 frames. Now the scheduler sets the delta (`FrameHint::camera`): the camera is coded at base + 4 in every frame, at most 6 steps finer than the screen, and at the base quantiser of a fixed quality the delta is 0.
+
+Clip: `crates/bench/scripts/presenter.py`, 60 s of 1080p30, mostly still text with 3 s of typing and 3 s of scrolling every 15 s, a 384 px bubble (correlated noise, sigma 3, slow motion). Luma PSNR per frame, camera inside the circle, screen outside its square. Rows in `camera-qp.csv`; the strategies other than the kept one were run with temporary switches that are not in the code. NVENC is the RTX 4060 through WSL (Linux path); AMD is the 780M Media Foundation encoder, which ignores regions.
+
+| NVENC strategy | bytes | screen dB | camera dB | camera dB std |
+|---|---|---|---|---|
+| neither | 10 634 800 | 42.05 | 40.31 | 0.36 |
+| camera-only +4 | 9 187 457 | 41.99 | 39.75 | 0.24 |
+| region -6 when raised | 13 402 946 | 42.05 | 40.99 | 0.70 |
+| both (before) | 16 781 147 | 42.00 | 41.62 | 0.51 |
+| to base + 4, only when raised | 9 190 686 | 41.99 | 39.76 | 0.20 |
+| **to base + 4 in every frame (kept)** | **9 040 580** | **41.99** | **39.75** | **0.06** |
+
+AMD: neither 9 361 162 bytes (screen 41.92, camera 40.05, std 0.25), camera-only +4 7 553 902 (41.81, 39.58, 0.22), the kept code the same within 0.02 % (no region). Frames came at every tick in all runs (largest gap 33.3 ms); encode time did not rise with the delta map.
+
+**Camera-only bytes and the cap.** They do not feed the screen's rate debts, so nothing held them to the cap: a 1040 px bubble with sigma 8 at 1080p60 wrote 24.7 Mbit/s in camera-only frames (cap 12.4), 22.4 Mbit/s over 30 s on the AMD encoder, for as long as it ran. They now have a debt of their own at the same cap, which raises only the camera's quantiser: the same 30 s came out at 16.2 Mbit/s. This is not a hard cap: a frame where the screen also changed counts against the screen's debt, and on AMD (no region) codes the camera at the screen's quantiser.
+
+Not measured: the NVIDIA Media Foundation path (its encoder did not start while another process filled the GPU; 9.2 measured that it honours positive and negative deltas), VA-API on a driver, a real camera.
 
 ## 10. Long-term reference frames on the Windows H.264 MFTs (physical hardware, 2026-12-18)
 

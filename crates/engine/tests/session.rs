@@ -738,7 +738,7 @@ fn a_late_first_packet_costs_no_audio() {
             }
         }
         fn finish(&mut self, sink: PacketSink) -> Result<()> {
-            let hint = FrameHint { key: true, qp: 28 };
+            let hint = FrameHint { key: true, qp: 28, camera: 0 };
             self.held.take().map_or(Ok(()), |pts| self.replay.encode(&[], pts, hint, sink))
         }
         fn size(&self) -> (u32, u32) {

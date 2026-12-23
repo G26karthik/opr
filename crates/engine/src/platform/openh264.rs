@@ -203,7 +203,7 @@ mod tests {
         for (i, &(key, qp)) in hints.iter().enumerate() {
             let pts = i as i64 * 33_333_333;
             encoder
-                .encode(&picture(w, h, i as u32), pts, FrameHint { key, qp }, &mut |p| {
+                .encode(&picture(w, h, i as u32), pts, FrameHint { key, qp, camera: 0 }, &mut |p| {
                     packets.push(p);
                     Ok(())
                 })

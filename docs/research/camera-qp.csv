@@ -1,0 +1,11 @@
+strategy,camera_only_steps,region_delta,encoder,bytes,screen_psnr,camera_psnr,camera_psnr_std,camera_psnr_max_step,ms_frame
+neither,0,none,NVENC,10634800,42.05,40.31,0.364,2.00,8.28
+camera-only +4,4,none,NVENC,9187457,41.99,39.75,0.239,2.58,8.74
+region -6 when raised,0,flat,NVENC,13402946,42.05,40.99,0.700,3.12,8.36
+both (dev 09f5338),4,flat,NVENC,16781147,42.00,41.62,0.508,3.04,6.35
+delta to base+4 when raised,4,match,NVENC,9190686,41.99,39.76,0.202,2.00,6.35
+delta to base+4 always (kept),4,always,NVENC,9040580,41.99,39.75,0.060,0.66,6.28
+kept (final code),4,always,NVENC,9040580,41.99,39.75,0.060,0.66,6.93
+neither,0,none,AMD,9361162,41.92,40.05,0.248,1.88,2.53
+camera-only +4,4,none,AMD,7553902,41.81,39.58,0.221,1.88,2.24
+kept (final code; AMD takes no region),4,none,AMD,7552812,41.81,39.58,0.221,1.88,2.51

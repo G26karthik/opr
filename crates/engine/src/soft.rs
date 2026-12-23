@@ -707,7 +707,7 @@ mod tests {
         // A fallback (DMA-BUF to memory) opens this path mid-recording: until the new stream
         // delivers, encoding would show an empty canvas instead of keeping the last frame.
         let mut path = SoftwarePath::new(Later(None), Pictures(Vec::new()), 8, 8);
-        let hint = FrameHint { key: false, qp: 24 };
+        let hint = FrameHint { key: false, qp: 24, camera: 0 };
         assert!(path.update().unwrap().is_none());
         path.encode(&[], 0, hint, &mut |_| Ok(())).unwrap();
         assert!(path.encoder.0.is_empty(), "a blank picture was encoded");

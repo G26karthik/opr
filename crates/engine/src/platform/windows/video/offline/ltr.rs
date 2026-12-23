@@ -235,7 +235,7 @@ fn run(vendor: u32, v: &Variant, dir: &str) -> std::result::Result<Report, Strin
             let slots = if v.any { (1 << v.slots) - 1 } else { 1 << (segment % 2) };
             put(&codec, &CODECAPI_AVEncVideoUseLTRFrame, slots | 1 << 16)?;
         }
-        let hint = FrameHint { key: i == 0 || key_at == Some(i), qp: QP };
+        let hint = FrameHint { key: i == 0 || key_at == Some(i), qp: QP, camera: 0 };
         hw.encoder.submit(i as i64 * 1_000_000_000 / 30, hint, &mut sink).map_err(|e| e.to_string())?;
     }
     hw.finish(&mut sink).map_err(|e| e.to_string())?;

@@ -11,7 +11,7 @@
 //! Two things come from `Nv12Encoder::scene`: long-term references (pictures the screen returns to are
 //! marked and predicted from, see `refs`; "LTR per picture" mode, queried with
 //! `NV_ENC_CAPS_NUM_MAX_LTR_FRAMES`) and a quantiser delta over the camera rectangle (`qpDeltaMap`, one
-//! signed byte per macroblock, applied only while the scheduler has raised the QP above its base).
+//! signed byte per macroblock, the delta the scheduler asks for in `FrameHint::camera`).
 
 use crate::{
     Error, Result,
@@ -59,8 +59,6 @@ const H264_FLAG_REPEAT_SPSPPS: u32 = 1 << 12;
 const H264_FLAG_ENABLE_LTR: u32 = 1 << 14;
 const CAP_NUM_MAX_LTR_FRAMES: u32 = 40;
 const QP_MAP_DELTA: u32 = 2;
-/// Quantiser change of the macroblocks under the camera while the QP is raised.
-const CAMERA_DELTA: i8 = -6;
 /// Words of `CodecConfig::rest` (byte offset in `NV_ENC_CONFIG_H264` minus 12, over 4): maxNumRefFrames
 /// at byte 60, ltrNumFrames at 184, ltrTrustMode at 188.
 const H264_MAX_REF_FRAMES: usize = 12;
@@ -521,11 +519,7 @@ pub struct Nvenc {
     /// From `scene`, for the next picture.
     change: Option<Change>,
     camera: Option<Rect>,
-    /// The lowest QP asked for so far: the scheduler's base, which the camera delta is measured from.
-    // shortcut: the base is learned, not told (a recording that starts on a raised QP counts that as base
-    // until a lower one comes); upgrade when `FrameHint` carries the base.
-    base_qp: u8,
-    /// `qpMapMode` is delta and every picture carries `map`; switched on with the first camera.
+    /// `qpMapMode` is delta and every picture carries `map`; switched on with the first camera delta.
     map_on: bool,
     map_failed: bool,
     map: Vec<i8>,
@@ -550,7 +544,6 @@ impl Nvenc {
             ltr: None,
             change: None,
             camera: None,
-            base_qp: u8::MAX,
             map_on: false,
             map_failed: false,
             map: Vec::new(),
@@ -716,7 +709,6 @@ impl Nvenc {
         let ltr = self.ltr.take();
         let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
         self.ltr = ltr;
-        self.base_qp = u8::MAX;
         self.frame = 0;
         if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
     }
@@ -793,11 +785,9 @@ impl Nv12Encoder for Nvenc {
         }
         let _current = self.current()?;
         let (change, camera) = (self.change.take(), self.camera);
-        self.base_qp = self.base_qp.min(hint.qp);
-        let raised = hint.qp > self.base_qp;
-        // The delta map is switched on with the first raised QP of a recording that has a camera; a
+        // The delta map is switched on with the first camera delta of a recording that has a camera; a
         // recording without one never changes mode.
-        let enable_map = raised && camera.is_some() && !self.map_on && !self.map_failed;
+        let enable_map = hint.camera != 0 && camera.is_some() && !self.map_on && !self.map_failed;
         if hint.qp != self.qp || enable_map {
             self.set_qp(hint.qp);
             if enable_map {
@@ -820,8 +810,7 @@ impl Nv12Encoder for Nvenc {
             self.check(status, "Changing the quantiser")?;
         }
         if self.map_on {
-            let rect = camera.filter(|_| raised);
-            delta_map(self.w, self.h, rect, CAMERA_DELTA, &mut self.map);
+            delta_map(self.w, self.h, camera.filter(|_| hint.camera != 0), hint.camera, &mut self.map);
         }
         let (w, h) = (self.w as usize, self.h as usize);
         let action = match self.ltr.as_mut() {
@@ -1057,7 +1046,7 @@ mod tests {
             let frame = picture(w, h, i);
             source.extend_from_slice(&frame.data);
             encoder
-                .encode(&frame, i as i64 * 33_333_333, FrameHint { key, qp }, &mut |p| {
+                .encode(&frame, i as i64 * 33_333_333, FrameHint { key, qp, camera: 0 }, &mut |p| {
                     stream.extend_from_slice(&p.data);
                     packets.push((p.pts, p.key, nal_types(&p.data)));
                     Ok(())
@@ -1196,7 +1185,7 @@ mod tests {
                     .encode(
                         &nv12(&luma),
                         i as i64 * 33_333_333,
-                        FrameHint { key: i == 0, qp: 26 + 4 * u8::from(wobble && i / 3 % 2 == 1) },
+                        FrameHint { key: i == 0, qp: 26 + 4 * u8::from(wobble && i / 3 % 2 == 1), camera: 0 },
                         &mut |p| {
                             sizes.push(p.data.len());
                             keys += usize::from(p.key);
@@ -1227,6 +1216,63 @@ mod tests {
             totals.push(sizes.iter().sum::<usize>());
         }
         assert!(totals[1] < totals[0] && totals[2] < totals[0], "long-term references should save bytes: {totals:?}");
+    }
+
+    /// The presenter clip of crates/bench/scripts/presenter.py (NV12 pictures on stdin, 30 a second) through the
+    /// scheduler and this encoder; writes the same files as the Windows offline harness.
+    #[test]
+    #[ignore = "physical NVIDIA hardware; driven by crates/bench/scripts/presenter.py"]
+    fn presenter() {
+        use std::io::Read;
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let numbers = |name: &str| -> Vec<u32> { var(name).split([',', 'x']).map(|n| n.parse().unwrap()).collect() };
+        let (size, r, out) = (numbers("OPR_OFFLINE_SIZE"), numbers("OPR_OFFLINE_CAMERA"), var("OPR_OFFLINE_OUT"));
+        let (w, h, fps) = (size[0], size[1], var("OPR_OFFLINE_FPS").parse::<u32>().unwrap());
+        let camera = Rect { x: r[0] as i32, y: r[1] as i32, w: r[2], h: r[3] };
+        let mut encoder = Nvenc::new(w, h, fps).expect("NVENC");
+        let mut scheduler = crate::schedule::Scheduler::new(crate::platform::Quality::Automatic, (w, h), fps);
+        let (mut now, mut last) = (Nv12::new(w, h), Vec::new());
+        let (mut stream, mut rows, mut spent) = (Vec::new(), Vec::new(), std::time::Duration::ZERO);
+        let mut stdin = std::io::stdin().lock();
+        for tick in 0.. {
+            if stdin.read_exact(&mut now.data).is_err() {
+                break;
+            }
+            // Luma tells what changed, inside and outside the camera rectangle.
+            let (mut inside, mut outside) = (false, last.is_empty());
+            for (i, (a, b)) in now.data.iter().zip(&last).enumerate().take((w * h) as usize) {
+                if a != b {
+                    let (x, y) = ((i as u32 % w) as i32 - camera.x, (i as u32 / w) as i32 - camera.y);
+                    if (0..camera.w as i32).contains(&x) && (0..camera.h as i32).contains(&y) {
+                        inside = true;
+                    } else {
+                        outside = true;
+                    }
+                }
+            }
+            last.clone_from(&now.data);
+            let pts = tick * 1_000_000_000 / i64::from(fps);
+            let change = outside.then_some(Change::WHOLE);
+            if let Some(hint) = scheduler.tick(pts, change, inside) {
+                encoder.scene(change, Some(camera));
+                let mut bytes = 0;
+                let start = std::time::Instant::now();
+                encoder
+                    .encode(&now, pts, hint, &mut |p| {
+                        bytes += p.data.len();
+                        stream.extend_from_slice(&p.data);
+                        Ok(())
+                    })
+                    .unwrap();
+                spent += start.elapsed();
+                scheduler.spent(bytes);
+                rows.push(format!("{pts},{bytes},{},{}", u8::from(hint.key), hint.qp));
+            }
+        }
+        let ms = spent.as_secs_f64() * 1000.0 / rows.len() as f64;
+        println!("NVENC: {} frames, {} bytes, {ms:.2} ms per frame", rows.len(), stream.len());
+        std::fs::write(format!("{out}.h264"), stream).unwrap();
+        std::fs::write(format!("{out}.csv"), format!("pts,bytes,key,qp\n{}\n", rows.join("\n"))).unwrap();
     }
 
     /// A scrolling text picture at a raised QP: the camera rectangle against an equal rectangle elsewhere,
@@ -1260,7 +1306,8 @@ mod tests {
             let (mut bytes, mut stream) = (0, Vec::new());
             for i in 0..40 {
                 encoder.scene(Some(Change::WHOLE), with_map.then_some(camera));
-                let hint = FrameHint { key: i == 0, qp: if i < 10 { 24 } else { 36 } };
+                let hint =
+                    FrameHint { key: i == 0, qp: if i < 10 { 24 } else { 36 }, camera: if i < 10 { 0 } else { -6 } };
                 encoder
                     .encode(&nv12(&shown(i)), i as i64 * 33_333_333, hint, &mut |p| {
                         if i >= 10 {

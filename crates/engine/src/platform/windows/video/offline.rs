@@ -81,6 +81,30 @@ struct Hardware {
     /// The picture before the last one, to measure what changed, and the change not yet encoded.
     previous: Vec<u8>,
     change: Option<Change>,
+    /// The camera rectangle of a presenter clip (OPR_OFFLINE_CAMERA=x,y,w,h), drawn into the pictures already.
+    camera: Option<Rect>,
+}
+
+fn camera_from_env() -> Option<Rect> {
+    let v = std::env::var("OPR_OFFLINE_CAMERA").ok()?;
+    let n: Vec<u32> = v.split(',').map(|n| n.parse().expect("x,y,w,h")).collect();
+    Some(Rect { x: n[0] as i32, y: n[1] as i32, w: n[2], h: n[3] })
+}
+
+/// Whether two pictures of `SIZE` differ inside and outside `r`.
+fn differs(a: &[u8], b: &[u8], r: Rect) -> (bool, bool) {
+    let (mut inside, mut outside) = (false, false);
+    let row = SIZE.0 as usize * 4;
+    for (y, (a, b)) in a.chunks_exact(row).zip(b.chunks_exact(row)).enumerate() {
+        if (r.y as usize..r.y as usize + r.h as usize).contains(&y) {
+            let (from, to) = (r.x as usize * 4, (r.x as usize + r.w as usize) * 4);
+            inside |= a[from..to] != b[from..to];
+            outside |= a[..from] != b[..from] || a[to..] != b[to..];
+        } else {
+            outside |= a != b;
+        }
+    }
+    (inside, outside)
 }
 
 /// Share of the 32x32 tiles that differ between two pictures of `SIZE`.
@@ -117,6 +141,7 @@ impl VideoPath for Hardware {
         let target = self.encoder.acquire(&mut *sink)?;
         self.composer.render(&self.screen, self.fresh, layers, target)?;
         self.fresh = false;
+        self.encoder.camera(self.camera);
         self.encoder.retain(&self.gpu, &self.screen, self.change.take(), hint.key);
         self.encoder.submit(pts, hint, sink)
     }
@@ -158,7 +183,17 @@ fn hardware_with(vendor: u32, pending: Pending, codec: VideoCodec, setup: &dyn F
     let mut srv = None;
     unsafe { gpu.dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.unwrap();
     let screen = capture::Screen::whole(tex, srv, *SIZE);
-    Hardware { encoder, composer, screen, gpu, pending, fresh: true, previous: Vec::new(), change: None }
+    Hardware {
+        encoder,
+        composer,
+        screen,
+        gpu,
+        pending,
+        fresh: true,
+        previous: Vec::new(),
+        change: None,
+        camera: camera_from_env(),
+    }
 }
 
 #[test]
@@ -199,6 +234,7 @@ fn offline() {
         (vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize], vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize]);
     let mut spent_encoding = Duration::ZERO;
     let mut stdin = std::io::stdin().lock();
+    let rect = camera_from_env();
     for tick in 0.. {
         if stdin.read_exact(&mut now_picture).is_err() {
             break;
@@ -208,9 +244,15 @@ fn offline() {
             *pending.borrow_mut() = Some(now_picture.clone());
             std::mem::swap(&mut now_picture, &mut last_picture);
         }
-        let change = path.update().unwrap();
+        let mut change = path.update().unwrap();
+        // With a camera, what changed inside its rectangle is the camera's and the rest the screen's.
+        let mut camera = false;
+        if let Some(rect) = rect.filter(|_| changed && tick > 0) {
+            let (inside, outside) = differs(&now_picture, &last_picture, rect);
+            (camera, change) = (inside, change.filter(|_| outside));
+        }
         let pts = tick * 1_000_000_000 / i64::from(*FPS);
-        if let Some(hint) = scheduler.tick(pts, change, false) {
+        if let Some(hint) = scheduler.tick(pts, change, camera) {
             let start = Instant::now();
             path.encode(&[], pts, hint, &mut sink).unwrap();
             spent_encoding += start.elapsed();
@@ -284,7 +326,7 @@ fn the_quantiser_changes_the_size() {
             Ok(())
         };
         for (i, qp) in [16u8, 40].into_iter().enumerate() {
-            path.encode(&[], i as i64 * 33_333_333, FrameHint { key: true, qp }, &mut sink).unwrap();
+            path.encode(&[], i as i64 * 33_333_333, FrameHint { key: true, qp, camera: 0 }, &mut sink).unwrap();
         }
         path.finish(&mut sink).unwrap();
         let name = path.name();
