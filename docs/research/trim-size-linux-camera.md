@@ -29,6 +29,11 @@ AV1: keep the key-frame cut.
 **Next experiment:** encode two separate short streams per hardware encoder (AMD, NVIDIA, later Intel and Apple) with
 the offline harness and compare their SPS/PPS bytes. Only if they match is the simple join worth building.
 
+**Result (2026-12-23, offline harness, 640x360 at 30, Automatic, two sessions with different content):** AMD 780M H.264
+gives byte-identical SPS and PPS in both sessions (`6764041e...03c8`, `68ee3c80`). NVIDIA could not be measured: its
+encoder did not open (another process was probably using the GPU). Next: NVIDIA, then build the head re-encode for
+Windows behind the existing Cut, falling back to today's cut when the parameter sets differ.
+
 ## A file under N MB
 
 While recording the length is unknown, so no size can be promised; the live size can be shown. After recording:
