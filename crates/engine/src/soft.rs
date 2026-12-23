@@ -355,6 +355,10 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
         self.canvas.size()
     }
 
+    fn warning(&self) -> Option<&'static str> {
+        self.capture.warning()
+    }
+
     fn name(&self) -> String {
         let name = format!("{}, CPU, {}", self.capture.name(), self.encoder.name());
         if self.why.is_empty() { name } else { format!("{name} (the hardware encoder failed: {})", self.why) }

@@ -291,6 +291,10 @@ impl VideoPath for Pipeline {
         self.scale
     }
 
+    fn warning(&self) -> Option<&'static str> {
+        self.capture.warning()
+    }
+
     fn set_view(&mut self, view: crate::zoom::View) -> bool {
         self.composer.set_view(view);
         true

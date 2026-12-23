@@ -116,6 +116,7 @@ enum Topic {
     Other,
     Microphone,
     Camera,
+    Picture,
     Slept,
     /// Why the recording ended by itself.
     End,
@@ -759,6 +760,9 @@ impl VideoLoop<'_> {
                 thread::sleep(Duration::from_nanos(wait as u64));
                 wait = step / POLLS;
                 changed = merge(changed, path.update()?);
+                if let Some(text) = path.warning() {
+                    shared.warn_as(Topic::Picture, text);
+                }
                 if let Some(camera) = &self.camera {
                     let (version, layout) = &*lock(&shared.layout);
                     let moved = *version != layout_version;

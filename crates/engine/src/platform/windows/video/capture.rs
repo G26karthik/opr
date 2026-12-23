@@ -138,6 +138,8 @@ pub(super) struct Capture {
     pool_size: SizeInt32,
     /// The part of the frame to keep; `None` is all of it.
     crop: Option<Rect>,
+    /// The display changed size under an area recording.
+    moved: bool,
     /// The screen is read on the CPU.
     cpu: bool,
     /// The frame whose surface is the screen, kept (open) until a newer one replaces it: a static screen
@@ -236,7 +238,14 @@ impl Capture {
             whole: true,
             dirty: Vec::new(),
             refresh_at: 0,
+            moved: false,
         })
+    }
+
+    /// Set once the display changed under an area recording.
+    pub fn warning(&self) -> Option<&'static str> {
+        let text = "The display changed, so the recorded area may be wrong. Stop and choose the area again.";
+        self.moved.then_some(text)
     }
 
     /// Remembers what `frame` changed; a frame that reports no regions changed all of it.
@@ -290,6 +299,8 @@ impl Capture {
             return Ok(None);
         }
         if (content.Width, content.Height) != (self.pool_size.Width, self.pool_size.Height) {
+            let (was, now) = ((self.pool_size.Width, self.pool_size.Height), (content.Width, content.Height));
+            self.moved |= area_outdated(self.crop, self.window.is_some(), was, now);
             self.pool
                 .Recreate(&self.d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, content)
                 .map_err(&err)?;
@@ -426,5 +437,25 @@ impl Drop for Capture {
             let _ = done.send(());
         });
         let _ = closed.recv_timeout(std::time::Duration::from_secs(2));
+    }
+}
+
+/// Whether an area recording's display changed its size: the area keeps its pixels and may now show something else.
+fn area_outdated(area: Option<Rect>, window: bool, was: (i32, i32), now: (i32, i32)) -> bool {
+    area.is_some() && !window && was != now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_area_on_a_display_that_changed_size_is_outdated() {
+        let area = Some(Rect { x: 0, y: 0, w: 640, h: 480 });
+        let (before, after) = ((2560, 1440), (1920, 1080));
+        assert!(area_outdated(area, false, before, after));
+        assert!(!area_outdated(area, false, before, before));
+        assert!(!area_outdated(None, false, before, after), "a whole display follows its size");
+        assert!(!area_outdated(area, true, before, after), "a window changes size all the time");
     }
 }

@@ -154,6 +154,11 @@ pub trait VideoPath {
         1.0
     }
 
+    /// Something about the picture that the person recording should know; asked after every `update`.
+    fn warning(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Shows only `view` of the screen from the next picture; true if this path can.
     // shortcut: only the Windows GPU path crops; add a crop to the CPU, Linux and macOS paths when wanted.
     fn set_view(&mut self, _view: crate::zoom::View) -> bool {
@@ -242,6 +247,10 @@ pub trait CpuCapture {
     /// Lends the newest frame, if there is one since the last call. Never blocks.
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool>;
     fn name(&self) -> String;
+    /// As [`VideoPath::warning`].
+    fn warning(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// An encoder fed from system memory, for `SoftwarePath`.

@@ -41,6 +41,8 @@ struct Replay {
     lost: bool,
     /// From this frame on the stream has other parameters.
     other_format_at: u32,
+    /// What the path says about its picture.
+    warns: Option<&'static str>,
     /// How often `finish` was called, on all paths that share it.
     finished: Arc<AtomicU32>,
     /// The number of layers in the last picture.
@@ -81,6 +83,10 @@ impl VideoPath for Replay {
         (64, 64)
     }
 
+    fn warning(&self) -> Option<&'static str> {
+        self.warns
+    }
+
     fn name(&self) -> String {
         "replay".into()
     }
@@ -95,6 +101,7 @@ fn replay() -> Replay {
         closes: false,
         lost: false,
         other_format_at: u32::MAX,
+        warns: None,
         finished: Arc::default(),
         layers: Arc::default(),
         first_encode: Arc::default(),
@@ -427,6 +434,15 @@ fn a_changed_video_format_continues_in_a_second_file() {
     if let (Some(first), Some(second)) = (probe(&recording.files[0], "v"), probe(&recording.files[1], "v")) {
         assert!(first.1 == 8 && close(first.0 + second.0, duration, 0.1), "{first:?} {second:?} {duration}");
     }
+}
+
+#[test]
+fn what_the_capture_warns_about_reaches_the_user() {
+    let path = output("warns");
+    let video = || Ok(Box::new(Replay { warns: Some("the display changed"), ..replay() }) as _);
+    let recorder = Recorder::start(config(&path, Box::new(video))).unwrap();
+    wait_for(|| recorder.status().warning.is_some());
+    assert_eq!(recorder.stop().unwrap().warning.as_deref(), Some("the display changed"));
 }
 
 #[test]

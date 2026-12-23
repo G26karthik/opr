@@ -48,6 +48,10 @@ impl CpuCapture for WgcCpu {
         Ok(true)
     }
 
+    fn warning(&self) -> Option<&'static str> {
+        self.capture.warning()
+    }
+
     fn name(&self) -> String {
         "WGC".into()
     }
