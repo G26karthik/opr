@@ -69,7 +69,10 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     let size = output_size(source, request.quality, request.resolution, true, VideoCodec::H264);
     let (capture, encoder) = both(
         || cpu::WgcCpu::open(target, item, crop, request.cursor, request.fps),
-        || cpu::SoftMft::open(size, request.fps),
+        || {
+            let fps = request.fps;
+            cpu::Threaded::open(move || cpu::SoftMft::open(size, fps))
+        },
     );
     let capture = capture?;
     let encoder = encoder.map_err(|e| match &failure {

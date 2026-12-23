@@ -2,16 +2,21 @@
 //! Microsoft software encoder takes it. It needs no GPU; WARP only gives Windows.Graphics.Capture a device.
 
 use super::{
+    super::init_com,
     capture::{Capture, Item},
     device::{Gpu, fail},
     encode::Encoder,
 };
 use crate::{
-    Result,
+    Error, Result,
     frame::{FrameView, Nv12, PixelFormat, Rect},
-    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec},
+    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPacket},
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 use windows::{
     Graphics::Capture::GraphicsCaptureItem,
     Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE},
@@ -112,6 +117,92 @@ impl SoftMft {
     }
 }
 
+/// An encoder on a thread of its own, so that reading and converting the next picture overlaps the encode:
+/// one after another they do not fit into a frame at 60 a second. One picture waits at most, a caller faster
+/// than the encoder blocks, and packets come back in order at a later call.
+pub(super) struct Threaded {
+    pictures: Option<SyncSender<(Nv12, i64, FrameHint)>>,
+    packets: Receiver<Result<VideoPacket>>,
+    /// Buffers of encoded pictures, for the next ones.
+    spare: Receiver<Nv12>,
+    worker: Option<JoinHandle<()>>,
+    name: String,
+}
+
+impl Threaded {
+    /// Runs `open` and the encoder it gives on the new thread.
+    pub fn open<E: Nv12Encoder>(open: impl FnOnce() -> Result<E> + Send + 'static) -> Result<Self> {
+        let (pictures, work) = sync_channel::<(Nv12, i64, FrameHint)>(1);
+        let (done, packets) = channel();
+        let (used, spare) = channel();
+        let (ready, opened) = channel();
+        let worker = thread::spawn(move || {
+            init_com();
+            let mut encoder = match open() {
+                Ok(encoder) => encoder,
+                Err(e) => return drop(ready.send(Err(e))),
+            };
+            let _ = ready.send(Ok(encoder.name()));
+            let mut sink = |p| {
+                let _ = done.send(Ok(p));
+                Ok(())
+            };
+            let run = || -> Result<()> {
+                for (picture, pts, hint) in work {
+                    encoder.encode(&picture, pts, hint, &mut sink)?;
+                    let _ = used.send(picture);
+                }
+                encoder.finish(&mut sink)
+            };
+            if let Err(e) = run() {
+                let _ = done.send(Err(e));
+            }
+        });
+        let name = opened.recv().map_err(|_| stopped())??;
+        Ok(Self { pictures: Some(pictures), packets, spare, worker: Some(worker), name })
+    }
+}
+
+fn stopped() -> Error {
+    Error::platform("Encoding video", "the encoder thread stopped")
+}
+
+impl Nv12Encoder for Threaded {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        let mut picture = self.spare.try_recv().unwrap_or_else(|_| Nv12::new(frame.w, frame.h));
+        picture.data.clone_from(&frame.data);
+        let sent = self.pictures.as_ref().is_some_and(|p| p.send((picture, pts, hint)).is_ok());
+        for packet in self.packets.try_iter() {
+            sink(packet?)?;
+        }
+        if sent { Ok(()) } else { Err(stopped()) }
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.pictures = None; // the thread encodes what waits, drains the encoder and ends
+        for packet in self.packets.iter() {
+            sink(packet?)?;
+        }
+        match self.worker.take().map(JoinHandle::join) {
+            Some(Err(_)) => Err(stopped()),
+            _ => Ok(()),
+        }
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+impl Drop for Threaded {
+    fn drop(&mut self) {
+        self.pictures = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 impl Nv12Encoder for SoftMft {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         let begin = Instant::now();
@@ -140,6 +231,92 @@ impl Nv12Encoder for SoftMft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    /// Returns a packet per picture, with its pts and first byte, one picture late like a real encoder.
+    struct Slow {
+        gate: mpsc::Receiver<()>,
+        taken: Arc<Mutex<Vec<i64>>>,
+        held: Option<VideoPacket>,
+    }
+
+    impl Nv12Encoder for Slow {
+        fn encode(&mut self, frame: &Nv12, pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+            let _ = self.gate.recv();
+            if pts == 99 {
+                return Err(Error::Unsupported("broken".into()));
+            }
+            self.taken.lock().unwrap().push(pts);
+            match self.held.replace(VideoPacket { pts, key: false, data: vec![frame.data[0]] }) {
+                Some(p) => sink(p),
+                None => Ok(()),
+            }
+        }
+        fn finish(&mut self, sink: PacketSink) -> Result<()> {
+            self.held.take().map_or(Ok(()), sink)
+        }
+        fn name(&self) -> String {
+            "slow".into()
+        }
+    }
+
+    fn slow() -> (Threaded, mpsc::Sender<()>, Arc<Mutex<Vec<i64>>>) {
+        let (open, gate) = mpsc::channel();
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let inner = taken.clone();
+        let encoder = Threaded::open(move || Ok(Slow { gate, taken: inner, held: None })).unwrap();
+        (encoder, open, taken)
+    }
+
+    const HINT: FrameHint = FrameHint { key: false, qp: 30, camera: 0 };
+
+    #[test]
+    fn packets_of_an_encoder_on_its_own_thread_keep_their_order_times_and_pictures() {
+        let (mut encoder, open, _) = slow();
+        assert_eq!(encoder.name(), "slow");
+        let mut got = Vec::new();
+        let mut sink = |p: VideoPacket| {
+            got.push((p.pts, p.data[0]));
+            Ok(())
+        };
+        let mut frame = Nv12::new(2, 2);
+        for i in 0..20u8 {
+            frame.data[0] = i; // the caller reuses its picture at once
+            open.send(()).unwrap();
+            encoder.encode(&frame, i.into(), HINT, &mut sink).unwrap();
+        }
+        encoder.finish(&mut sink).unwrap();
+        assert_eq!(got, (0..20u8).map(|i| (i.into(), i)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_one_picture_waits_for_a_busy_encoder() {
+        let (mut encoder, open, taken) = slow();
+        let (sent, count) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            for i in 0..5 {
+                encoder.encode(&Nv12::new(2, 2), i, HINT, &mut |_| Ok(())).unwrap();
+                sent.send(()).unwrap();
+            }
+            encoder.finish(&mut |_| Ok(())).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        // One inside the encoder and one waiting; the third call blocks.
+        assert_eq!(count.try_iter().count(), 2);
+        drop(open);
+        caller.join().unwrap();
+        assert_eq!(*taken.lock().unwrap(), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_failure_on_the_encoder_thread_reaches_the_caller() {
+        let (mut encoder, open, _) = slow();
+        drop(open);
+        let mut sink = |_| Ok(());
+        let failed = (99..109).find_map(|i| encoder.encode(&Nv12::new(2, 2), i, HINT, &mut sink).err());
+        let error = failed.or_else(|| encoder.finish(&mut sink).err()).expect("the error");
+        assert!(error.to_string().contains("broken"), "{error}");
+    }
     use crate::{
         mp4::{Mp4Writer, VideoTrack},
         testing::tool,
