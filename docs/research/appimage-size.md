@@ -34,8 +34,10 @@ Built as CI does (`cargo zigbuild`, glibc 2.35, fat LTO, one codegen unit, `pani
 ## Options measured
 
 Same b0f204c binary unless said. Start time: exec of the AppImage (real FUSE mount) to its window being viewable,
-under Xvfb in WSL, warm page cache, median; other work was running (load about 3.5), so differences under about
-20 ms are noise. "-" means not timed.
+under Xvfb in WSL, warm page cache, median; other work was running (load 2.5 to 6), so differences under about
+20 ms are noise. "-" means not timed. The table's times were taken on a virtual display shared with another process
+(an Xvfb already held :99). The deciding three were repeated on a private one (`unshare -Urmn`, `Xvfb -nolock`,
+about 19 runs each): **128K 510 ms, 512K 532 ms, 1M 566 ms.**
 
 | Packaging / binary | AppImage, B | Start, ms |
 |---|---|---|
@@ -63,7 +65,8 @@ The "z" row with 128K blocks was 582 ms in one 9-run test (rc 588): no visible s
 
 ## Risks and what was not checked
 
-- 512K blocks: each first touch reads and unpacks more. Cold-cache start on a slow disk was not measured (needs
+- 512K blocks: start-up measured between 6 ms faster and 22 ms (4%) slower than 128K across four runs; 256K
+  (6,281,720 B) is the fallback if that matters. Each first touch reads and unpacks more. Cold-cache start on a slow disk was not measured (needs
   root to drop caches). Memory of the runtime's FUSE process was not measured.
 - Packed with the local appimagetool (continuous build 296), not the pinned 1.9.1 CI uses; check the block size of
   the next CI artifact with `unsquashfs -s -o $(./X.AppImage --appimage-offset) X.AppImage`.

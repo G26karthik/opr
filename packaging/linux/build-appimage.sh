@@ -38,8 +38,8 @@ chmod +x "$appdir/AppRun"
 
 mkdir -p "$out"
 # --appimage-extract-and-run: appimagetool itself runs without FUSE, which CI runners lack.
-# zstd level 19 and 512K blocks: 307,200 B smaller for x86_64 than 128K blocks, start-up within measurement noise;
-# 1M blocks save 119K more but started about 38 ms later. The runtime mounts only zlib and zstd, not xz.
+# zstd level 19 and 512K blocks: 307,200 B smaller for x86_64 than 128K blocks, start-up about the same
+# (+22 ms in the worst run); 1M blocks save 119K more but started 40 to 55 ms later. The runtime mounts only zlib and zstd, not xz.
 # docs/research/appimage-size.md.
 ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run --mksquashfs-opt=-Xcompression-level --mksquashfs-opt=19 \
   --mksquashfs-opt=-b --mksquashfs-opt=512K \
