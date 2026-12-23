@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -904,12 +904,15 @@ struct Blackout {
     camera: Arc<dyn Camera>,
     hidden: AtomicBool,
     black: Arc<CameraFrame>,
+    /// When the newest picture handed out was taken.
+    taken: AtomicI64,
 }
 
 impl Camera for Blackout {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
         let (version, picture) = self.camera.latest()?;
         let hidden = self.hidden.load(Relaxed);
+        self.taken.store(picture.at, Relaxed);
         Some((version << 1 | hidden as u64, if hidden { self.black.clone() } else { picture }))
     }
 }
@@ -938,6 +941,7 @@ fn write_camera(
     let encoder = open_encoder((w, h))?;
     *lock(&shared.camera_backend) = encoder.name();
     let black = Arc::new(CameraFrame {
+        at: 0,
         format: PixelFormat::Bgra,
         color: Default::default(),
         w,
@@ -945,7 +949,7 @@ fn write_camera(
         stride: w as usize * 4,
         data: vec![0; w as usize * h as usize * 4],
     });
-    let camera = Arc::new(Blackout { camera, hidden: AtomicBool::new(false), black });
+    let camera = Arc::new(Blackout { camera, hidden: AtomicBool::new(false), black, taken: AtomicI64::new(0) });
     let mut video = SoftwarePath::new(CameraFeed::new(camera.clone(), (w, h)), encoder, w, h);
     let track = VideoTrack { w, h, codec: video.codec() };
     let mut mp4 = None;
@@ -966,6 +970,9 @@ fn write_camera(
     let mut scheduler = Scheduler::camera_file(quality, (w, h), fps);
     let (mut changed, mut last, mut wait) = (None, i64::MIN, 0);
     let mut resumed = false;
+    // How old the picture on show was when it was taken up: the file is written that far behind the clock, so
+    // that its frames are stamped when they were taken, not when they arrived.
+    let mut lag = 0;
     let (mut check_space_at, mut picture_at, mut silent) = (0, platform::now(), false);
     let mut run = || -> Result<()> {
         while !shared.stop.load(Relaxed) {
@@ -987,13 +994,15 @@ fn write_camera(
                     shared.unwarn(Topic::Camera);
                 }
                 (picture_at, silent) = (now, false);
+                lag = (platform::now() - camera.taken.load(Relaxed)).max(0);
             } else if !silent && now - picture_at > CAMERA_SILENCE {
                 silent = true; // once per interruption
                 let why = "no pictures arrive (unplugged or used by another application); the file continues when they return";
                 shared.warn_as(Topic::Camera, Error::platform("The camera", why).to_string());
             }
             changed = merge(changed, picture);
-            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
+            // A picture taken before the clock began starts the file.
+            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten().map(|t| (t - lag).max(0)) else {
                 resumed = true;
                 continue;
             };
@@ -1506,6 +1515,7 @@ mod tests {
 
     fn picture() -> Arc<CameraFrame> {
         Arc::new(CameraFrame {
+            at: platform::now(),
             format: PixelFormat::Bgra,
             color: Default::default(),
             w: 16,
@@ -1598,6 +1608,33 @@ mod tests {
         assert!(join_within(hung, Duration::from_millis(200)).is_none());
         assert!(begin.elapsed() < Duration::from_secs(2));
         assert_eq!(join_within(thread::spawn(|| 7), Duration::from_secs(5)).unwrap().unwrap(), 7);
+    }
+
+    /// A webcam's picture arrives well after it was taken; the file says when it was taken.
+    #[test]
+    fn the_camera_file_carries_capture_times() {
+        const LATE: i64 = 150_000_000;
+        let run = run("capture-times", usize::MAX, |_| None);
+        let mut taken = Vec::new();
+        for _ in 0..8 {
+            thread::sleep(Duration::from_millis(100));
+            let at = platform::now() - LATE;
+            let mut late = picture();
+            Arc::get_mut(&mut late).unwrap().at = at;
+            taken.extend(lock(&run.shared.timeline).as_ref().unwrap().media_time(at));
+            run.camera.0.publish(late);
+        }
+        thread::sleep(Duration::from_millis(100));
+        run.shared.stop.store(true, Relaxed);
+        run.thread.join().unwrap();
+        let times = lock(&run.times).clone();
+        // Frames at the very start show pictures taken before the clock began.
+        let later: Vec<i64> = times.into_iter().filter(|&t| t > 20_000_000).collect();
+        assert!(later.len() >= 6, "{later:?}");
+        for t in later {
+            assert!(taken.iter().any(|&c| (t - c).abs() < 20_000_000), "{t} is none of {taken:?}");
+        }
+        let _ = fs::remove_dir_all(run.path.parent().unwrap());
     }
 
     #[test]

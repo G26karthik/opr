@@ -529,6 +529,7 @@ mod bench {
                 let (w, h) = (CAM.0 as u32, CAM.1 as u32);
                 let stride = CAM.0 * 2;
                 pool.push(Arc::new(CameraFrame {
+                    at: 0,
                     format: PixelFormat::Yuy2,
                     color: Default::default(),
                     w,

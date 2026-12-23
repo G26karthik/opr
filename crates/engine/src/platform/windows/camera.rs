@@ -4,8 +4,8 @@ use super::{MediaFoundation, pack};
 use crate::{
     Error, Result,
     frame::{PixelFormat, Yuv},
-    platform::Device,
-    video::{Camera, CameraFrame, Latest},
+    platform::{Device, now},
+    video::{Camera, CameraFrame, Latest, capture_time},
 };
 use std::{
     ptr, slice,
@@ -143,6 +143,8 @@ struct Stream {
     source: IMFMediaSource,
     activate: IMFActivate,
     out: Output,
+    /// The last capture time taken from the device.
+    last: i64,
 }
 
 impl Stream {
@@ -152,7 +154,7 @@ impl Stream {
         let activate = choose(&ids, id).and_then(|i| devices.into_iter().nth(i)).ok_or(Error::DeviceLost("camera"))?;
         let source: IMFMediaSource = unsafe { activate.ActivateObject() }.map_err(to_error)?;
         match negotiate(&source) {
-            Ok((reader, out)) => Ok(Self { reader, source, activate, out }),
+            Ok((reader, out)) => Ok(Self { reader, source, activate, out, last: 0 }),
             Err(e) => {
                 let _ = unsafe { source.Shutdown() };
                 let _ = unsafe { activate.ShutdownObject() };
@@ -175,6 +177,13 @@ impl Reader for Stream {
             self.out = current(&self.reader).map_err(to_error)?;
         }
         let Some(sample) = sample else { return Ok(None) };
+        let arrival = now();
+        // Capture sources put the driver's time on the QPC clock into the attribute; the sample time usually
+        // counts from the start of streaming, which `capture_time` rejects. Both are in 100 ns.
+        let device = unsafe { sample.GetUINT64(&MFSampleExtension_DeviceTimestamp) }
+            .map(|t| t as i64)
+            .or_else(|_| unsafe { sample.GetSampleTime() });
+        let at = capture_time(device.ok().map(|t| t.saturating_mul(100)), arrival, &mut self.last);
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(to_error)?;
         let picture = Locked::new(&buffer, self.out.pitch).map_err(to_error)?;
 
@@ -187,7 +196,7 @@ impl Reader for Stream {
         };
         let i = free_frame(pool, &self.out, stride * rows);
         let frame = Arc::get_mut(&mut pool[i]).expect("free_frame returns a frame nobody else holds");
-        frame.color = self.out.color;
+        (frame.at, frame.color) = (at, self.out.color);
         for (row, out) in frame.data.chunks_exact_mut(stride).enumerate() {
             // SAFETY: both rows lie inside the locked buffer, which stays locked until `picture` drops.
             out.copy_from_slice(unsafe { picture.row(if row < h { row } else { luma_rows + row - h }, stride) });
@@ -230,6 +239,7 @@ fn free_frame(pool: &mut Vec<Arc<CameraFrame>>, out: &Output, len: usize) -> usi
     }
     let stride = if out.format == PixelFormat::Yuy2 { out.w as usize * 2 } else { out.w as usize };
     pool.push(Arc::new(CameraFrame {
+        at: 0,
         format: out.format,
         color: Default::default(),
         w: out.w,
@@ -496,6 +506,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
                 self.0 = self.0.checked_sub(1).ok_or(Error::DeviceLost("camera"))?;
                 let frame = CameraFrame {
+                    at: 0,
                     format: PixelFormat::Nv12,
                     color: Default::default(),
                     w: 2,

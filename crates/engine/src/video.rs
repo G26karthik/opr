@@ -174,6 +174,8 @@ pub trait Camera: Send + Sync {
 }
 
 pub struct CameraFrame {
+    /// When the picture was taken, on `platform::now`'s clock; see [`capture_time`].
+    pub at: i64,
     pub format: PixelFormat,
     pub color: Yuv,
     pub w: u32,
@@ -196,6 +198,14 @@ impl CameraFrame {
     }
 }
 
+/// The capture time of a camera picture: the device's stamp, already on `platform::now`'s clock, if it is not in
+/// the future, at most a second old and after the previous one that was used (`last`); else the arrival.
+pub(crate) fn capture_time(device: Option<i64>, arrival: i64, last: &mut i64) -> i64 {
+    let used = device.filter(|&d| d <= arrival && arrival - d <= 1_000_000_000 && d > *last);
+    *last = used.unwrap_or(*last);
+    used.unwrap_or(arrival)
+}
+
 /// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
 /// frames, so the pool stays at a handful and a steady stream allocates nothing.
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
@@ -208,7 +218,7 @@ pub(crate) fn free_frame(
 ) -> &mut Arc<CameraFrame> {
     pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
     let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
-        pool.push(Arc::new(CameraFrame { format, color: Default::default(), w, h, stride, data: Vec::new() }));
+        pool.push(Arc::new(CameraFrame { at: 0, format, color: Default::default(), w, h, stride, data: Vec::new() }));
         pool.len() - 1
     });
     &mut pool[i]
@@ -298,9 +308,42 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_stamp_is_used_only_when_it_is_plausible() {
+        const MS: i64 = 1_000_000;
+        let mut last = 0;
+        let mut at =
+            |device: Option<i64>, arrival: i64| capture_time(device.map(|d| d * MS), arrival * MS, &mut last) / MS;
+        assert_eq!(at(Some(900), 1000), 900);
+        assert_eq!(at(None, 1033), 1033, "no stamp");
+        assert_eq!(at(Some(1100), 1066), 1066, "from the future");
+        assert_eq!(at(Some(950), 1099), 950, "one unstamped picture must not disqualify the next");
+        assert_eq!(at(Some(950), 1900), 1900, "not after the last stamp used");
+        assert_eq!(at(Some(5), 2000), 2000, "another clock: more than a second old");
+        assert_eq!(at(Some(2040), 2070), 2040);
+    }
+
+    /// Prints how old each picture of the real camera is when it shows up. Ages of a few milliseconds mean the
+    /// device's stamp was not usable and the arrival stands in (docs/research/av-sync.md).
+    #[test]
+    #[ignore = "switches the real camera on"]
+    fn a_real_camera_stamps_its_pictures() {
+        let camera = crate::platform::open_camera("").unwrap();
+        let (mut seen, mut ages) = (0, Vec::new());
+        while ages.len() < 90 {
+            std::thread::sleep(Duration::from_millis(1));
+            if let Some((version, frame)) = camera.latest().filter(|l| l.0 != seen) {
+                seen = version;
+                ages.push((crate::platform::now() - frame.at) / 1_000_000);
+            }
+        }
+        println!("age of each picture on arrival, ms: {ages:?}");
+    }
+
+    #[test]
     fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {
         let frame = || {
             Arc::new(CameraFrame {
+                at: 0,
                 format: PixelFormat::Nv12,
                 color: Default::default(),
                 w: 2,

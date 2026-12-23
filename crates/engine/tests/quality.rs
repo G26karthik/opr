@@ -117,6 +117,7 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
                 .map(|_| {
                     let data: Vec<u8> = (0..w * h).flat_map(|_| noise.next().to_le_bytes()).collect();
                     Arc::new(CameraFrame {
+                        at: 0,
                         format: PixelFormat::Bgra,
                         color: Default::default(),
                         w,

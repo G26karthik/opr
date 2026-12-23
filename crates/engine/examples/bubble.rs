@@ -93,7 +93,15 @@ mod driver {
                 data.extend(if bar { [255, 255, 0, 255] } else { [255, 0, 255, 255] });
             }
         }
-        CameraFrame { format: PixelFormat::Bgra, color: Default::default(), w, h, stride: (w * 4) as usize, data }
+        CameraFrame {
+            at: 0,
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w,
+            h,
+            stride: (w * 4) as usize,
+            data,
+        }
     }
 
     impl Driver {

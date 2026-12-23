@@ -535,6 +535,7 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     let path = output("camera");
     let picture = || {
         Arc::new(CameraFrame {
+            at: platform::now(),
             format: PixelFormat::Bgra,
             color: Default::default(),
             w: 16,
@@ -573,6 +574,7 @@ fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
     let path = output("camera_file");
     let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
     camera.0.publish(Arc::new(CameraFrame {
+        at: platform::now(),
         format: PixelFormat::Bgra,
         color: Default::default(),
         w: 16,

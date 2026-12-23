@@ -623,7 +623,7 @@ mod tests {
         let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
         assert!(!feed.latest(&mut |_| panic!("nothing published yet")).unwrap());
         for (format, stride, data) in frames {
-            latest.publish(Arc::new(CameraFrame { format, color: Default::default(), w, h, stride, data }));
+            latest.publish(Arc::new(CameraFrame { at: 0, format, color: Default::default(), w, h, stride, data }));
             let mut seen = None;
             assert!(feed.latest(&mut |f| seen = Some((f.format, f.w, f.h, f.data.iter().all(|&v| v >= 254)))).unwrap());
             // YUV of the file's size is lent as NV12, BGRA as it is.
@@ -671,7 +671,15 @@ mod tests {
         let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (16, 16));
         for (color, yuv) in green() {
             let data = nv12_16x16(yuv);
-            latest.publish(Arc::new(CameraFrame { format: PixelFormat::Nv12, color, w: 16, h: 16, stride: 16, data }));
+            latest.publish(Arc::new(CameraFrame {
+                at: 0,
+                format: PixelFormat::Nv12,
+                color,
+                w: 16,
+                h: 16,
+                stride: 16,
+                data,
+            }));
             let mut seen = None;
             assert!(feed.latest(&mut |f| seen = Some((f.color, f.data.to_vec()))).unwrap());
             let (lent, data) = seen.unwrap();
@@ -696,6 +704,7 @@ mod tests {
         let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
         let data = [81, 90, 81, 240].repeat((w * h / 2) as usize);
         latest.publish(Arc::new(CameraFrame {
+            at: 0,
             format: PixelFormat::Yuy2,
             color: Default::default(),
             w,

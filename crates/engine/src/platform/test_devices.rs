@@ -57,7 +57,8 @@ pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
         return real::open_camera(id);
     }
     epoch();
-    Ok(Arc::new(TestCamera { scene: Scene::new(), last: Mutex::new(None) }))
+    let latency = std::env::var("OPR_TEST_CAMERA_LATENCY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok(Arc::new(TestCamera { scene: Scene::new(), latency: latency * (SECOND / 1000), last: Mutex::new(None) }))
 }
 
 pub fn open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
@@ -169,15 +170,19 @@ impl AudioInput for Player {
 
 struct TestCamera {
     scene: Scene,
+    /// How long after it was taken a picture arrives, as from a real webcam; nanoseconds.
+    latency: i64,
     last: Mutex<Option<(u64, Arc<CameraFrame>)>>,
 }
 
 impl Camera for TestCamera {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
-        let n = ((now() - epoch()) as i128 * i128::from(FPS) / i128::from(SECOND)) as u64;
+        // The newest picture that has arrived.
+        let n = ((now() - epoch() - self.latency).max(0) as i128 * i128::from(FPS) / i128::from(SECOND)) as u64;
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if last.as_ref().is_none_or(|l| l.0 != n + 1) {
-            *last = Some((n + 1, Arc::new(self.scene.frame(n))));
+            let at = epoch() + (i128::from(n) * i128::from(SECOND) / i128::from(FPS)) as i64;
+            *last = Some((n + 1, Arc::new(CameraFrame { at, ..self.scene.frame(n) })));
         }
         last.clone()
     }
@@ -267,7 +272,7 @@ impl Scene {
         for bit in 0..16 {
             fill(448 + 24 * bit, 640, 24, 32, [if n >> (15 - bit) & 1 == 1 { 235 } else { 16 }, 128, 128]);
         }
-        CameraFrame { format: PixelFormat::Nv12, color: Yuv::BT709, w: W as u32, h: H as u32, stride: W, data }
+        CameraFrame { at: 0, format: PixelFormat::Nv12, color: Yuv::BT709, w: W as u32, h: H as u32, stride: W, data }
     }
 }
 
@@ -284,6 +289,18 @@ mod tests {
         assert_eq!(cameras().unwrap()[0].name, "OPR test camera");
         assert_eq!(microphones().unwrap()[0].name, "OPR test microphone");
         assert!(open_camera("").unwrap().latest().is_some());
+    }
+
+    #[test]
+    fn a_late_picture_is_stamped_when_it_was_taken() {
+        const LATENCY: i64 = SECOND / 10;
+        epoch();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let camera = TestCamera { scene: Scene::new(), latency: LATENCY, last: Mutex::new(None) };
+        let before = now();
+        let (_, f) = camera.latest().unwrap();
+        assert!(f.at <= now() - LATENCY && f.at > before - LATENCY - SECOND / FPS, "{}", before - f.at);
+        assert_eq!(number(&f), ((f.at - epoch()) as f64 * FPS as f64 / SECOND as f64).round() as u64);
     }
 
     #[test]
