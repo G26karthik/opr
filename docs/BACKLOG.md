@@ -42,11 +42,10 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   failed first). Re-measured (df29b8c vs f99a98f, 16 recordings each, Record at about 55 ms after launch): Record ->
   first picture when the first press counts 204.6 -> 156.6 ms, all runs 229 -> 168 ms; first visible window 54.9 ms
   in both.
-- Bug found by that run, in every build: with the Window source, a press before the window list arrived was dropped
-  ("Choose a window to record first."); 6-7 of 16 runs needed a second press. Fixed: the press waits for the list and
-  starts when it lands (test `a_press_before_the_window_list_arrives_waits_for_it` failed first). Measured (f99a98f vs
-  the fix, 16 each, machine busier than the run above): second press 6/16 -> 0/16; Record -> first picture median
-  179 -> 173 ms, p90 1643 -> 187 ms; launch -> first picture p90 1726 -> 262 ms.
+- Found by that run, in every build: with the Window source, a press before the window list arrived was dropped
+  ("Choose a window to record first."); 6-7 of 16 runs needed a second press. A fix that started the press when the
+  list landed (second press 6/16 -> 0/16) was taken out again: no window has been chosen at launch, so it recorded one
+  the user had never seen. Next: remember the chosen window (title and application) and start only if it is there.
 - Limits: first visible window 55 ms on a quiet machine, 71-76 ms with other sessions' jobs running; one laptop only.
 - Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 

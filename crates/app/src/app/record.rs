@@ -169,11 +169,6 @@ impl App {
         if phase == Phase::Idle {
             // Displays come and go; what is recorded must be what is connected now.
             self.refresh_displays();
-            // Pressed just after launch, before the window list is in: it starts when the list arrives.
-            let no_window = self.settings.borrow().source == SourceKind::Window && self.source().is_none();
-            if self.devices.borrow_mut().defer_record(no_window) {
-                return;
-            }
             if let Some(problem) = self.cannot_start(needs_area) {
                 self.notice(&problem);
                 return;

@@ -29,10 +29,6 @@ pub struct Devices {
     pub microphones: Vec<Device>,
     /// The index in `windows` that is chosen.
     pub window_pick: usize,
-    /// The window list is being looked up.
-    listing_windows: bool,
-    /// Record was pressed before that list arrived; it starts when the list does.
-    record_when_listed: bool,
     camera: Slot,
     /// The bubble, with the source it follows.
     preview: Option<(Source, Preview)>,
@@ -54,18 +50,6 @@ impl Devices {
 
     pub fn camera_pending(&self) -> bool {
         matches!(self.camera, Slot::Opening(_))
-    }
-
-    /// True when Record, pressed with no window to record, must wait for the list being looked up.
-    pub fn defer_record(&mut self, no_window: bool) -> bool {
-        self.record_when_listed = self.listing_windows && no_window;
-        self.record_when_listed
-    }
-
-    /// Takes the list that was looked up; true when a Record press waits for it.
-    fn windows_listed(&mut self, windows: Vec<Window>, pick: usize) -> bool {
-        (self.windows, self.window_pick, self.listing_windows) = (windows, pick, false);
-        mem::take(&mut self.record_when_listed)
     }
 }
 
@@ -109,7 +93,6 @@ impl App {
             }
             List::Windows => {
                 let previous = self.source();
-                self.devices.borrow_mut().listing_windows = true;
                 thread::spawn(move || {
                     let windows = platform::windows().unwrap_or_default();
                     on_ui(move |app| {
@@ -117,11 +100,11 @@ impl App {
                             Some(Source::Window(id)) => windows.iter().position(|w| w.id == id),
                             _ => None,
                         };
-                        let record = app.devices.borrow_mut().windows_listed(windows, at.unwrap_or(0));
-                        app.push_source();
-                        if record {
-                            app.toggle();
+                        {
+                            let mut devices = app.devices.borrow_mut();
+                            (devices.windows, devices.window_pick) = (windows, at.unwrap_or(0));
                         }
+                        app.push_source();
                     });
                 });
             }
@@ -266,22 +249,5 @@ impl App {
         self.update(|s| (s.layout.center, s.layout.size) = (moved.center, moved.size));
         self.recording.borrow().layout(&self.settings.borrow().layout);
         self.push_look();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Record pressed just after launch, before the window list has arrived, starts once it arrives.
-    #[test]
-    fn a_press_before_the_window_list_arrives_waits_for_it() {
-        let mut d = Devices { listing_windows: true, ..Default::default() };
-        assert!(d.defer_record(true), "the press is dropped");
-        let window = Window { id: 7, title: "Notes".into(), app: "notes".into() };
-        assert!(d.windows_listed(vec![window], 0), "the waiting press is not started");
-        assert!(!d.windows_listed(Vec::new(), 0), "one press starts once");
-        assert!(!d.defer_record(true), "with the list in, a press is never held");
-        assert!(!Devices { listing_windows: true, ..Default::default() }.defer_record(false));
     }
 }

@@ -14,8 +14,6 @@ Notable changes per release. Releases are betas and the builds are not code-sign
 - Faster start on Windows: the AV1 check no longer runs on the window's thread, and an H.264 recording (the default)
   no longer waits for it. One laptop, warm, medians: first visible window 281 -> 90 ms against v0.1.3; Record to first
   picture 205 -> 157 ms.
-- Record pressed right after start, before the window list has arrived, now starts when the list arrives. Before, the
-  press was ignored with "Choose a window to record first." (6 to 7 of 16 test launches needed a second press).
 - Less recording memory on Windows: the compositor starts from a one-pixel screen, makes its full-size picture only
   when scaling or zoom needs it, blends the camera straight into the encoder's planes, scales a YUY2 camera picture
   without a full-size copy and makes each GPU shader the first time it is needed. Measured with a synthetic window and
