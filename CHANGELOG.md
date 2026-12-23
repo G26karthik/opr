@@ -14,6 +14,11 @@ Notable changes per release. Releases are betas and the builds are not code-sign
 - Faster start on Windows: the AV1 check no longer runs on the window's thread, and an H.264 recording (the default)
   no longer waits for it. One laptop, warm, medians: first visible window 281 -> 90 ms against v0.1.3; Record to first
   picture 205 -> 157 ms.
+- A chosen window that has closed is no longer replaced by another one: OPR asks for a new choice. A screen recording
+  whose display has been disconnected asks too, instead of recording a different screen on the same press. A camera
+  that is switched on but not open yet holds the start back.
+- A pointer log or camera file that another program creates under the recording's name is never renamed, deleted or
+  repaired: OPR lists each file once it has created it.
 - Less recording memory on Windows: the compositor starts from a one-pixel screen, makes its full-size picture only
   when scaling or zoom needs it, blends the camera straight into the encoder's planes, scales a YUY2 camera picture
   without a full-size copy and makes each GPU shader the first time it is needed. Measured with a synthetic window and

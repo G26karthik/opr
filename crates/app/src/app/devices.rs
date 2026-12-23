@@ -48,8 +48,33 @@ impl Devices {
         }
     }
 
-    pub fn camera_pending(&self) -> bool {
-        matches!(self.camera, Slot::Opening(_))
+    /// The camera is switched on but none is open: its list or the camera itself is still on the way.
+    pub fn camera_missing(&self, on: bool) -> bool {
+        on && !matches!(self.camera, Slot::Open(_))
+    }
+
+    /// Takes the window list that was looked up and finds in it the window chosen by now. A chosen window
+    /// that is gone leaves no choice (an index past the end), never another window.
+    fn windows_listed(&mut self, windows: Vec<Window>) {
+        let chosen = self.windows.get(self.window_pick).map(|w| w.id);
+        let first = if self.windows.is_empty() { 0 } else { windows.len() };
+        self.window_pick = match chosen {
+            Some(id) => windows.iter().position(|w| w.id == id).unwrap_or(windows.len()),
+            None => first,
+        };
+        self.windows = windows;
+    }
+
+    /// The display a screen recording takes: the chosen one, else the first.
+    pub fn screen(&self, chosen: &str) -> Option<&Display> {
+        self.displays.iter().find(|d| d.id == chosen).or(self.displays.first())
+    }
+
+    /// Takes the displays found now; true when a screen recording would no longer take the one it did.
+    fn displays_found(&mut self, found: Vec<Display>, chosen: &str) -> bool {
+        let shown = self.screen(chosen).map(|d| d.id.clone());
+        self.displays = found;
+        shown.is_some_and(|id| self.screen(chosen).is_none_or(|d| d.id != id))
     }
 }
 
@@ -63,11 +88,13 @@ fn index_of(devices: &[Device], id: &str) -> i32 {
 }
 
 impl App {
-    pub(super) fn refresh_displays(&self) {
+    /// True when a screen recording would now take another display than the one shown.
+    pub(super) fn refresh_displays(&self) -> bool {
         let found = platform::displays();
+        let chosen = self.settings.borrow().display.clone();
         let mut devices = self.devices.borrow_mut();
         devices.no_displays = found.as_ref().err().map_or("No display was found.".into(), ToString::to_string);
-        devices.displays = found.unwrap_or_default();
+        devices.displays_found(found.unwrap_or_default(), &chosen)
     }
 
     pub(super) fn start_workers(self: &Rc<Self>) {
@@ -92,18 +119,10 @@ impl App {
                 self.push_source();
             }
             List::Windows => {
-                let previous = self.source();
-                thread::spawn(move || {
+                thread::spawn(|| {
                     let windows = platform::windows().unwrap_or_default();
                     on_ui(move |app| {
-                        let at = match previous {
-                            Some(Source::Window(id)) => windows.iter().position(|w| w.id == id),
-                            _ => None,
-                        };
-                        {
-                            let mut devices = app.devices.borrow_mut();
-                            (devices.windows, devices.window_pick) = (windows, at.unwrap_or(0));
-                        }
+                        app.devices.borrow_mut().windows_listed(windows);
                         app.push_source();
                     });
                 });
@@ -249,5 +268,58 @@ impl App {
         self.update(|s| (s.layout.center, s.layout.size) = (moved.center, moved.size));
         self.recording.borrow().layout(&self.settings.borrow().layout);
         self.push_look();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(id: u64) -> Window {
+        Window { id, title: id.to_string(), app: "app".into() }
+    }
+
+    fn picked(d: &Devices) -> Option<u64> {
+        d.windows.get(d.window_pick).map(|w| w.id)
+    }
+
+    #[test]
+    fn a_chosen_window_that_is_gone_is_never_replaced_by_another() {
+        let mut d = Devices::default();
+        d.windows_listed(vec![window(1), window(2)]);
+        assert_eq!(picked(&d), Some(1), "the first one is offered before anything was chosen");
+        d.window_pick = 1;
+        d.windows_listed(vec![window(3), window(2)]);
+        assert_eq!(picked(&d), Some(2), "the choice follows its window");
+        d.windows_listed(vec![window(3), window(4)]);
+        assert_eq!(picked(&d), None, "another window was chosen for the user");
+        d.windows_listed(vec![window(3), window(4)]);
+        assert_eq!(picked(&d), None, "the next refresh chose one after all");
+    }
+
+    #[test]
+    fn a_camera_that_is_on_but_not_open_yet_is_missing() {
+        // Just after launch the camera list is still on the way and nothing is opening.
+        assert!(Devices::default().camera_missing(true));
+        assert!(Devices { camera: Slot::Opening(String::new()), ..Default::default() }.camera_missing(true));
+        assert!(!Devices::default().camera_missing(false));
+        assert!(!Devices { camera: Slot::Opening(String::new()), ..Default::default() }.camera_missing(false));
+    }
+
+    #[test]
+    fn an_unplugged_display_is_noticed_before_another_is_recorded() {
+        let display = |id: &str| Display {
+            id: id.into(),
+            name: id.into(),
+            rect: opr_engine::frame::Rect { x: 0, y: 0, w: 640, h: 480 },
+            scale: 1.0,
+            primary: false,
+        };
+        let mut d = Devices::default();
+        assert!(!d.displays_found(vec![display("a"), display("b")], "b"), "nothing was shown before");
+        assert!(d.displays_found(vec![display("a")], "b"), "a would be recorded instead of b");
+        assert!(!d.displays_found(vec![display("a")], "b"), "a is the one shown now");
+        assert!(!d.displays_found(vec![display("c"), display("a")], "a"), "a new display changes nothing");
+        assert!(d.displays_found(vec![display("a")], ""), "the default one, the first, went away");
     }
 }

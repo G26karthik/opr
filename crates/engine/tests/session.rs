@@ -599,6 +599,40 @@ fn a_recording_names_the_extra_files_it_created_and_leaves_others_alone() {
     assert_eq!(std::fs::read(&extras(&path)[0]).unwrap(), b"someone else's");
 }
 
+/// The extra names were free when the start began, but another program takes them before the recording creates
+/// its own files: those are not the recording's, whether the start fails or succeeds.
+#[test]
+fn a_file_that_appears_during_the_start_is_never_taken_for_the_recordings_own() {
+    let plant = |path: &Path| -> OpenVideo {
+        let files = extras(path);
+        Box::new(move || {
+            for file in &files {
+                std::fs::write(file, b"someone else's").unwrap();
+            }
+            Ok(Box::new(replay()))
+        })
+    };
+    let intact = |path: &Path| {
+        for file in extras(path) {
+            assert_eq!(std::fs::read(&file).unwrap(), b"someone else's", "{file:?} was deleted or changed");
+        }
+    };
+    let path = output("late_extras_failed");
+    let microphone: Option<opr_engine::session::OpenAudio> = Some(Box::new(|| {
+        sleep(Duration::from_millis(300));
+        Err(Error::PermissionDenied("microphone"))
+    }));
+    assert!(Recorder::start(Config { microphone, video: plant(&path), ..with_extras(&path) }).is_err());
+    intact(&path);
+
+    let path = output("late_extras");
+    let recorder = Recorder::start(Config { video: plant(&path), ..with_extras(&path) }).unwrap();
+    sleep(Duration::from_millis(300));
+    let recording = recorder.stop().unwrap();
+    assert!(recording.aux.is_empty(), "{:?}", recording.aux);
+    intact(&path);
+}
+
 #[test]
 fn a_start_can_be_given_up_while_a_device_does_not_answer() {
     let path = output("cancel");

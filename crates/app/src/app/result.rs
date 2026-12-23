@@ -184,16 +184,17 @@ impl App {
     /// At start: finishes the recording that was running when the application died, with the files that
     /// continue it. The marker stays while another attempt may help, for example once the disk has room.
     pub(super) fn recover(self: &Rc<Self>) {
-        let (Some(path), listed) =
-            ({ self.settings.borrow().active.clone() }, self.settings.borrow().active_aux.clone())
-        else {
-            return;
-        };
+        let s = self.settings.borrow();
+        let Some(path) = s.active.clone() else { return };
+        let (created, listed) = (s.active_files.clone(), s.active_aux.clone());
+        drop(s);
         thread::spawn(move || {
-            let Repaired { files, aux, fixed, problem, again } = repair_recording(&path, &listed, mp4::recover);
+            let Repaired { files, aux, fixed, problem, again } =
+                repair_recording(&path, created.as_deref(), &listed, mp4::recover);
             on_ui(move |app| {
-                if !again {
-                    app.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
+                // A recording begun meanwhile has its own marker by now.
+                if !again && app.settings.borrow().active.as_deref() == Some(path.as_path()) {
+                    app.clear_marker();
                 }
                 // A file that was complete needed nothing, and then there is nothing to announce.
                 if fixed {
@@ -244,11 +245,22 @@ fn seconds(text: &str, empty: i64) -> Option<i64> {
 }
 
 /// Repairs the parts of a recording and its separate camera file, which is written the same way but is not a part.
-/// Its pointer log and camera file count as its own only if `listed` at the start: a file of the same name
-/// that is not listed belongs to someone else and stays untouched.
-fn repair_recording(path: &Path, listed: &[PathBuf], recover: impl Fn(&Path) -> EngineResult<bool>) -> Repaired {
+/// Only `created`, what the recording is known to have made, is its own: a file of one of its names that is not
+/// there belongs to someone else and stays untouched. A marker of an older version has no such list; it names
+/// the recording and, in `listed`, its pointer log and camera file.
+fn repair_recording(
+    path: &Path,
+    created: Option<&[PathBuf]>,
+    listed: &[PathBuf],
+    recover: impl Fn(&Path) -> EngineResult<bool>,
+) -> Repaired {
+    let extras = [files::pointer_log(path), files::camera_file(path)];
+    let (parts, listed) = match created {
+        Some(c) => (c.iter().filter(|p| !extras.contains(p) && p.exists()).cloned().collect(), c),
+        None => (files::parts(path), listed),
+    };
     let own = |p: PathBuf| (listed.contains(&p) && p.exists()).then_some(p);
-    let mut done = repair(files::parts(path), &recover);
+    let mut done = repair(parts, &recover);
     if let Some(camera) = own(files::camera_file(path)) {
         let c = repair(vec![camera], &recover);
         done.fixed |= c.fixed;
@@ -256,7 +268,7 @@ fn repair_recording(path: &Path, listed: &[PathBuf], recover: impl Fn(&Path) -> 
         done.problem = done.problem.or(c.problem);
     }
     if done.files.first().map(PathBuf::as_path) == Some(path) {
-        done.aux = [files::pointer_log(path), files::camera_file(path)].into_iter().filter_map(own).collect();
+        done.aux = extras.into_iter().filter_map(own).collect();
     }
     done
 }
@@ -350,7 +362,7 @@ mod tests {
         fs::write(&path, b"x").unwrap();
         fs::write(&camera, b"x").unwrap();
         let seen = std::cell::RefCell::new(Vec::new());
-        let done = repair_recording(&path, std::slice::from_ref(&camera), |f: &Path| {
+        let done = repair_recording(&path, None, std::slice::from_ref(&camera), |f: &Path| {
             seen.borrow_mut().push(f.to_path_buf());
             Ok(f == camera)
         });
@@ -358,6 +370,26 @@ mod tests {
         assert!(done.fixed, "a repaired camera file counts as a repair");
         assert_eq!(*seen.borrow(), [path.clone(), camera.clone()]);
         assert_eq!(done.aux, [camera]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The marker is written before the start, so the name in it may never have become ours.
+    #[test]
+    fn recovery_touches_only_the_files_the_recording_created() {
+        let dir = std::env::temp_dir().join(format!("opr-repair-created-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, more, third) = (dir.join("rec.mp4"), dir.join("rec (2).mp4"), dir.join("rec (3).mp4"));
+        for f in [&path, &more, &third] {
+            fs::write(f, []).unwrap();
+        }
+        let damaged = |_: &Path| Err(Error::platform("recover", "not a recording of this application"));
+        // Nothing was created: not even an empty file of that name is removed.
+        let done = repair_recording(&path, Some(&[]), &[], damaged);
+        assert_eq!((done.files, done.problem), (vec![], None));
+        assert!(path.exists() && more.exists() && third.exists(), "a file OPR never made was deleted");
+        // The first two parts are listed; the third only looks like one.
+        let done = repair_recording(&path, Some(&[path.clone(), more.clone()]), &[], |_: &Path| Ok(true));
+        assert_eq!(done.files, [path.clone(), more.clone()]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -372,7 +404,7 @@ mod tests {
         }
         let run = |listed: &[PathBuf]| {
             let seen = std::cell::RefCell::new(Vec::new());
-            let done = repair_recording(&path, listed, |f: &Path| {
+            let done = repair_recording(&path, None, listed, |f: &Path| {
                 seen.borrow_mut().push(f.to_path_buf());
                 Ok(true)
             });

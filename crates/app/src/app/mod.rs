@@ -276,10 +276,7 @@ impl App {
         let s = self.settings.borrow();
         let devices = self.devices.borrow();
         match s.source {
-            SourceKind::Screen => {
-                let chosen = devices.displays.iter().find(|d| d.id == s.display).or(devices.displays.first());
-                chosen.map(|d| Source::Display(d.id.clone()))
-            }
+            SourceKind::Screen => devices.screen(&s.display).map(|d| Source::Display(d.id.clone())),
             SourceKind::Window => devices.windows.get(devices.window_pick).map(|w| Source::Window(w.id)),
             SourceKind::Area => s.area.as_ref().map(settings::Area::source),
         }

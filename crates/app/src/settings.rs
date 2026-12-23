@@ -116,6 +116,9 @@ pub struct Settings {
     /// The pointer log and camera file that recording creates. Only these count as its own when it is
     /// repaired; a marker from an older version lists none.
     pub active_aux: Vec<PathBuf>,
+    /// Every file that recording has created, and so all that recovery may touch. `None` in a marker from an
+    /// older version, which is repaired by its names.
+    pub active_files: Option<Vec<PathBuf>>,
 }
 
 impl Default for Settings {
@@ -150,6 +153,7 @@ impl Default for Settings {
             shortcuts: Shortcuts::default(),
             active: None,
             active_aux: Vec::new(),
+            active_files: None,
         }
     }
 }

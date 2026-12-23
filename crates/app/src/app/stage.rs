@@ -104,17 +104,17 @@ impl App {
                 st.set_source_info(size(d.displays.get(at).map(|x| x.rect)).into());
             }
             SourceKind::Window => {
-                let at = d.window_pick.min(d.windows.len().saturating_sub(1));
+                let at = d.window_pick;
                 let empty = d.windows.is_empty();
                 st.set_source_items(strings(if empty {
                     vec!["No windows found".to_string()]
                 } else {
                     d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect()
                 }));
-                st.set_source_current(at as i32);
-                st.set_source_name(
-                    d.windows.get(at).map_or("No windows found".to_string(), |w| w.title.clone()).into(),
-                );
+                // -1: the chosen window is gone and none takes its place.
+                st.set_source_current(if empty || at < d.windows.len() { at as i32 } else { -1 });
+                let none = if empty { "No windows found" } else { "Choose a window" };
+                st.set_source_name(d.windows.get(at).map_or(none.to_string(), |w| w.title.clone()).into());
                 let rect = d.windows.get(at).and_then(|w| platform::source_rect(&Source::Window(w.id)));
                 st.set_source_info(size(rect).into());
             }
@@ -136,7 +136,8 @@ impl App {
             return self.stage_failed(match self.settings.borrow().source {
                 _ if devices.displays.is_empty() => &devices.no_displays,
                 SourceKind::Area => "Choose the area to record.",
-                _ => "There is no window to show.",
+                _ if devices.windows.is_empty() => "There is no window to show.",
+                _ => "Choose a window to record.",
             });
         };
         let displays = self.devices.borrow().displays.clone();

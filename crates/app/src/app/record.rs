@@ -90,6 +90,8 @@ fn config(
     }
 }
 
+const CAMERA_STARTING: &str = "The camera is still starting. Try again in a moment.";
+
 /// How much of the recording the replay buffer keeps.
 const REPLAY: Duration = Duration::from_secs(30);
 
@@ -167,8 +169,16 @@ impl App {
             (s.source == SourceKind::Area && s.area.is_none(), s.countdown)
         };
         if phase == Phase::Idle {
-            // Displays come and go; what is recorded must be what is connected now.
-            self.refresh_displays();
+            // Displays come and go; what is recorded must be what is connected now, and what was shown.
+            if self.refresh_displays() && self.settings.borrow().source == SourceKind::Screen {
+                self.push_source();
+                if !self.devices.borrow().displays.is_empty() {
+                    let gone =
+                        "The display you chose is not connected any more. Check the screen choice, then press Record.";
+                    self.notice(gone);
+                    return;
+                }
+            }
             if let Some(problem) = self.cannot_start(needs_area) {
                 self.notice(&problem);
                 return;
@@ -188,7 +198,8 @@ impl App {
         if self.source().is_none() {
             return Some("Choose a window to record first.".into());
         }
-        self.devices.borrow().camera_pending().then(|| "The camera is still starting. Try again in a moment.".into())
+        let on = self.settings.borrow().camera_on;
+        self.devices.borrow().camera_missing(on).then(|| CAMERA_STARTING.into())
     }
 
     pub(super) fn hotkey(self: &Rc<Self>, action: Action) {
@@ -352,6 +363,10 @@ impl App {
             let camera = s.camera_on.then(|| self.devices.borrow().camera()).flatten();
             (s.clone(), self.source(), camera)
         };
+        // The area selector and the countdown come here without the checks of the Record button.
+        if s.camera_on && camera.is_none() {
+            return self.dispatch(Event::Started(Err(CAMERA_STARTING.into())));
+        }
         let Some(source) = source else {
             return self.dispatch(Event::Started(Err("The recorded window or display is no longer available.".into())));
         };
@@ -364,16 +379,11 @@ impl App {
                 ))));
             }
         };
-        // Written before the recording starts, so that even a crash leaves a way to repair the file. The names
-        // are free (files::new_recording), so the files listed here can only come from this recording.
-        let aux = [
-            (s.pointer, files::pointer_log(&output)),
-            (s.camera_file && camera.is_some(), files::camera_file(&output)),
-        ]
-        .into_iter()
-        .filter_map(|(on, path)| on.then_some(path))
-        .collect();
-        self.update(|s| (s.active, s.active_aux) = (Some(output.clone()), aux));
+        // Written before the recording starts, so that even a crash leaves a way to repair the file. It lists
+        // no file yet: each is added once the engine has created it (`mark`).
+        self.update(|s| {
+            (s.active, s.active_aux, s.active_files) = (Some(output.clone()), Vec::new(), Some(Vec::new()))
+        });
         self.flush();
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
@@ -405,6 +415,7 @@ impl App {
         self.recording.borrow().countdown.stop();
         match started {
             Ok(recorder) => {
+                self.mark(recorder.created());
                 let mut live = self.recording.borrow_mut();
                 live.recorder = Some(recorder);
                 live.dismissed = None;
@@ -421,7 +432,7 @@ impl App {
                 self.dispatch(Event::Started(Ok(())));
             }
             Err(e) => {
-                self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
+                self.clear_marker();
                 self.flush();
                 let missing = matches!(e, opr_engine::Error::NoEncoder);
                 self.dispatch(Event::Started(Err(e.to_string())));
@@ -435,7 +446,7 @@ impl App {
     fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
         // A newer recording may have registered its own file by now.
         if self.settings.borrow().active.as_deref() == Some(output) {
-            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
+            self.clear_marker();
             self.flush();
         }
         if let Ok(recorder) = started {
@@ -449,9 +460,23 @@ impl App {
         }
     }
 
+    /// Lists the files the recording has created in the marker, on disk as soon as there is a new one.
+    fn mark(&self, created: Vec<PathBuf>) {
+        if self.settings.borrow().active_files.as_ref() != Some(&created) {
+            self.update(|s| s.active_files = Some(created));
+            self.flush();
+        }
+    }
+
+    /// There is no unfinished recording to repair.
+    pub(super) fn clear_marker(&self) {
+        self.update(|s| (s.active, s.active_aux, s.active_files) = (None, Vec::new(), None));
+    }
+
     fn poll(self: &Rc<Self>) {
-        let status = self.recording.borrow().recorder.as_ref().map(Recorder::status);
-        let Some(status) = status else { return };
+        let now = self.recording.borrow().recorder.as_ref().map(|r| (r.status(), r.created()));
+        let Some((status, created)) = now else { return };
+        self.mark(created);
         self.float_toolbar();
         self.show_time(status.duration);
         self.toolbar.set_paused(status.paused);
@@ -479,6 +504,7 @@ impl App {
         };
         let Some(recorder) = recorder else { return };
         let duration = recorder.status().duration;
+        self.mark(recorder.created());
         self.toolbar.set_mode(1);
         self.toolbar.set_status("Saving\u{2026}".into());
         thread::spawn(move || {
@@ -490,7 +516,7 @@ impl App {
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
         // After a failure the file stays registered, so the next start repairs it.
         if stopped.is_ok() {
-            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
+            self.clear_marker();
             self.flush();
         }
         let result = match stopped {
@@ -515,7 +541,7 @@ impl App {
         if let Some(recorder) = recorder
             && recorder.stop().is_ok()
         {
-            self.update(|s| (s.active, s.active_aux) = (None, Vec::new()));
+            self.clear_marker();
         }
         self.flush();
     }

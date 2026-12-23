@@ -293,7 +293,8 @@ export component Menu inherits Rectangle {
     width: 0px;
     height: 0px;
     public function open() {
-        root.hot = root.current;
+        // No current entry (-1): the first is highlighted, so that Enter takes what is seen.
+        root.hot = max(root.current, 0);
         root.list-opened();
         pop.show();
     }

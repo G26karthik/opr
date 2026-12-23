@@ -179,7 +179,7 @@ export component Home inherits VerticalLayout {
             horizontal-stretch: 1;
             accessible-role: text;
         }
-        if State.source != 2 && State.source-items.length > 1: Pressable {
+        if State.source != 2 && (State.source-items.length > 1 || State.source-current < 0): Pressable {
             horizontal-stretch: 1;
             radius: 20px;
             background: self.hovered ? Theme.hover : Theme.surface;
@@ -210,7 +210,7 @@ export component Home inherits VerticalLayout {
                 }
             }
         }
-        if State.source != 2 && State.source-items.length <= 1: Rectangle {
+        if State.source != 2 && State.source-items.length <= 1 && State.source-current >= 0: Rectangle {
             horizontal-stretch: 1;
             border-radius: 20px;
             border-width: 1px;

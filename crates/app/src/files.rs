@@ -130,8 +130,8 @@ pub fn camera_file(path: &Path) -> PathBuf {
     path.with_extension("camera.mp4")
 }
 
-/// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist. Only crash
-/// recovery guesses this way: nothing else knows what a dead recording had created.
+/// The recording and the files that continue it (`name (2).mp4`, ...) as far as they exist. Only the
+/// recovery of a marker from an older version guesses this way.
 pub fn parts(path: &Path) -> Vec<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let more = (2..).map(|n| path.with_file_name(format!("{stem} ({n}).mp4"))).take_while(|p| p.exists());

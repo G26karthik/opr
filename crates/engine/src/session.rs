@@ -124,6 +124,8 @@ struct Shared {
     backend: Mutex<String>,
     camera_backend: Mutex<String>,
     warning: Mutex<Option<String>>,
+    /// The files this recording has made with `create_new`.
+    created: Mutex<Vec<PathBuf>>,
     /// `None` when the replay is off, so that the writer takes no lock for it.
     replay: Option<Mutex<Ring>>,
 }
@@ -158,8 +160,8 @@ pub struct Recorder {
     shared: Arc<Shared>,
     writer: Option<JoinHandle<Result<Vec<PathBuf>>>>,
     camera: Option<JoinHandle<()>>,
-    /// The pointer log and camera file that did not exist before this start: the ones it may have created.
-    aux: Vec<PathBuf>,
+    /// The names of the pointer log and camera file, whether or not this recording gets to create them.
+    extras: Vec<PathBuf>,
 }
 
 pub struct Recording {
@@ -205,15 +207,8 @@ impl Recorder {
         let camera_file =
             camera.as_ref().filter(|_| camera_file).map(|c| (c.clone(), output.with_extension("camera.mp4")));
         let camera = camera.filter(|_| camera_file.is_none());
-        // Both are created with create_new, so a name taken before the start stays untouched and is not ours.
-        // shortcut: a program that creates one of these names during the start is counted as ours; upgrade if
-        // another program ever writes next to a recording.
-        let aux: Vec<PathBuf> = pointer_file
-            .iter()
-            .chain(camera_file.iter().map(|(_, path)| path))
-            .filter(|path| !path.exists())
-            .cloned()
-            .collect();
+        let extras: Vec<PathBuf> =
+            pointer_file.iter().chain(camera_file.iter().map(|(_, path)| path)).cloned().collect();
         let bitrate = crate::audio::bitrate(quality, audio_bitrate, microphone.is_some() && system_audio.is_none());
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay));
@@ -259,7 +254,7 @@ impl Recorder {
                 )
             })
         });
-        let recorder = Self { shared, writer: Some(writer), camera: camera_thread, aux };
+        let recorder = Self { shared, writer: Some(writer), camera: camera_thread, extras };
         // Opening a Bluetooth headset can take seconds. The screen opens meanwhile, but the clock waits.
         let started = audio
             .map_or(Ok(()), |audio| report(&audio, &cancel, Error::DeviceLost("audio device")))
@@ -267,13 +262,19 @@ impl Recorder {
             .and_then(|()| report(&opened, &cancel, Error::SourceClosed));
         if let Err(e) = started {
             // Ends the threads. A cancelled start may have written something already.
-            let created = recorder.aux.clone();
-            for file in recorder.stop().map(|r| r.files).unwrap_or_default().into_iter().chain(created) {
+            let shared = recorder.shared.clone();
+            let _ = recorder.stop();
+            for file in lock(&shared.created).iter() {
                 let _ = fs::remove_file(file);
             }
             return Err(e);
         }
         Ok(recorder)
+    }
+
+    /// Every file this recording has created so far, and no other: each was made with `create_new`.
+    pub fn created(&self) -> Vec<PathBuf> {
+        lock(&self.shared.created).clone()
     }
 
     pub fn pause(&self) {
@@ -335,7 +336,8 @@ impl Recorder {
             _ => {}
         }
         let files = files?;
-        let aux = mem::take(&mut self.aux).into_iter().filter(|path| path.exists()).collect();
+        let created = self.created();
+        let aux = mem::take(&mut self.extras).into_iter().filter(|p| created.contains(p) && p.exists()).collect();
         Ok(Recording { files, aux, warning: lock(&self.shared.warning).take() })
     }
 }
@@ -583,6 +585,9 @@ fn record_video(
     if let Some((use_, file)) = pointer {
         video.zoom = use_.zoom.then(Zoom::default);
         video.pointer = Pointer::create(file.as_deref(), use_.source).inspect_err(|e| shared.warn(e)).ok();
+        if video.pointer.is_some() {
+            lock(&shared.created).extend(file);
+        }
     }
     let mut failing_since = platform::now();
     while let Err(e) = video.run(path.as_mut())
@@ -828,7 +833,11 @@ fn write_camera(
         spent.set(spent.get() + p.data.len());
         let file = match &mut mp4 {
             Some(file) => file,
-            None => mp4.insert(Mp4Writer::create(path, track, Vec::new())?),
+            None => {
+                let file = Mp4Writer::create(path, track, Vec::new())?;
+                lock(&shared.created).push(path.to_owned());
+                mp4.insert(file)
+            }
         };
         file.video(&p)
     };
@@ -1074,6 +1083,7 @@ impl<'a> Writer<'a> {
         if let Some(mut ring) = self.shared.replay.as_ref().map(lock) {
             ring.begin(track, &mut part.mp4);
         }
+        lock(&self.shared.created).push(path.clone());
         self.files.push(path);
         if let Some(ready) = self.ready.take() {
             let _ = ready.send(Ok(()));
@@ -1084,8 +1094,11 @@ impl<'a> Writer<'a> {
     /// Removes the current file if the driver failed before its first picture; the previous one then goes on.
     fn drop_empty(&mut self) -> bool {
         let empty = self.part.take_if(|p| p.empty).is_some(); // closes the file
-        if empty && let Some(path) = self.files.pop() {
-            let _ = fs::remove_file(path);
+        if empty
+            && let Some(path) = self.files.pop()
+            && fs::remove_file(&path).is_ok()
+        {
+            lock(&self.shared.created).retain(|p| *p != path);
         }
         empty
     }
