@@ -249,8 +249,9 @@ row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PRO
 ## Release
 Release candidate (2026-12-23): draft PR #7 dev -> main. The release workflow built all six packages from dev 1a2c8a6;
 the Windows x64 package reports 0.1.4 in its version resource and carries the licences; the Linux x86_64 AppImage
-starts under Xvfb (WSL). Not yet: the packaged-app memory run on the CI build (the synthetic window was not first in
-the window list, so the harness refused to record), macOS packages run on a Mac.
+starts under Xvfb (WSL). The CI-built Windows x64 package, packaged-app memory run: peak 91.6/92.3 MB while recording (working set 120.6),
+22.1/24.4 MB after each recording, both files 301 frames at 1920x1080 (two earlier tries were refused by the harness
+because another window was first in the list). Not yet: macOS packages run on a Mac.
 v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
 "Unreleased" lists what dev has over v0.1.3. No merge, tag
 or publication without the owner's approval.
