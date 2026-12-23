@@ -36,8 +36,12 @@ use windows::{
     core::{GUID, HRESULT, Interface},
 };
 
-/// Textures that can be at the encoder at once, plus the one being drawn.
-const SLOTS: usize = 4;
+/// Textures that can be at the encoder at once, plus the one being drawn. Three on AMD H.264 saves an NV12 picture
+/// (about 4 MB at 1080p, 14 MB at 4K) with no more dropped frames (docs/research/memory-camera-audio.md); an
+/// encoder that wants more inputs before its first output would stall, so unmeasured ones keep four.
+fn slots(vendor: u32, format: VideoCodec) -> usize {
+    if vendor == AMD && format == VideoCodec::H264 { 3 } else { 4 }
+}
 /// The quantisers of the self-check in `test`: the scheduler's finest, and one well into its range under load.
 const FINE_QP: u8 = 16;
 const COARSE_QP: u8 = 40;
@@ -377,7 +381,7 @@ impl Encoder {
             // Copied from one texture that is then dropped: each texture created with initial data kept
             // about 1.2 MB of driver memory at 1080p (measured, 5 MB in all).
             let seed = Target::new(gpu, size, Some(&busy(size).data))?;
-            for _ in 0..SLOTS {
+            for _ in 0..slots(gpu.vendor, format) {
                 let target = Target::new(gpu, size, None)?;
                 unsafe { gpu.ctx.CopyResource(&target.tex, &seed.tex) };
                 let buffer =
@@ -611,7 +615,7 @@ impl Encoder {
         };
         if self.is_hardware() {
             // As many as are ever in flight: an encoder that wants more before it answers would stall.
-            for i in 0..SLOTS as i64 {
+            for i in 0..self.targets.len() as i64 {
                 self.acquire(&mut sink)?;
                 self.submit(i * self.duration * UNIT, hint(i), &mut sink)?;
             }
@@ -673,6 +677,14 @@ mod tests {
         // S_FALSE and E_NOTIMPL both mean "not supported", and the crate folds S_FALSE into Ok.
         assert!(!quantiser_usable(no, yes));
         assert!(!quantiser_usable(unknown, yes));
+    }
+
+    #[test]
+    fn only_the_measured_amd_h264_encoder_gets_three_textures() {
+        assert_eq!(slots(AMD, VideoCodec::H264), 3);
+        assert_eq!(slots(AMD, VideoCodec::Av1), 4);
+        assert_eq!(slots(NVIDIA, VideoCodec::H264), 4);
+        assert_eq!(slots(0x8086, VideoCodec::H264), 4);
     }
 
     #[test]
