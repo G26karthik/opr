@@ -23,8 +23,12 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   from crates.io. Upgrade steps in BUILDING.md. Measured: Chinese, Japanese, Korean, Indic scripts and Arabic wrap
   exactly as before; Thai, Lao, Khmer, Burmese wrap at spaces only; word jumps in Chinese and Japanese text fields are
   coarser. Asking Slint for a desktop opt-out is open.
-- Next: a .tar.xz Linux package (binary alone xz -9e
-  about 4.1 MB) changes the release files, so it needs the owner's approval; measure the macOS dmg on CI.
+- Linux .tar.xz (2026-12-23, packaging/linux/build-tarxz.sh, local only, not in release.yml): the AppImage's contents
+  (binary, desktop entry, AppStream metadata, icon, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.md) without the
+  AppImage runtime, xz -9e. dev 29238ac x86_64, built in WSL (Ubuntu glibc, not the release's zigbuild): 4,171,104 B
+  (3.98 MiB) against 9,292,280 B for the v0.1.3 AppImage; the same inputs give the same archive (checked twice); the
+  unpacked binary starts under Xvfb. Measured with v0.1.3's THIRD-PARTY-LICENSES.md (cargo-about is not installed here).
+  Next: add it to release.yml beside the AppImage once the owner agrees; measure the macOS dmg on CI.
 
 ## 2. Warm start (target under 70 ms) - partial
 - Evidence (packaged v0.1.3 vs release build of df29b8c, this laptop, warm, medians of 20 launches / 16 recordings,
