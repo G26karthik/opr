@@ -137,9 +137,58 @@ SHA-256 of the presenters: rc `678a540614babacc19960b6c6e9588821950c327bb76fee6a
 
 A traced build (stamps variant, video60, machine at 97 % load) timed each step of the loop, p50 / p95: mapping the
 screen copy (waits for the WARP copy) 5.4 / 12 ms, BGRA to NV12 1.3 / 3.1 ms, the encode call 7.9 / 17 ms (p99 26).
-They run one after another on one thread with 16.7 ms per frame, so the losses are OPR's pipeline running out of
-time, not the capture. Nothing was changed. To try: encoding on its own thread, or mapping the copy one tick after
-it was issued. No limit has been shown.
+They ran one after another on one thread with 16.7 ms per frame.
+
+The encoder now has a thread of its own (`cpu::Threaded`, screen file on the software path only): one picture waits at
+most, a faster loop blocks, packets return in order with their own timestamps, one call late. Reading the screen one
+tick later was not tried.
+
+4 runs each, order alternating, **machine at 70 to 100 % load from other builds**, 1080p, medians. `rc` is `b0f204c`'s
+engine, `before` is `9b52056`, `after` adds the thread; each cell is rc / before / after. "lost" is unexplained plus
+pressure; CPU per picture is process CPU without the harness's threads over pictures shown.
+
+| scene, out | lost | repeats | judder | pts error median ms | CPU % of a core | CPU ms per picture | peak private MB |
+|---|---|---|---|---|---|---|---|
+| video60, 60 | 162 / 153 / 51 | 9 / 0 / 1 | 98 / 91 / 24 | 37 / 48 / 37 | 204 / 195 / 191 | 41.9 / 38.2 / 33.5 | 260 / 256 / 268 |
+| video60, 30 | 33 / 66 / 26 | 0 / 1 / 0 | 14 / 29 / 12 | 41 / 48 / 41 | 149 / 148 / 149 | 52.5 / 60.1 / 52.2 | 254 / 252 / 261 |
+| scroll-video, 60 | 203 / 142 / 92 | 198 / 239 / 148 | 169 / 138 / 96 | 35 / 43 / 40 | 145 / 170 / 153 | 37.7 / 41.1 / 36.1 | 326 / 254 / 263 |
+| scroll-video, 30 | 19 / 8 / 8 | 8 / 0 / 0 | 13 / 6 / 4 | 45 / 44 / 41 | 126 / 128 / 130 | 44.1 / 43.1 / 44.1 | 254 / 252 / 256 |
+| video30, 30 | 17 / 2 / 3 | 15 / 0 / 1 | 20 / 1 / 4 | 40 / 44 / 43 | 136 / 117 / 125 | 47.3 / 39.2 / 42.2 | 255 / 252 / 258 |
+| code, 60 | 3 / 2 / 3 | - | 71 / 77 / 61 | 23 / 24 / 24 | 88 / 89 / 93 | 67.5 / 68.4 / 71.4 | 194 / 194 / 200 |
+| code, 30 | 4 / 4 / 3 | - | 83 / 80 / 88 | 35 / 33 / 36 | 68 / 69 / 65 | 52.8 / 53.2 / 49.7 | 194 / 194 / 197 |
+
+- Full motion at 60 loses about a third of what it did (video60) and two thirds (scroll-video); no backwards pictures.
+- 1080p30 is level with `before` within the scatter of this machine.
+- Memory: up to 12 MB more at the peak (two NV12 pictures and a thread).
+- Code at 60 costs about 4 % more CPU; full motion costs less per picture.
+- The last packet before the screen goes still reaches the file one encode later (`finish` delivers all).
+- v0.1.3 has no presenter and cannot run this.
+
+SHA-256 of the presenters: rc `678a540614babacc19960b6c6e9588821950c327bb76fee6a4b2c0bf1541c629`, before
+`1a86ffa23472f349cac5735b427e8a91e7c6f021dfeb85f19534dcbb7532b02a`, after
+`f49e8b9c0d7b6fbe193580aa098b58fa39433294cce6552ea7367304afec1e93`.
+
+## 4K60 on AMD
+
+The "about 52 fps" figure does not hold with a source that really paints 60: the harness draws video60 at 4K on the CPU
+and reached only 26 pictures a second. A scratch build (not committed) held 12 pictures as GPU textures and wrote the
+counter over them; it also printed the loop's times. Video60 at 3840x2160 and 60, 15 s, camera and speech, 3
+interleaved runs per setting, load 91 to 100 %. Medians; PSNR is luma against the harness's own pictures, upper two
+thirds, 17 frames a run.
+
+| setting | pictures shown /s | stream fps | lost | encoder latency p50 ms | kbit/s | PSNR dB |
+|---|---|---|---|---|---|---|
+| as shipped (low latency off, effort 66, 3 textures) | 57.3 | 57.6 | 33 | 30.8 | 8553 | 29.08 |
+| effort 33 | 57.6 | 58.0 | 30 | 24.0 | 8911 | 29.08 |
+| effort 0 | 57.0 | 57.5 | 33 | 25.1 | 8873 | 29.09 |
+| GPU thread priority 7 | 57.5 | 57.9 | 31 | 31.0 | 8554 | 29.09 |
+| 5 textures | 57.1 | 57.7 | 37 | 31.1 | 8514 | 29.08 |
+| low latency on | 23.7 | 24.0 | 471 | 34.4 | 6723 | 29.06 |
+
+Waiting for a free texture or for the encoder to ask for input was under 1 ms at p95 and composing under 2 ms, so the
+encoder does not hold the loop back. No setting gained pictures beyond the scatter, so none was changed; low latency
+stays off. The remaining 2 lost pictures a second are upstream of the encoder (the capture's picture was taken 14 ms
+after its stamp at p50, 27 ms at p95); why is not known. No `b0f204c` comparison: nothing changed on this path.
 
 ## The held camera picture when motion stops
 
@@ -150,13 +199,13 @@ one picture at most. Not changed.
 
 ## What remains
 
-- About one picture in eight is lost with the software encoder at 60 under load (above).
+- The software encoder at 60 under load still loses about 5 to 8 % of full-motion pictures (above). Next: map the
+  screen copy one tick after it was issued.
 - Screen frames are stamped about 20 ms (hardware) to 40 ms (software) after their pictures were painted. Capture
   times remove part of that but make the spacing uneven; subtracting a smoothed arrival delay from the loop's clock
   would keep the spacing and has not been tried.
 - A source on a 144 Hz display reaches the capture on the 6.9 ms grid; repeats and judder partly come from that.
-- The pool has four buffers, one of them now possibly held by the waiting picture; not seen to run out, not tested
-  at 4K.
+- The pool has four buffers, one of them now possibly held by the waiting picture; not seen to run out.
 - The dropped counter only counts encodes longer than a whole interval.
-- Not tried: GPU thread priority, AMD low latency at 60 fps, a real screen, game or video player, a quiet machine
+- Not tried: a real screen, game or video player, a quiet machine
   for the table above.
