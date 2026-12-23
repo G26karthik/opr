@@ -118,7 +118,8 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 - Linux codec flows checked in WSL (Ubuntu 24.04): Cisco OpenH264 download with hash check in about 1 s, offline start
   fails cleanly with a download error, no file left without a library, Settings switch (`openh264.off`) honoured,
   a truncated library rejected, system libopenh264 2.6.0 used when present. Not on a real Linux computer.
-- Opus in MP4 played in Windows Media Foundation, Edge, macOS 26.7 AVFoundation and ffmpeg. X, LinkedIn and WhatsApp
+- Opus in MP4 decoded in Windows 11 Media Foundation, Edge, macOS 26.7 AVFoundation (read to PCM, not listened to) and
+  ffmpeg; Windows 10, QuickTime/Safari playback and Firefox untested. X, LinkedIn and WhatsApp
   guides name only AAC; not tested (needs accounts). Optional system AAC not added (codec-licensing.md section 6).
 - NVENC crash under WSL no longer reproduces after the WSL VM restarted; `nvidia-smi` crashed in the same bad session,
   so it is read as the WSL GPU stack, not OPR (inferred). The proposed version check (branch `nvenc-segfault`) is not merged.

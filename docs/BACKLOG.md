@@ -204,8 +204,10 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 ## 9. Audio - partial, fake devices
 - Opus in MP4 (2026-12-23): a 3 s recording made by the Linux engine (WSL, the system libopus, OPR's own muxer, the
   session test's H.264 fixture as video) decodes in Media Foundation on this Windows 11 laptop (registered Opus decoder:
-  1; 152 packets to 582,432 bytes of PCM) and in ffmpeg without errors. Not tested: Windows 10, macOS (QuickTime,
-  Safari), browsers, phones, chat and mail services.
+  1; 152 packets to 582,432 bytes of PCM) and in ffmpeg without errors. Earlier (2026-12-17, research/codec-licensing.md
+  section 6, files made with OPR's muxer): Edge played to the end and macOS 26.7 AVFoundation read the Opus track to PCM
+  (CI runner, no audio device). Not tested: Windows 10, QuickTime or Safari playback, Firefox, VLC, mpv, phones, chat and
+  mail services.
 - Evidence: AAC on Windows and macOS, Opus on Linux. Echo reduction is Windows only and its effect was not measured.
 - Implemented (e1eabf7): a microphone alone records at the speech rate (Linux Opus 48 kbit/s; Windows stays at 96, the
   lowest its AAC encoder takes; macOS stays at 96 until a Mac run opens AAC at 64); a wrong-size Opus block is an

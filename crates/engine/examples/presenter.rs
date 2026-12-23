@@ -4,7 +4,13 @@
 //! crates/bench/scripts/workload.py.
 //!
 //! `presenter --scene code|slides|log|motion|long --seconds N --seed S --out FILE [--size WxH] [--speech WAV]
-//! [--camera normal|lowlight] [--system] [--software]`, or `presenter --recover FILE`. Windows only.
+//! [--fps N] [--camera normal|lowlight] [--system] [--software] [--no-record]`, or `presenter --recover FILE`.
+//! Windows only.
+//!
+//! Every painted picture carries a counter in the top left corner (the strip of crates/bench/src/marker.rs);
+//! `FILE.log.csv` gets `p,counter,us` per paint and `s,us,media_us,dropped,paused` every 20 ms of the recording,
+//! times from the harness's start. `--no-record` draws, makes camera pictures and reads the fake audio without a
+//! Recorder, to size the harness itself.
 //!
 //! Every 5 s a white square flashes top left while a 7 kHz beep sounds, both from one clock, so that the A/V
 //! offset can be read from the file. The last line is `RESULT key=value ...`.
@@ -246,6 +252,19 @@ mod bench {
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
     }
 
+    const CELL: usize = 16;
+    const CELLS: usize = 22;
+
+    /// The counter strip of crates/bench/src/marker.rs: guard 1 and 0, 16 bits of `n`, 4 check bits.
+    fn counter(c: &mut Canvas, n: u16) {
+        let check = (n ^ n >> 4 ^ n >> 8 ^ n >> 12 ^ 0xA) & 0xF;
+        let word = 0b10 << 20 | u32::from(n) << 4 | u32::from(check);
+        for i in 0..CELLS {
+            let color = if word >> (CELLS - 1 - i) & 1 == 1 { 0xFFFFFF } else { 0 };
+            c.fill(i * CELL, 0, CELL, CELL, color);
+        }
+    }
+
     /// Owns the window: repaints the rectangle that changed, 60 times a second at most.
     fn screen(
         scene: Scene,
@@ -254,7 +273,7 @@ mod bench {
         t0: Instant,
         done: &AtomicBool,
         sent: mpsc::Sender<isize>,
-    ) {
+    ) -> Vec<(u16, u64)> {
         let hwnd = unsafe {
             let instance = GetModuleHandleW(None).expect("module");
             let class = w!("OprPresenterBench");
@@ -295,6 +314,7 @@ mod bench {
         let mut next = Canvas { w, h, px: vec![0; w * h] };
         let (mut last, mut first) = (u64::MAX, true);
         let mut tick = Instant::now();
+        let (mut n, mut paints) = (0u16, Vec::new());
         while !done.load(Relaxed) {
             let mut m = MSG::default();
             unsafe {
@@ -306,6 +326,7 @@ mod bench {
             if key(scene, ms) != last {
                 last = key(scene, ms);
                 draw(&mut next, scene, seed, ms);
+                counter(&mut next, n); // the previous number, so that only a change of content counts
                 let differs = |y: usize| first || next.px[y * w..(y + 1) * w] != shown.px[y * w..(y + 1) * w];
                 if let Some(top) = (0..h).find(|&y| differs(y)) {
                     let bottom = (0..h).rfind(|&y| differs(y)).expect("some row differs") + 1;
@@ -315,37 +336,47 @@ mod bench {
                         left = (0..left).find(|&x| first || a[x] != b[x]).unwrap_or(left);
                         right = (right..w).rfind(|&x| first || a[x] != b[x]).map_or(right, |x| x + 1);
                     }
-                    // A top-down band starting at row `top`.
-                    let info = BITMAPINFO {
-                        bmiHeader: BITMAPINFOHEADER {
-                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                            biWidth: w as i32,
-                            biHeight: -((bottom - top) as i32),
-                            biPlanes: 1,
-                            biBitCount: 32,
+                    n = n.wrapping_add(1);
+                    counter(&mut next, n);
+                    let blit = |(left, top, width, height): (usize, usize, usize, usize)| {
+                        // A top-down band starting at row `top`.
+                        let info = BITMAPINFO {
+                            bmiHeader: BITMAPINFOHEADER {
+                                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: w as i32,
+                                biHeight: -(height as i32),
+                                biPlanes: 1,
+                                biBitCount: 32,
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        };
+                        unsafe {
+                            let dc = GetDC(Some(hwnd));
+                            SetDIBitsToDevice(
+                                dc,
+                                left as i32,
+                                top as i32,
+                                width as u32,
+                                height as u32,
+                                left as i32,
+                                0,
+                                0,
+                                height as u32,
+                                next.px[top * w..].as_ptr().cast(),
+                                &info,
+                                DIB_RGB_COLORS,
+                            );
+                            ReleaseDC(Some(hwnd), dc);
+                        }
                     };
-                    let lines = (bottom - top) as u32;
+                    // The strip on its own, so that it does not stretch the changed rectangle to the corner.
+                    blit((left, top, right - left, bottom - top));
+                    blit((0, 0, (CELLS * CELL).min(w), CELL.min(h)));
                     unsafe {
-                        let dc = GetDC(Some(hwnd));
-                        SetDIBitsToDevice(
-                            dc,
-                            left as i32,
-                            top as i32,
-                            (right - left) as u32,
-                            lines,
-                            left as i32,
-                            0,
-                            0,
-                            lines,
-                            next.px[top * w..].as_ptr().cast(),
-                            &info,
-                            DIB_RGB_COLORS,
-                        );
-                        ReleaseDC(Some(hwnd), dc);
+                        let _ = GdiFlush();
                     }
+                    paints.push((n, t0.elapsed().as_micros() as u64));
                     std::mem::swap(&mut shown, &mut next);
                     first = false;
                 }
@@ -357,6 +388,7 @@ mod bench {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+        paints
     }
 
     // ---- the camera ----
@@ -593,6 +625,7 @@ mod bench {
         let (mut scene, mut seconds, mut seed, mut size) = (Scene::Code, 30.0, 1u64, (1920, 1080));
         let (mut out, mut speech, mut camera, mut system, mut software) =
             (String::from("presenter.mp4"), None, None, false, false);
+        let (mut fps, mut record) = (30u32, true);
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
             let number = |e: std::num::ParseIntError| e.to_string();
@@ -614,6 +647,8 @@ mod bench {
                     }
                 }
                 "--seconds" => seconds = value()?.parse().map_err(|e| format!("{e}"))?,
+                "--fps" => fps = value()?.parse().map_err(number)?,
+                "--no-record" => record = false,
                 "--seed" => seed = value()?.parse().map_err(number)?,
                 "--size" => {
                     let v = value()?;
@@ -639,7 +674,12 @@ mod bench {
         let (sent, received) = mpsc::channel();
         let painter = {
             let done = done.clone();
-            thread::spawn(move || screen(scene, seed, size, t0, &done, sent))
+            let harness = harness.clone();
+            thread::spawn(move || {
+                let paints = screen(scene, seed, size, t0, &done, sent);
+                account(&harness);
+                paints
+            })
         };
         let hwnd = received.recv_timeout(Duration::from_secs(10)).map_err(|_| "no window")?;
         thread::sleep(Duration::from_millis(500));
@@ -660,7 +700,7 @@ mod bench {
             source: Source::Window(hwnd as u64),
             quality: Quality::Automatic,
             resolution: Resolution::Automatic,
-            fps: 60,
+            fps,
             cursor: false,
             software,
             codec: VideoCodec::H264,
@@ -668,7 +708,7 @@ mod bench {
         let layout = CameraLayout::default();
         let config = Config {
             output: out.clone().into(),
-            fps: 60,
+            fps,
             quality: Quality::Automatic,
             audio_bitrate: None,
             countdown: Duration::ZERO,
@@ -701,6 +741,31 @@ mod bench {
 
         let base_private = memory().private as u64;
         let cpu0 = process_cpu();
+        if !record {
+            let mut inputs = Vec::new();
+            for open in [config.microphone, config.system_audio].into_iter().flatten() {
+                inputs.push(open().map_err(|e| e.to_string())?);
+            }
+            while t0.elapsed().as_secs_f64() < seconds {
+                for input in &mut inputs {
+                    let mut sink = |_, block: &[f32]| {
+                        std::hint::black_box(block);
+                    };
+                    input.read(&mut sink).map_err(|e| e.to_string())?;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            done.store(true, Relaxed);
+            painter.join().map_err(|_| "the painter failed")?;
+            if let Some(t) = camera_maker {
+                t.join().map_err(|_| "the camera failed")?;
+            }
+            let samples = sampler.join().map_err(|_| "the sampler failed")?;
+            let mut fields = vec![("cpu_total_seconds", format!("{:.2}", process_cpu() - cpu0))];
+            fields.extend(memory_fields(base_private, &samples));
+            result(&fields);
+            return Ok(());
+        }
         let begin = Instant::now();
         let recorder = Recorder::start(config).map_err(|e| e.to_string())?;
         let first_frame = begin.elapsed();
@@ -719,7 +784,10 @@ mod bench {
         ];
         let begin = Instant::now();
         let (mut step, mut paused) = (0, 0);
+        let mut log = Vec::new();
         while begin.elapsed().as_secs_f64() < seconds {
+            let (at_us, s) = (t0.elapsed().as_micros(), recorder.status());
+            log.push(format!("s,{at_us},{},{},{}", s.duration.as_micros(), s.dropped, u8::from(s.paused)));
             let at = begin.elapsed().as_secs_f64();
             let (lap, part) = ((at / cycle) as usize, (at / cycle).fract());
             let next = lap * changes.len() + changes.iter().filter(|c| c.0 <= part).count();
@@ -742,15 +810,44 @@ mod bench {
         let recording = recorder.stop().map_err(|e| e.to_string())?;
         let stop = begin.elapsed();
         done.store(true, Relaxed);
-        painter.join().map_err(|_| "the painter failed")?;
+        let paints = painter.join().map_err(|_| "the painter failed")?;
         if let Some(t) = camera_maker {
             t.join().map_err(|_| "the camera failed")?;
         }
         let samples = sampler.join().map_err(|_| "the sampler failed")?;
+        log.extend(paints.iter().map(|(n, us)| format!("p,{n},{us}")));
+        std::fs::write(format!("{out}.log.csv"), log.join("\n")).map_err(|e| e.to_string())?;
         let harness_cpu = harness.load(Relaxed) as f64 / 1e6;
-        let cpu_seconds = process_cpu() - cpu0 - harness_cpu;
+        let cpu_total = process_cpu() - cpu0;
+        let cpu_seconds = cpu_total - harness_cpu;
 
-        // Peak of all samples, and the median of the first and last quarter after the first 5 s: growth.
+        let mut fields = vec![
+            ("encoder", status.backend),
+            ("files", recording.files.len().to_string()),
+            ("warning", recording.warning.unwrap_or_default().replace(['\t', '\n'], " ")),
+            ("media_seconds", format!("{:.2}", status.duration.as_secs_f64())),
+            ("frames", status.frames.to_string()),
+            ("dropped", status.dropped.to_string()),
+            ("first_frame_ms", format!("{:.0}", first_frame.as_secs_f64() * 1e3)),
+            ("stop_ms", format!("{:.0}", stop.as_secs_f64() * 1e3)),
+            ("quality", format!("{:?}", Quality::Automatic)),
+            ("requested_fps", fps.to_string()),
+            ("cpu_seconds", format!("{cpu_seconds:.2}")),
+            ("cpu_total_seconds", format!("{cpu_total:.2}")),
+            ("harness_cpu_seconds", format!("{harness_cpu:.2}")),
+        ];
+        fields.extend(memory_fields(base_private, &samples));
+        result(&fields);
+        Ok(())
+    }
+
+    fn result(fields: &[(&str, String)]) {
+        let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        println!("RESULT\t{}", line.join("\t"));
+    }
+
+    /// Peak of all samples, and the median of the first and last quarter after the first 5 s: growth.
+    fn memory_fields(base_private: u64, samples: &[[u64; 3]]) -> [(&'static str, String); 11] {
         let steady = &samples[samples.len().min(50)..];
         let quarter = (steady.len() / 4).max(1).min(steady.len());
         let mb = |b: u64| b as f64 / 1048576.0;
@@ -764,17 +861,7 @@ mod bench {
             (peak, median(steady), median(&steady[..quarter]), median(&steady[steady.len() - quarter..]))
         };
         let (private, ws, gpu) = (stats(0), stats(1), stats(2));
-        let fields = [
-            ("encoder", status.backend),
-            ("files", recording.files.len().to_string()),
-            ("warning", recording.warning.unwrap_or_default().replace(['\t', '\n'], " ")),
-            ("media_seconds", format!("{:.2}", status.duration.as_secs_f64())),
-            ("frames", status.frames.to_string()),
-            ("dropped", status.dropped.to_string()),
-            ("first_frame_ms", format!("{:.0}", first_frame.as_secs_f64() * 1e3)),
-            ("stop_ms", format!("{:.0}", stop.as_secs_f64() * 1e3)),
-            ("cpu_seconds", format!("{cpu_seconds:.2}")),
-            ("harness_cpu_seconds", format!("{harness_cpu:.2}")),
+        [
             ("private_before_mb", format!("{:.0}", mb(base_private))),
             ("private_peak_mb", format!("{:.0}", private.0)),
             ("private_median_mb", format!("{:.0}", private.1)),
@@ -782,12 +869,10 @@ mod bench {
             ("private_last_quarter_mb", format!("{:.1}", private.3)),
             ("ws_peak_mb", format!("{:.0}", ws.0)),
             ("ws_median_mb", format!("{:.0}", ws.1)),
-            ("gpu_peak_mb", format!("{:.0}", gpu.0)),
-            ("gpu_first_quarter_mb", format!("{:.1}", gpu.2)),
-            ("gpu_last_quarter_mb", format!("{:.1}", gpu.3)),
-        ];
-        let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        println!("RESULT\t{}", line.join("\t"));
-        Ok(())
+            ("dxgi_peak_mb", format!("{:.0}", gpu.0)),
+            ("dxgi_median_mb", format!("{:.0}", gpu.1)),
+            ("dxgi_first_quarter_mb", format!("{:.1}", gpu.2)),
+            ("dxgi_last_quarter_mb", format!("{:.1}", gpu.3)),
+        ]
     }
 }
