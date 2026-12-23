@@ -627,6 +627,7 @@ fn the_camera_file_uses_the_hardware_encoder_and_falls_back_to_software_with_the
 
 #[test]
 fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
     let (Some(ffmpeg), (w, h)) = (tool("ffmpeg"), (320u32, 240u32)) else { return };
     let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
     // The left half dark, the right half bright: a wrong pitch or plane order shows in the decoded halves.
@@ -696,6 +697,7 @@ fn private_mb() -> usize {
 #[test]
 #[ignore = "reads the memory of the whole process: run it alone"]
 fn the_hardware_camera_encoder_memory_stays_flat() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
     let (w, h) = (1280, 720);
     let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
     let mut frame = Nv12::new(w, h);
@@ -712,4 +714,17 @@ fn the_hardware_camera_encoder_memory_stays_flat() {
     run(10..160);
     let after = private_mb();
     assert!(after < before + 30, "{before} MB after 10 pictures, {after} MB after 160");
+}
+
+#[test]
+fn the_screen_and_the_camera_file_get_one_device_per_adapter() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
+    let Some(output) = device::outputs().ok().and_then(|o| o.into_iter().next()) else { return }; // no display
+    let first = Gpu::shared(&output.adapter).unwrap();
+    let second = thread::scope(|s| s.spawn(|| Gpu::shared(&output.adapter).unwrap()).join().unwrap());
+    assert!(Arc::ptr_eq(&first, &second));
+    // Nothing else holds it: after a recording the device goes, and with it the driver's memory.
+    let weak = Arc::downgrade(&first);
+    drop((first, second));
+    assert!(weak.upgrade().is_none());
 }

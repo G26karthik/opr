@@ -27,7 +27,11 @@ use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
-use std::{sync::OnceLock, thread, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    thread,
+    time::Duration,
+};
 use windows::{
     Graphics::Capture::GraphicsCaptureItem,
     Win32::{
@@ -42,7 +46,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     init_com();
     let (output, target, region) = resolve(&request.source)?;
     // Making the capture item and the device take 100 ms each and do not need one another.
-    let (item, gpu) = both(|| target.create(), || (!request.software).then(|| Gpu::on(&output.adapter)));
+    let (item, gpu) = both(|| target.create(), || (!request.software).then(|| Gpu::shared(&output.adapter)));
     let item = item?;
     let full = item.Size().map_err(|_| Error::SourceClosed)?;
     let full = (full.Width as u32, full.Height as u32);
@@ -132,13 +136,13 @@ struct HardwareMft {
     /// Each picture is written here, then copied into the encoder's texture.
     staging: ID3D11Texture2D,
     size: (u32, u32),
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
 }
 
 impl HardwareMft {
     fn open(size: (u32, u32), fps: u32) -> Result<Self> {
         let output = device::outputs()?.into_iter().next().ok_or_else(|| Error::Unsupported("no display".into()))?;
-        let gpu = Gpu::on(&output.adapter)?;
+        let gpu = Gpu::shared(&output.adapter)?;
         let mut encoder = Encoder::open(Some(&gpu), VideoCodec::H264, size, fps, false)?;
         encoder.test()?;
         // Not `UpdateSubresource`: for an NV12 texture the AMD driver keeps the memory of every upload, about
@@ -217,7 +221,7 @@ fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
 }
 
 fn open_gpu(
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
     (target, item): (Item, GraphicsCaptureItem),
     crop: Option<Rect>,
     size: (u32, u32),
@@ -284,7 +288,7 @@ struct Pipeline {
     encoder: Encoder,
     composer: Composer,
     capture: Capture,
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
     size: (u32, u32),
     /// The display's scale, for the quality.
     scale: f32,

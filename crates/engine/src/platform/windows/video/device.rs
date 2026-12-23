@@ -1,6 +1,7 @@
 //! Direct3D 11 devices, and which adapter and monitor show a display or a window.
 
 use crate::{Error, Result};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, LUID},
@@ -33,7 +34,31 @@ pub(super) struct Gpu {
     pub luid: Option<LUID>,
 }
 
+// SAFETY: a Direct3D 11 device is free-threaded, and `create` turns on the lock that serializes the calls on its
+// immediate context. Threads that share one may only copy and upload on it; the pipeline state is the screen's.
+unsafe impl Send for Gpu {}
+unsafe impl Sync for Gpu {}
+
 impl Gpu {
+    /// The device on `adapter` that is in use, else a new one. The screen and the camera's own file encode on one
+    /// device: a second one cost about 25 MB while recording (docs/research/memory-camera-audio.md).
+    pub fn shared(adapter: &IDXGIAdapter1) -> Result<Arc<Self>> {
+        static SHARED: Mutex<Vec<(LUID, Weak<Gpu>)>> = Mutex::new(Vec::new());
+        let desc = unsafe { adapter.GetDesc1() }.map_err(fail("Reading the graphics adapter"))?;
+        // Held while the device is made, so that two threads opening at once get the same one.
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.retain(|(_, gpu)| gpu.strong_count() > 0);
+        let found = shared.iter().find(|(luid, _)| *luid == desc.AdapterLuid).and_then(|(_, gpu)| gpu.upgrade());
+        // A removed device (driver update or reset) stays removed: make a new one.
+        if let Some(gpu) = found.filter(|g| unsafe { g.dev.GetDeviceRemovedReason() }.is_ok()) {
+            return Ok(gpu);
+        }
+        let gpu = Arc::new(Self::on(adapter)?);
+        shared.retain(|(luid, _)| *luid != desc.AdapterLuid);
+        shared.push((desc.AdapterLuid, Arc::downgrade(&gpu)));
+        Ok(gpu)
+    }
+
     pub fn on(adapter: &IDXGIAdapter1) -> Result<Self> {
         let err = fail("Reading the graphics adapter");
         let desc = unsafe { adapter.GetDesc1() }.map_err(&err)?;
