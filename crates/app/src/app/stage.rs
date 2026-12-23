@@ -165,8 +165,9 @@ impl App {
                 Some((shrink(&shot, crop, max), (crop.w, crop.h)))
             });
             on_ui(move |app| {
-                let _ = platform::set_capturable(native_id(app.ui.window()), true);
                 if app.stage.borrow().generation == generation {
+                    // Only the newest: a later refresh may still be taking its picture without this window.
+                    let _ = platform::set_capturable(native_id(app.ui.window()), true);
                     match picture {
                         Some((pixels, size)) => app.stage_ready(slint::Image::from_rgba8(pixels), size),
                         None if app.state().get_portal() => {
