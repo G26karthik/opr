@@ -419,11 +419,6 @@ impl Encoder {
         self.camera = camera;
     }
 
-    #[cfg(test)]
-    pub(super) fn codec(&self) -> &ICodecAPI {
-        &self.codec
-    }
-
     fn is_hardware(&self) -> bool {
         !self.targets.is_empty()
     }

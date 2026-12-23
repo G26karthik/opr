@@ -29,9 +29,6 @@ use windows::Win32::{
     Media::MediaFoundation::ICodecAPI,
 };
 
-mod ltr;
-mod roi;
-
 /// Tells hybrid-graphics drivers that this process wants the fast GPU (exported with /EXPORT).
 #[unsafe(no_mangle)]
 pub static NvOptimusEnablement: u32 = 1;

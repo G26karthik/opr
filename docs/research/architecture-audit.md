@@ -20,7 +20,8 @@ up to hours, device changes during a recording.
 6. The camera noise filter (camera/denoise.rs, examples/denoise.rs) cannot be turned on in the app; kept until a real
    webcam is measured.
 7. Two finished hardware probes (platform/windows/video/offline/ltr.rs, roi.rs; about 530 lines) duplicate what
-   docs/research records.
+   docs/research records. (Removed since: see
+   docs/research/compression.md and git history at b0f204c.)
 8. Recovery truncates at the first bad fragment (mp4/recover.rs): one damaged header mid-file deletes the rest.
 9. settings.json (which holds the marker) is written and renamed without sync_all.
 10. Most Windows unsafe blocks state no invariant (preview.rs, shell.rs, compose.rs, capture.rs, device.rs).
