@@ -16,7 +16,7 @@ enum Slot {
     Closed,
     /// Being opened on a worker thread, for this device id.
     Opening(String),
-    Open(Arc<dyn Camera>),
+    Open(String, Arc<dyn Camera>),
 }
 
 #[derive(Default)]
@@ -43,14 +43,24 @@ impl Devices {
 
     pub fn camera(&self) -> Option<Arc<dyn Camera>> {
         match &self.camera {
-            Slot::Open(camera) => Some(camera.clone()),
+            Slot::Open(_, camera) => Some(camera.clone()),
             _ => None,
         }
     }
 
     /// The camera is switched on but none is open: its list or the camera itself is still on the way.
     pub fn camera_missing(&self, on: bool) -> bool {
-        on && !matches!(self.camera, Slot::Open(_))
+        on && !matches!(self.camera, Slot::Open(..))
+    }
+
+    /// Whether this camera is open or on its way, so that a new list leaves it alone.
+    fn has_camera(&self, id: &str) -> bool {
+        match &self.camera {
+            Slot::Opening(wanted) => wanted == id,
+            // A chosen camera that left the list is opened again, which finds out that it is gone.
+            Slot::Open(open, _) => open == id && (id.is_empty() || self.cameras.iter().any(|d| d.id == id)),
+            Slot::Closed => false,
+        }
     }
 
     /// Takes the window list that was looked up and finds in it the window chosen by now. A chosen window
@@ -133,7 +143,12 @@ impl App {
                     on_ui(move |app| {
                         app.devices.borrow_mut().cameras = cameras;
                         app.push_devices();
-                        if app.settings.borrow().camera_on {
+                        let (on, id) = {
+                            let s = app.settings.borrow();
+                            (s.camera_on, s.camera.clone())
+                        };
+                        // Two opens of one device can fail as busy and switch the camera off.
+                        if on && !app.devices.borrow().has_camera(&id) {
                             app.reopen_camera();
                         }
                     });
@@ -206,11 +221,13 @@ impl App {
     fn camera_opened(self: &Rc<Self>, id: String, opened: opr_engine::Result<Arc<dyn Camera>>) {
         let current = matches!(&self.devices.borrow().camera, Slot::Opening(wanted) if *wanted == id);
         if !current {
-            return; // the choice changed while the camera was opening
+            // The choice changed while the camera was opening. Closing it waits for the driver.
+            thread::spawn(move || drop(opened));
+            return;
         }
         match opened {
             Ok(camera) => {
-                self.devices.borrow_mut().camera = Slot::Open(camera);
+                self.devices.borrow_mut().camera = Slot::Open(id, camera);
                 self.sync_bubble();
             }
             // The camera that was chosen is unplugged: the default one takes its place.
@@ -304,6 +321,29 @@ mod tests {
         assert!(Devices { camera: Slot::Opening(String::new()), ..Default::default() }.camera_missing(true));
         assert!(!Devices::default().camera_missing(false));
         assert!(!Devices { camera: Slot::Opening(String::new()), ..Default::default() }.camera_missing(false));
+    }
+
+    #[test]
+    fn a_new_camera_list_leaves_the_running_camera_alone() {
+        struct Fake;
+        impl Camera for Fake {
+            fn latest(&self) -> Option<(u64, Arc<opr_engine::video::CameraFrame>)> {
+                None
+            }
+        }
+        let listed = vec![Device { id: "a".into(), name: "A".into() }];
+        let opening = Devices { camera: Slot::Opening("a".into()), ..Default::default() };
+        assert!(opening.has_camera("a"), "a second open of the same device");
+        assert!(!opening.has_camera("b") && !Devices::default().has_camera(""));
+        let open = |id: &str| Devices {
+            camera: Slot::Open(id.into(), Arc::new(Fake)),
+            cameras: listed.clone(),
+            ..Default::default()
+        };
+        assert!(open("a").has_camera("a"));
+        assert!(open("").has_camera(""), "the default one is not in the list by its empty id");
+        assert!(!open("a").has_camera("b"));
+        assert!(!open("gone").has_camera("gone"), "unplugged: opening it again finds that out");
     }
 
     #[test]
