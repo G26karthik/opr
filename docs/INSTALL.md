@@ -36,6 +36,10 @@ The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and n
 extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it with
 `./OPR-...AppImage --appimage-extract-and-run`.
 
+From 0.1.4 there is also a smaller `OPR-<version>-linux-<arch>.tar.xz` with the same program, licences, desktop entry
+and icon, without the AppImage runtime: `tar -xJf OPR-*.tar.xz`, then run `./opr` in the new folder. It needs the same
+libraries as the AppImage. The AppImage stays the main Linux download.
+
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
 does not start without them. On Wayland the desktop asks you to choose what to share, and the Window and Area tabs are not offered. OPR 0.1.3
 keeps that choice for later runs (pick "Choose again in the system dialog" to change it); 0.1.2 asks at every start.
