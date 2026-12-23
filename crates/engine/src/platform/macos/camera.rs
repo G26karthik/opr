@@ -73,10 +73,13 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let device = find(Media::Camera, id, "camera")?;
+    // An empty id is resolved here, once: after an unplug the default is another camera.
+    // SAFETY: a plain property read.
+    let id = unsafe { device.uniqueID() }.to_string();
     let latest = Arc::new(Latest::default());
     let capture = start(device, &latest)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let (id, sink, halt) = (id.to_owned(), latest.clone(), stop.clone());
+    let (sink, halt) = (latest.clone(), stop.clone());
     let watch =
         thread::Builder::new().name("opr-camera-watch".into()).spawn(move || watch(capture, &id, &sink, &halt))?;
     Ok(Arc::new(Webcam { latest, stop, watch: Some(watch) }))
@@ -88,8 +91,8 @@ fn start(device: Retained<AVCaptureDevice>, latest: &Arc<Latest>) -> Result<Unch
     Capture::start(device, Media::Camera, "camera", move |sample, _| store(&sink, &pool, sample)).map(Unchecked)
 }
 
-/// Owns the session: when the camera disconnects the session ends, and the same camera (or, for the
-/// empty id, the default one) is opened again once it is back, checked every `POLL`.
+/// Owns the session: when the camera disconnects the session ends, and the same camera is opened again
+/// once it is back, checked every `POLL`.
 // shortcut: polls isConnected instead of observing AVCaptureDeviceWasDisconnectedNotification; up to 0.5 s later, no observer to manage.
 // A session interrupted while the device stays connected (another app took it) is not restarted; its pictures stop and go stale.
 fn watch(capture: Unchecked<Capture>, id: &str, latest: &Arc<Latest>, stop: &AtomicBool) {

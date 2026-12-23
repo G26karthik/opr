@@ -30,15 +30,16 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 /// Opens the camera and waits for its first picture, so that permission and availability
 /// problems are reported here. An empty `id` is the first camera. Afterwards the camera is
-/// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped.
+/// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped; only the camera
+/// opened first comes back.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let shared = Arc::new(Latest::default());
     let (stop, stopped) = mpsc::channel();
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
-        let (id, shared) = (id.to_owned(), shared.clone());
+        let (mut id, shared) = (id.to_owned(), shared.clone());
         thread::Builder::new().name("camera".into()).spawn(move || match startup() {
-            Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
+            Ok(_startup) => run(|| Stream::open(&mut id), &shared, &stopped, first, RETRY),
             Err(e) => drop(first.send(Err(e))),
         })?
     };
@@ -144,9 +145,10 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(id: &str) -> Result<Self> {
-        let activate =
-            devices()?.into_iter().find(|d| id.is_empty() || symlink(d) == id).ok_or(Error::DeviceLost("camera"))?;
+    fn open(id: &mut String) -> Result<Self> {
+        let devices = devices()?;
+        let ids: Vec<String> = devices.iter().map(symlink).collect();
+        let activate = choose(&ids, id).and_then(|i| devices.into_iter().nth(i)).ok_or(Error::DeviceLost("camera"))?;
         let source: IMFMediaSource = unsafe { activate.ActivateObject() }.map_err(to_error)?;
         match negotiate(&source) {
             Ok((reader, out)) => Ok(Self { reader, source, activate, out }),
@@ -198,6 +200,14 @@ impl Drop for Stream {
         let _ = unsafe { self.source.Shutdown() };
         let _ = unsafe { self.activate.ShutdownObject() };
     }
+}
+
+/// Which of the listed cameras to open. An empty `wanted` takes the first and names it, so that a reopen after an
+/// unplug finds that camera or none.
+fn choose(ids: &[String], wanted: &mut String) -> Option<usize> {
+    let i = ids.iter().position(|id| wanted.is_empty() || id == wanted)?;
+    wanted.clone_from(&ids[i]);
+    Some(i)
 }
 
 /// The row where the chroma plane starts, if a buffer of `buffer_rows` rows holds the whole picture. A decoder
@@ -385,6 +395,15 @@ fn to_error(e: windows::core::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopen_keeps_to_the_camera_that_was_the_default_at_the_start() {
+        let ids = ["external".to_owned(), "built-in".to_owned()];
+        let mut wanted = String::new();
+        assert_eq!(choose(&ids, &mut wanted), Some(0));
+        assert_eq!(choose(&ids[1..], &mut wanted), None, "unplugged: no other camera takes its place");
+        assert_eq!(choose(&ids, &mut wanted), Some(0));
+    }
     use std::time::Instant;
 
     fn m(codec: Codec, w: u32, h: u32, fps: f32) -> Mode {
