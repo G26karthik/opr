@@ -27,6 +27,28 @@ pub struct Pick {
     drag: Option<Drag>,
     /// Whether a recording starts once the area is confirmed.
     for_record: bool,
+    /// The screenshots for the selectors are on their way.
+    pending: bool,
+    /// Counts picks, so that screenshots which arrive for a cancelled one are ignored.
+    generation: u64,
+}
+
+impl Pick {
+    /// Returns what `takes` must be asked with once the screenshots are there.
+    fn begin(&mut self) -> u64 {
+        self.generation += 1;
+        self.pending = true;
+        self.generation
+    }
+
+    fn end(&mut self) {
+        self.generation += 1;
+        self.pending = false;
+    }
+
+    fn takes(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
 }
 
 struct Drag {
@@ -49,7 +71,11 @@ fn cursor(grab: Grab) -> i32 {
 
 impl App {
     pub(super) fn pick_area(self: &Rc<Self>, for_record: bool) {
-        self.area.borrow_mut().for_record = for_record;
+        let generation = {
+            let mut pick = self.area.borrow_mut();
+            pick.for_record = for_record;
+            pick.begin()
+        };
         self.hide_main();
         self.refresh_displays();
         let displays = self.devices.borrow().displays.clone();
@@ -57,7 +83,11 @@ impl App {
             thread::sleep(SETTLE);
             let shots: Vec<_> =
                 displays.into_iter().filter_map(|d| platform::screenshot(&d.id).ok().map(|s| (d, s))).collect();
-            on_ui(move |app| app.open_selectors(shots));
+            on_ui(move |app| {
+                if app.area.borrow().takes(generation) {
+                    app.open_selectors(shots);
+                }
+            });
         });
     }
 
@@ -88,6 +118,7 @@ impl App {
         }
         let mut pick = self.area.borrow_mut();
         (pick.windows, pick.selection, pick.drag) = (windows, None, None);
+        pick.pending = false;
     }
 
     fn pressed(&self, i: usize, at: (f32, f32)) {
@@ -149,13 +180,15 @@ impl App {
     }
 
     pub(super) fn picking(&self) -> bool {
-        !self.area.borrow().windows.is_empty()
+        let pick = self.area.borrow();
+        pick.pending || !pick.windows.is_empty()
     }
 
     /// Closes the selector windows and goes on with what the user was doing.
     pub(super) fn finish_pick(self: &Rc<Self>, confirmed: bool) {
         let (windows, for_record) = {
             let mut pick = self.area.borrow_mut();
+            pick.end();
             (std::mem::take(&mut pick.windows), std::mem::take(&mut pick.for_record))
         };
         for (window, _) in windows {
@@ -166,5 +199,21 @@ impl App {
         } else {
             self.show_main();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_pick_ignores_its_screenshots() {
+        let mut pick = Pick::default();
+        let first = pick.begin();
+        assert!(pick.pending && pick.takes(first), "a press during the pause must find a pick to cancel");
+        pick.end();
+        assert!(!pick.pending && !pick.takes(first), "cancelled, and the selectors would open anyway");
+        let (old, new) = (pick.begin(), pick.begin());
+        assert!(!pick.takes(old) && pick.takes(new));
     }
 }
