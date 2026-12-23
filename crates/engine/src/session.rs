@@ -116,6 +116,8 @@ pub struct Status {
 enum Topic {
     Other,
     Microphone,
+    SystemAudio,
+    AudioEncoder,
     Camera,
     Picture,
     Slept,
@@ -478,7 +480,7 @@ fn record_audio(
             }
             if let Some(open) = system_audio {
                 // Optional in practice: a computer without any output device can still record.
-                let input = open().inspect_err(|e| shared.warn(e)).ok();
+                let input = open().inspect_err(|e| shared.warn_as(Topic::SystemAudio, e.to_string())).ok();
                 sources.push(Source { input, open, microphone: false, retry_at: 0 });
             }
             let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
@@ -501,7 +503,8 @@ fn record_audio(
             Ok(()) => {}
             // A missing codec library (Linux) is no reason to lose the video: say so and record without sound.
             Err(e @ Error::Unsupported(_)) => {
-                shared.warn(&Error::platform("Recording sound", format!("{e}. The recording has no sound.")));
+                let why = Error::platform("Recording sound", format!("{e}. The recording has no sound."));
+                shared.warn_as(Topic::AudioEncoder, why.to_string());
                 let _ = packets.send(Packet::AudioEnd);
                 let _ = ready.send(Ok(()));
                 return;
@@ -541,13 +544,13 @@ fn record_audio(
             while lane.mixer.pull(until, &mut block) {
                 lane.silence.block(&block);
                 if let Err(e) = lane.encoder.encode(&block, &mut lane.encoded) {
-                    shared.warn(&e);
+                    shared.warn_as(Topic::AudioEncoder, e.to_string());
                     let _ = packets.send(Packet::AudioEnd);
                     return;
                 }
             }
             if stopping && let Err(e) = lane.encoder.finish(&mut lane.encoded) {
-                shared.warn(&e);
+                shared.warn_as(Topic::AudioEncoder, e.to_string());
             }
         }
         // Interleaved, so that the writer sees the tracks advance together when it switches files.
@@ -583,8 +586,12 @@ impl Source {
     /// Forwards new samples that fall into recorded time, and reopens the device after a failure.
     fn read(&mut self, shared: &Shared, mut push: impl FnMut(i64, &[f32])) {
         let now = platform::now();
+        let topic = if self.microphone { Topic::Microphone } else { Topic::SystemAudio };
         if self.input.is_none() && now >= self.retry_at {
             self.input = (self.open)().ok();
+            if self.input.is_some() {
+                shared.unwarn(topic);
+            }
             // Opening can take longer than a second, and the other source has to be read in between.
             self.retry_at = platform::now() + SECOND;
         }
@@ -600,7 +607,6 @@ impl Source {
             }
         });
         if let Err(e) = result {
-            let topic = if microphone { Topic::Microphone } else { Topic::Other };
             shared.warn_as(topic, e.to_string());
             self.input = None;
             self.retry_at = now + SECOND;
@@ -1400,6 +1406,67 @@ mod tests {
         assert!(why.contains("microphone was lost") && why.contains("the disk is gone"), "{why}");
         assert!(recording.unfinished);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    struct Plugged;
+
+    impl AudioInput for Plugged {
+        fn read(&mut self, _: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_device_that_comes_back_takes_its_warning_with_it() {
+        for microphone in [true, false] {
+            let shared = Shared::default();
+            let open: OpenAudio = Box::new(|| Ok(Box::new(Plugged)));
+            let mut source = Source { open, input: Some(Box::new(Unplugged)), microphone, retry_at: 0 };
+            source.read(&shared, |_, _| {});
+            assert!(shared.warning().is_some_and(|w| w.contains("unplugged")));
+            source.retry_at = 0; // the second has passed
+            source.read(&shared, |_, _| {});
+            assert_eq!(shared.warning(), None, "microphone: {microphone}");
+        }
+    }
+
+    struct Unplugged;
+
+    impl AudioInput for Unplugged {
+        fn read(&mut self, _: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+            Err(Error::platform("Sound", "unplugged"))
+        }
+    }
+
+    struct BrokenEncoder;
+
+    impl AacEncoder for BrokenEncoder {
+        fn config(&self) -> (Vec<u8>, u32) {
+            (Vec::new(), 0)
+        }
+        fn encode(&mut self, _: &[f32], _: &mut Vec<Vec<u8>>) -> Result<()> {
+            Err(Error::platform("The audio encoder", "failed"))
+        }
+        fn finish(&mut self, _: &mut Vec<Vec<u8>>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_later_warning_does_not_replace_a_failed_audio_encoder() {
+        let shared = Shared::default();
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now() - SECOND, platform::uptime() - SECOND));
+        let (packets, _queue) = sync_channel(100);
+        let (ready, _opened) = sync_channel(1);
+        let microphone: OpenAudio = Box::new(|| Ok(Box::new(Plugged)));
+        let aac: OpenAac = Box::new(|_| Ok(Box::new(BrokenEncoder)));
+        let system: OpenAudio = Box::new(|| Err(Error::platform("System sound", "no output device")));
+        record_audio(&shared, Some(microphone), Some(system), aac, (false, 128_000), &packets, ready);
+        shared.warn(&Error::platform("The pointer log", "disk full"));
+        let all: String = lock(&shared.warnings).iter().map(|w| w.1.as_str()).collect();
+        for part in ["no output device", "audio encoder", "pointer log"] {
+            assert!(all.contains(part), "{part} is missing: {all}");
+        }
     }
 
     #[test]
