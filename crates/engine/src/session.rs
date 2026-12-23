@@ -182,7 +182,7 @@ impl Shared {
         let now = platform::now();
         let mut slept = false;
         let out = lock(&self.timeline).as_mut().map(|t| {
-            slept = t.advance(now);
+            slept = t.advance(now, platform::uptime());
             f(t, now)
         });
         if slept {
@@ -634,7 +634,7 @@ fn record_video(
         return; // the start failed for lack of audio: no file
     }
     drop(ready); // from here on the writer reports
-    *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+    *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime()));
     if let Some((use_, file)) = pointer {
         video.zoom = use_.zoom.then(Zoom::default);
         video.pointer = Pointer::create(file.as_deref(), use_.source).inspect_err(|e| shared.warn(e)).ok();
@@ -1281,7 +1281,7 @@ mod tests {
     fn waking_from_sleep_stays_paused_and_says_so_until_resumed() {
         let shared = Arc::new(Shared::default());
         // The last look at the clock was ten seconds ago.
-        *lock(&shared.timeline) = Some(Timeline::start(platform::now() - 10 * SECOND));
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime() - 10 * SECOND));
         let recorder = Recorder { shared, writer: None, camera: None, extras: Vec::new() };
         let status = recorder.status();
         assert!(status.paused);
@@ -1441,7 +1441,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("out.camera.mp4");
         let shared = Arc::new(Shared::default());
-        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime()));
         let camera = Arc::new(Webcam(Latest::default()));
         camera.0.publish(picture());
         let times = Arc::new(Mutex::new(Vec::new()));
@@ -1597,7 +1597,7 @@ mod tests {
     #[test]
     fn the_reported_backend_follows_a_fallback_during_the_recording() {
         let shared = Arc::new(Shared::default());
-        *lock(&shared.timeline) = Some(Timeline::start(platform::now()));
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime()));
         *lock(&shared.backend) = "gpu".into();
         let (packets, _rx) = std::sync::mpsc::sync_channel(1000);
         let mut video = VideoLoop {

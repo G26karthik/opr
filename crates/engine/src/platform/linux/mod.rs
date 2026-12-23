@@ -29,6 +29,12 @@ use std::{
     thread,
 };
 
+/// Like [now], but counting the time the computer slept: CLOCK_BOOTTIME in nanoseconds.
+pub fn uptime() -> i64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    t.tv_sec * 1_000_000_000 + t.tv_nsec as i64
+}
+
 /// CLOCK_MONOTONIC in nanoseconds, the clock behind `std::time::Instant` and PulseAudio stream times.
 pub fn now() -> i64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

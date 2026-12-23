@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! now() -> i64                                             monotonic host clock, nanoseconds; stamps audio blocks too
+//! uptime() -> i64                                          the same, counting the time the computer slept
 //! displays() -> Result<Vec<Display>>                       primary first
 //! windows() -> Result<Vec<Window>>                         visible, titled, not our own
 //! cameras() -> Result<Vec<Device>>

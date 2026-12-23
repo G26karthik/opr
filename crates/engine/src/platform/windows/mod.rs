@@ -39,6 +39,11 @@ use windows::{
     core::{HSTRING, w},
 };
 
+/// Like [now], but counting the time the computer slept, which QueryPerformanceCounter already does.
+pub fn uptime() -> i64 {
+    now()
+}
+
 /// QueryPerformanceCounter in nanoseconds, the clock WASAPI stamps its blocks with.
 pub fn now() -> i64 {
     static FREQUENCY: OnceLock<i64> = OnceLock::new();
