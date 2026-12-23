@@ -56,6 +56,7 @@ impl CpuCapture for Feed {
         let Some(data) = self.0.borrow_mut().take() else { return Ok(false) };
         lend(FrameView {
             format: PixelFormat::Bgra,
+            color: Default::default(),
             w: SIZE.0,
             h: SIZE.1,
             stride: SIZE.0 as usize * 4,

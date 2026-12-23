@@ -298,6 +298,7 @@ impl CpuCapture for Capture {
         let dirty = if self.all { &[][..] } else { &self.dirty };
         let view = FrameView {
             format: PixelFormat::Bgra,
+            color: Default::default(),
             w: self.rect.w,
             h: self.rect.h,
             stride: self.rect.w as usize * 4,

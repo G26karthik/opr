@@ -116,7 +116,14 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
             let pictures: Vec<_> = (0..8)
                 .map(|_| {
                     let data: Vec<u8> = (0..w * h).flat_map(|_| noise.next().to_le_bytes()).collect();
-                    Arc::new(CameraFrame { format: PixelFormat::Bgra, w, h, stride: w as usize * 4, data })
+                    Arc::new(CameraFrame {
+                        format: PixelFormat::Bgra,
+                        color: Default::default(),
+                        w,
+                        h,
+                        stride: w as usize * 4,
+                        data,
+                    })
                 })
                 .collect();
             for picture in pictures.iter().cycle() {

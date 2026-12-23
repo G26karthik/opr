@@ -14,7 +14,7 @@ use super::{Device, now};
 use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE},
-    frame::{Image, PixelFormat},
+    frame::{Image, PixelFormat, Yuv},
     video::{Camera, CameraFrame},
 };
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -267,7 +267,7 @@ impl Scene {
         for bit in 0..16 {
             fill(448 + 24 * bit, 640, 24, 32, [if n >> (15 - bit) & 1 == 1 { 235 } else { 16 }, 128, 128]);
         }
-        CameraFrame { format: PixelFormat::Nv12, w: W as u32, h: H as u32, stride: W, data }
+        CameraFrame { format: PixelFormat::Nv12, color: Yuv::BT709, w: W as u32, h: H as u32, stride: W, data }
     }
 }
 

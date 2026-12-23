@@ -467,7 +467,14 @@ mod bench {
             let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
                 let (w, h) = (CAM.0 as u32, CAM.1 as u32);
                 let stride = CAM.0 * 2;
-                pool.push(Arc::new(CameraFrame { format: PixelFormat::Yuy2, w, h, stride, data: Vec::new() }));
+                pool.push(Arc::new(CameraFrame {
+                    format: PixelFormat::Yuy2,
+                    color: Default::default(),
+                    w,
+                    h,
+                    stride,
+                    data: Vec::new(),
+                }));
                 pool.len() - 1
             });
             camera_picture(&noise, seed, tick, lowlight, &mut Arc::get_mut(&mut pool[i]).expect("free").data);

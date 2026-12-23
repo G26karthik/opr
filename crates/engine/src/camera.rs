@@ -9,8 +9,8 @@ mod mask;
 
 use crate::{
     Error, Result,
-    color::{BT601, BT601_TO_709, BT709, Inverse},
-    frame::{FrameView, Image, Layer, PixelFormat},
+    color::{BT601, BT709, Inverse, Matrix, to_bt709},
+    frame::{FrameView, Image, Layer, PixelFormat, Yuv},
     scale::{Scratch as Resampler, Taps, resample},
     video::{Camera, CpuCapture},
 };
@@ -24,8 +24,10 @@ const MAX_OUTLINE: usize = 4096;
 const MAX_USE: usize = 16;
 const MAX_PNG_BYTES: u64 = 16 << 20;
 const MAX_PNG_SIDE: u32 = 4096;
-const INV709: Inverse = BT709.inverse();
-const INV601: Inverse = BT601.inverse();
+
+fn matrix(color: Yuv) -> Matrix {
+    if color.bt709 { BT709 } else { BT601 }
+}
 
 fn bad(what: impl Display) -> Error {
     Error::platform("camera layout", what)
@@ -313,20 +315,37 @@ impl CpuCapture for CameraFeed {
         if !readable(&cam) {
             return Ok(false);
         }
-        if cam.format == PixelFormat::Bgra || (cam.format == PixelFormat::Nv12 && (cam.w, cam.h) == self.size) {
+        let as_it_is = cam.format == PixelFormat::Nv12 && cam.color == Yuv::BT709 && (cam.w, cam.h) == self.size;
+        if cam.format == PixelFormat::Bgra || as_it_is {
             lend(cam);
             return Ok(true);
         }
-        if cam.format == PixelFormat::Yuy2 && (cam.w, cam.h) == self.size {
-            yuy2_to_nv12(&cam, &mut self.nv12);
-            let (w, h) = (cam.w, cam.h);
-            lend(FrameView { format: PixelFormat::Nv12, w, h, stride: w as usize, data: &self.nv12, dirty: &[] });
+        if (cam.w, cam.h) == self.size {
+            to_bt709_nv12(&cam, &mut self.nv12);
+            let (w, h, color) = (cam.w, cam.h, Yuv::BT709);
+            lend(FrameView {
+                format: PixelFormat::Nv12,
+                color,
+                w,
+                h,
+                stride: w as usize,
+                data: &self.nv12,
+                dirty: &[],
+            });
             return Ok(true);
         }
         let (w, h) = (cam.w as usize, cam.h as usize);
         self.bgra.resize(w * h * 4, 0);
         sample(&cam, [0.0, 0.0, w as f64, h as f64], false, (w, h), &mut self.bgra, &mut self.scratch);
-        lend(FrameView { format: PixelFormat::Bgra, w: cam.w, h: cam.h, stride: w * 4, data: &self.bgra, dirty: &[] });
+        lend(FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: cam.w,
+            h: cam.h,
+            stride: w * 4,
+            data: &self.bgra,
+            dirty: &[],
+        });
         Ok(true)
     }
 
@@ -335,30 +354,51 @@ impl CpuCapture for CameraFeed {
     }
 }
 
-/// BT.601 YUY2 (a readable one) as BT.709 NV12 with the width as stride: each luma uses its pair's
-/// chroma, and each chroma sample is the average of its two rows (an odd last row pairs with itself).
-fn yuy2_to_nv12(f: &FrameView, out: &mut Vec<u8>) {
+/// A readable YUY2 or NV12 picture as BT.709 NV12 with the width as stride. YUY2 has a chroma sample per
+/// row and pixel pair: each luma uses its pair's, and each output chroma sample is the average of its two
+/// rows (an odd last row pairs with itself). NV12 keeps its sampling.
+fn to_bt709_nv12(f: &FrameView, out: &mut Vec<u8>) {
     let (w, h) = (f.w as usize, f.h as usize);
     out.resize(w * (h + h.div_ceil(2)), 0);
     let (ys, uvs) = out.split_at_mut(w * h);
-    let m = BT601_TO_709;
+    let m = to_bt709(matrix(f.color), f.color.full_range);
+    let black = if f.color.full_range { 0 } else { 16 };
     let q = |x: i32, offset: i32| (((x + 32768) >> 16) + offset).clamp(0, 255) as u8;
+    // Two luma samples that share one chroma pair.
+    let lumas = |y: [u8; 2], u: u8, v: u8| {
+        let c = m[0][1] * (u as i32 - 128) + m[0][2] * (v as i32 - 128);
+        y.map(|y| q(m[0][0] * (y as i32 - black) + c, 16))
+    };
+    // `u` and `v` are `n` times a sample without its offset.
+    let chroma =
+        |u: i32, v: i32, n: i32| [q((m[1][1] * u + m[1][2] * v) / n, 128), q((m[2][1] * u + m[2][2] * v) / n, 128)];
+    if f.format == PixelFormat::Nv12 {
+        let (luma, uv) = f.data.split_at(f.stride * h);
+        for (r, dst) in ys.chunks_exact_mut(w).enumerate() {
+            let (y, c) = (&luma[r * f.stride..][..w], &uv[r / 2 * f.stride..][..w]);
+            for ((y, c), d) in y.as_chunks::<2>().0.iter().zip(c.as_chunks::<2>().0).zip(dst.as_chunks_mut::<2>().0) {
+                *d = lumas(*y, c[0], c[1]);
+            }
+        }
+        for (r, dst) in uvs.chunks_exact_mut(w).enumerate() {
+            let c = &uv[r * f.stride..][..w];
+            for (c, d) in c.as_chunks::<2>().0.iter().zip(dst.as_chunks_mut::<2>().0) {
+                *d = chroma(c[0] as i32 - 128, c[1] as i32 - 128, 1);
+            }
+        }
+        return;
+    }
     let row = |r: usize| &f.data[r * f.stride..][..w * 2];
     for (r, dst) in ys.chunks_exact_mut(w).enumerate() {
         for (p, d) in row(r).as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<2>().0) {
-            let (u, v) = (p[1] as i32 - 128, p[3] as i32 - 128);
-            let c = m[0][1] * u + m[0][2] * v;
-            d[0] = q(m[0][0] * (p[0] as i32 - 16) + c, 16);
-            d[1] = q(m[0][0] * (p[2] as i32 - 16) + c, 16);
+            *d = lumas([p[0], p[2]], p[1], p[3]);
         }
     }
     for (r, dst) in uvs.chunks_exact_mut(w).enumerate() {
         let (a, b) = (row(2 * r), row((2 * r + 1).min(h - 1)));
         for ((pa, pb), d) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).zip(dst.as_chunks_mut::<2>().0) {
-            // The sum of two rows, so twice the value: half the weights.
-            let (u, v) = (pa[1] as i32 + pb[1] as i32 - 256, pa[3] as i32 + pb[3] as i32 - 256);
-            d[0] = q((m[1][1] * u + m[1][2] * v) / 2, 128);
-            d[1] = q((m[2][1] * u + m[2][2] * v) / 2, 128);
+            // The sum of two rows, so twice the value.
+            *d = chroma(pa[1] as i32 + pb[1] as i32 - 256, pa[3] as i32 + pb[3] as i32 - 256, 2);
         }
     }
 }
@@ -406,6 +446,7 @@ fn sample(
             Taps::new(y / hy, ch / hy, h, sh.div_ceil(sub.1), false),
         )
     };
+    let inverse = matrix(cam.color).inverse(cam.color.full_range);
     match cam.format {
         PixelFormat::Bgra => {
             let t = taps((1, 1));
@@ -418,7 +459,7 @@ fn sample(
             let uv = &cam.data[cam.stride * sh..];
             resample::<1>(cam.data, cam.stride, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
             resample::<2>(uv, cam.stride, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
-            to_bgra::<1, 2>(&s.luma, &s.chroma, &INV709, out);
+            to_bgra::<1, 2>(&s.luma, &s.chroma, &inverse, out);
         }
         // Resampled straight from the packed picture, without a planar copy: luma as 2-byte pixels
         // (Y, then U or V) and chroma as 4-byte pairs (Y0 U Y1 V). The extra channels are dropped.
@@ -428,7 +469,7 @@ fn sample(
             let (lt, ct) = (taps((1, 1)), taps((2, 1)));
             resample::<2>(cam.data, cam.stride, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
             resample::<4>(cam.data, cam.stride, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
-            to_bgra::<2, 4>(&s.luma, &s.chroma, &INV601, out);
+            to_bgra::<2, 4>(&s.luma, &s.chroma, &inverse, out);
         }
     }
 }
@@ -484,7 +525,7 @@ mod tests {
         } else {
             w
         } as usize;
-        FrameView { format, w, h, stride, data, dirty: &[] }
+        FrameView { format, color: Default::default(), w, h, stride, data, dirty: &[] }
     }
 
     fn base() -> CameraLayout {
@@ -582,13 +623,61 @@ mod tests {
         let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
         assert!(!feed.latest(&mut |_| panic!("nothing published yet")).unwrap());
         for (format, stride, data) in frames {
-            latest.publish(Arc::new(CameraFrame { format, w, h, stride, data }));
+            latest.publish(Arc::new(CameraFrame { format, color: Default::default(), w, h, stride, data }));
             let mut seen = None;
             assert!(feed.latest(&mut |f| seen = Some((f.format, f.w, f.h, f.data.iter().all(|&v| v >= 254)))).unwrap());
             // YUV of the file's size is lent as NV12, BGRA as it is.
             let want = if format == PixelFormat::Bgra { (format, true) } else { (PixelFormat::Nv12, false) };
             assert_eq!(seen, Some((want.0, w, h, want.1)), "{format:?}");
             assert!(!feed.latest(&mut |_| panic!("same picture lent twice")).unwrap());
+        }
+    }
+
+    /// Green (0, 191, 0) as a camera with each colour description sends it, at 16x16.
+    fn green() -> [(Yuv, [u8; 3]); 3] {
+        [
+            (Yuv::default(), [112, 72, 58]),
+            (Yuv::BT709, [133, 63, 52]),
+            (Yuv { bt709: false, full_range: true }, [112, 65, 48]), // MJPEG
+        ]
+    }
+
+    fn nv12_16x16([y, u, v]: [u8; 3]) -> Vec<u8> {
+        [vec![y; 256], [u, v].repeat(64)].concat()
+    }
+
+    #[test]
+    fn a_camera_picture_is_read_with_the_matrix_and_range_it_declares() {
+        for (color, yuv) in green() {
+            let data = nv12_16x16(yuv);
+            let camera = FrameView { color, ..view(PixelFormat::Nv12, (16, 16), &data) };
+            let layout = CameraLayout { shape: Shape::Rect { radius: 0.0 }, ..base() };
+            let layer = renderer(&layout).render(&camera).unwrap();
+            let [b, g, r, _] = pixel(&layer, layer.image.w / 2, layer.image.h / 2);
+            assert!(b <= 2 && g.abs_diff(191) <= 2 && r <= 2, "{color:?}: {:?}", (r, g, b));
+        }
+    }
+
+    #[test]
+    fn nv12_of_any_colour_description_is_lent_as_bt709_nv12() {
+        use crate::video::{CameraFrame, Latest};
+        struct Fake(Arc<Latest>);
+        impl Camera for Fake {
+            fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+                self.0.get()
+            }
+        }
+        let latest = Arc::new(Latest::default());
+        let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (16, 16));
+        for (color, yuv) in green() {
+            let data = nv12_16x16(yuv);
+            latest.publish(Arc::new(CameraFrame { format: PixelFormat::Nv12, color, w: 16, h: 16, stride: 16, data }));
+            let mut seen = None;
+            assert!(feed.latest(&mut |f| seen = Some((f.color, f.data.to_vec()))).unwrap());
+            let (lent, data) = seen.unwrap();
+            let got = [data[0], data[256], data[257]];
+            assert_eq!(lent, Yuv::BT709);
+            assert!(got.iter().zip([133, 63, 52]).all(|(a, b)| a.abs_diff(b) <= 1), "{color:?}: {got:?}");
         }
     }
 
@@ -606,7 +695,14 @@ mod tests {
         let latest = Arc::new(Latest::default());
         let mut feed = CameraFeed::new(Arc::new(Fake(latest.clone())), (w, h));
         let data = [81, 90, 81, 240].repeat((w * h / 2) as usize);
-        latest.publish(Arc::new(CameraFrame { format: PixelFormat::Yuy2, w, h, stride: w as usize * 2, data }));
+        latest.publish(Arc::new(CameraFrame {
+            format: PixelFormat::Yuy2,
+            color: Default::default(),
+            w,
+            h,
+            stride: w as usize * 2,
+            data,
+        }));
         let mut seen = None;
         assert!(feed.latest(&mut |f| seen = Some((f.format, f.stride, f.data.to_vec()))).unwrap());
         let (format, stride, data) = seen.unwrap();
@@ -657,6 +753,7 @@ mod tests {
                         .collect();
                     let view = FrameView {
                         format: PixelFormat::Yuy2,
+                        color: Default::default(),
                         w: w as u32,
                         h: h as u32,
                         stride,
@@ -664,7 +761,7 @@ mod tests {
                         dirty: &[],
                     };
                     let mut out = Vec::new();
-                    yuy2_to_nv12(&view, &mut out);
+                    to_bt709_nv12(&view, &mut out);
                     assert_eq!(out.len(), w * (h + h.div_ceil(2)));
                     let at = |r: usize, i: usize| f64::from(data[r * stride + i]);
                     for r in 0..h {

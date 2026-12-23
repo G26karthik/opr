@@ -904,6 +904,7 @@ fn write_camera(
     *lock(&shared.camera_backend) = encoder.name();
     let black = Arc::new(CameraFrame {
         format: PixelFormat::Bgra,
+        color: Default::default(),
         w,
         h,
         stride: w as usize * 4,
@@ -1364,7 +1365,14 @@ mod tests {
     }
 
     fn picture() -> Arc<CameraFrame> {
-        Arc::new(CameraFrame { format: PixelFormat::Bgra, w: 16, h: 16, stride: 64, data: vec![200; 16 * 64] })
+        Arc::new(CameraFrame {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: 16,
+            h: 16,
+            stride: 64,
+            data: vec![200; 16 * 64],
+        })
     }
 
     /// Writes the fixture's picture for every frame, and fails at frame `fail_at`.

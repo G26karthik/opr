@@ -391,7 +391,15 @@ mod tests {
     }
 
     fn view<'a>(w: usize, h: usize, data: &'a [u8], dirty: &'a [Rect]) -> FrameView<'a> {
-        FrameView { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride: w * 4, data, dirty }
+        FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: w as u32,
+            h: h as u32,
+            stride: w * 4,
+            data,
+            dirty,
+        }
     }
 
     fn picture(canvas: &mut Canvas, w: usize, h: usize, data: &[u8], dirty: &[Rect], layers: &[Layer]) -> Vec<u8> {
@@ -432,7 +440,15 @@ mod tests {
         let (w, h, stride) = (16usize, 8usize, 20usize);
         let data = Rng(3).bytes(stride * (h + h / 2));
         let mut canvas = Canvas::new(w as u32, h as u32);
-        let nv12 = FrameView { format: PixelFormat::Nv12, w: w as u32, h: h as u32, stride, data: &data, dirty: &[] };
+        let nv12 = FrameView {
+            format: PixelFormat::Nv12,
+            color: Default::default(),
+            w: w as u32,
+            h: h as u32,
+            stride,
+            data: &data,
+            dirty: &[],
+        };
         canvas.set_screen(&nv12);
         let got = canvas.compose(&[]).data.clone();
         let rows = |plane: usize, n: usize| (0..n).flat_map(move |y| (0..w).map(move |x| plane + y * stride + x));

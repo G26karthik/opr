@@ -2,7 +2,7 @@
 
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
+    frame::{FrameView, Layer, Nv12, PixelFormat, Rect, Yuv},
     platform::{Quality, Resolution},
 };
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,7 @@ pub trait Camera: Send + Sync {
 
 pub struct CameraFrame {
     pub format: PixelFormat,
+    pub color: Yuv,
     pub w: u32,
     pub h: u32,
     pub stride: usize,
@@ -183,7 +184,15 @@ pub struct CameraFrame {
 
 impl CameraFrame {
     pub fn view(&self) -> FrameView<'_> {
-        FrameView { format: self.format, w: self.w, h: self.h, stride: self.stride, data: &self.data, dirty: &[] }
+        FrameView {
+            format: self.format,
+            color: self.color,
+            w: self.w,
+            h: self.h,
+            stride: self.stride,
+            data: &self.data,
+            dirty: &[],
+        }
     }
 }
 
@@ -199,7 +208,7 @@ pub(crate) fn free_frame(
 ) -> &mut Arc<CameraFrame> {
     pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
     let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
-        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
+        pool.push(Arc::new(CameraFrame { format, color: Default::default(), w, h, stride, data: Vec::new() }));
         pool.len() - 1
     });
     &mut pool[i]
@@ -290,7 +299,16 @@ mod tests {
 
     #[test]
     fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {
-        let frame = || Arc::new(CameraFrame { format: PixelFormat::Nv12, w: 2, h: 2, stride: 2, data: vec![0; 6] });
+        let frame = || {
+            Arc::new(CameraFrame {
+                format: PixelFormat::Nv12,
+                color: Default::default(),
+                w: 2,
+                h: 2,
+                stride: 2,
+                data: vec![0; 6],
+            })
+        };
         let latest = Latest::default();
         assert!(latest.get().is_none());
         latest.publish(frame());

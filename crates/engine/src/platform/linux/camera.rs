@@ -3,7 +3,7 @@
 
 use crate::{
     Error, Result,
-    frame::PixelFormat,
+    frame::{PixelFormat, Yuv},
     platform::Device,
     video::{Camera, CameraFrame, Latest, free_frame},
 };
@@ -188,8 +188,8 @@ fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Resu
             Ok((data, meta)) => {
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
-                if let Some(frame) = picture(&mut pool, kind, data, format.width, format.height, format.stride as usize)
-                {
+                let (w, h, stride) = (format.width, format.height, format.stride as usize);
+                if let Some(frame) = picture(&mut pool, kind, color(&format), data, w, h, stride) {
                     latest.publish(frame);
                 }
                 false
@@ -233,10 +233,20 @@ fn open(path: &str) -> Result<(Stream<'static>, Kind, v4l::Format)> {
     Ok((stream, kind, format))
 }
 
+/// What a raw picture of this format holds; unstated means BT.601 limited range, as UVC has it.
+// shortcut: the v4l crate drops `ycbcr_enc`, so BT.709 is seen only where the colour space says it.
+fn color(format: &v4l::Format) -> Yuv {
+    Yuv {
+        bt709: matches!(format.colorspace, v4l::format::Colorspace::Rec709),
+        full_range: matches!(format.quantization, v4l::format::Quantization::FullRange),
+    }
+}
+
 /// The picture in `data` as a frame from `pool`; `None` for a corrupt one.
 fn picture(
     pool: &mut Vec<Arc<CameraFrame>>,
     kind: Kind,
+    color: Yuv,
     data: &[u8],
     w: u32,
     h: u32,
@@ -259,6 +269,7 @@ fn picture(
     };
     let slot = free_frame(pool, format, w, h, stride);
     let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
+    frame.color = color;
     frame.data.clear();
     frame.data.extend_from_slice(data);
     Some(slot.clone())
@@ -337,15 +348,15 @@ mod tests {
             .unwrap()
             .stdout;
         let mut pool = Vec::new();
-        let frame = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
+        let frame = picture(&mut pool, Kind::Mjpeg, Yuv::default(), &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
         assert_eq!((frame.format, frame.w, frame.h, frame.stride), (PixelFormat::Bgra, 64, 48, 256));
         let pixel = &frame.data[(24 * 64 + 32) * 4..][..4];
         assert!(pixel[0].abs_diff(0xe0) < 8 && pixel[1].abs_diff(0x60) < 8 && pixel[2].abs_diff(0x20) < 8, "{pixel:?}");
-        assert!(picture(&mut pool, Kind::Mjpeg, b"not a jpeg", 0, 0, 0).is_none());
+        assert!(picture(&mut pool, Kind::Mjpeg, Yuv::default(), b"not a jpeg", 0, 0, 0).is_none());
         // A second picture lands in the frame the first one left behind.
         let first = frame.data.as_ptr();
         drop(frame);
-        let again = picture(&mut pool, Kind::Mjpeg, &jpeg, 0, 0, 0).unwrap();
+        let again = picture(&mut pool, Kind::Mjpeg, Yuv::default(), &jpeg, 0, 0, 0).unwrap();
         assert_eq!((again.data.as_ptr(), pool.len()), (first, 1));
     }
 
@@ -353,17 +364,17 @@ mod tests {
     fn raw_pictures_reuse_frames_that_nobody_holds() {
         let mut pool = Vec::new();
         let (a, b) = ([1u8; 8], [2u8; 8]);
-        let first = picture(&mut pool, Kind::Yuyv, &a, 2, 2, 4).unwrap();
+        let first = picture(&mut pool, Kind::Yuyv, Yuv::default(), &a, 2, 2, 4).unwrap();
         let kept = first.data.as_ptr();
         // A frame a reader still holds is not overwritten.
-        let second = picture(&mut pool, Kind::Yuyv, &b, 2, 2, 4).unwrap();
+        let second = picture(&mut pool, Kind::Yuyv, Yuv::default(), &b, 2, 2, 4).unwrap();
         assert_eq!((first.data.as_slice(), second.data.as_slice(), pool.len()), (&a[..], &b[..], 2));
         drop((first, second));
-        let third = picture(&mut pool, Kind::Yuyv, &b[..6], 2, 2, 4).unwrap();
+        let third = picture(&mut pool, Kind::Yuyv, Yuv::default(), &b[..6], 2, 2, 4).unwrap();
         assert_eq!((third.data.as_slice(), pool.len()), (&b[..6], 2));
         assert_eq!(third.data.as_ptr(), kept);
         // A new shape starts a new pool.
-        picture(&mut pool, Kind::Nv12, &a, 4, 1, 4).unwrap();
+        picture(&mut pool, Kind::Nv12, Yuv::default(), &a, 4, 1, 4).unwrap();
         assert_eq!(pool.len(), 1);
     }
 }

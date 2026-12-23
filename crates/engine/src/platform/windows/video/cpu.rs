@@ -43,7 +43,15 @@ impl CpuCapture for WgcCpu {
         let stride = mapped.RowPitch as usize;
         // SAFETY: the mapping holds `h` rows of `stride` bytes until `Unmap`.
         let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * h as usize) };
-        lend(FrameView { format: PixelFormat::Bgra, w, h, stride, data, dirty: &self.capture.dirty });
+        lend(FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w,
+            h,
+            stride,
+            data,
+            dirty: &self.capture.dirty,
+        });
         unsafe { ctx.Unmap(&screen.tex, 0) };
         Ok(true)
     }

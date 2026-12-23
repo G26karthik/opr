@@ -379,7 +379,15 @@ impl CpuCapture for Capture {
         let (w, h) = latest.size;
         drop(latest);
         let dirty = &self.dirty;
-        lend(FrameView { format: PixelFormat::Bgra, w, h, stride: w as usize * 4, data: &self.front, dirty });
+        lend(FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w,
+            h,
+            stride: w as usize * 4,
+            data: &self.front,
+            dirty,
+        });
         Ok(true)
     }
 

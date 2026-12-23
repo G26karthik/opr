@@ -33,15 +33,28 @@ impl Rect {
 pub enum PixelFormat {
     /// 8-bit B, G, R, A. Alpha is ignored for screen and camera frames.
     Bgra,
-    /// BT.709 limited range; the UV plane follows the Y plane at `stride * h`.
+    /// The UV plane follows the Y plane at `stride * h`.
     Nv12,
-    /// BT.601 limited range, the usual webcam format.
     Yuy2,
+}
+
+/// What the numbers of a YUV picture stand for; meaningless for BGRA. The default, limited-range BT.601,
+/// is what a webcam means when it declares nothing (UVC).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Yuv {
+    pub bt709: bool,
+    pub full_range: bool,
+}
+
+impl Yuv {
+    /// What the engine encodes, and so what every NV12 picture it makes itself holds.
+    pub const BT709: Self = Self { bt709: true, full_range: false };
 }
 
 /// A borrowed CPU frame. Valid only for the duration of the call that lends it.
 pub struct FrameView<'a> {
     pub format: PixelFormat,
+    pub color: Yuv,
     pub w: u32,
     pub h: u32,
     pub stride: usize,

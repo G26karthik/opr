@@ -3,7 +3,7 @@
 use super::{MediaFoundation, pack};
 use crate::{
     Error, Result,
-    frame::PixelFormat,
+    frame::{PixelFormat, Yuv},
     platform::Device,
     video::{Camera, CameraFrame, Latest},
 };
@@ -130,6 +130,7 @@ fn startup() -> Result<MediaFoundation> {
 /// What the reader delivers.
 struct Output {
     format: PixelFormat,
+    color: Yuv,
     w: u32,
     h: u32,
     /// Bytes from one row to the next when the buffer does not say; negative for bottom-up pictures.
@@ -186,6 +187,7 @@ impl Reader for Stream {
         };
         let i = free_frame(pool, &self.out, stride * rows);
         let frame = Arc::get_mut(&mut pool[i]).expect("free_frame returns a frame nobody else holds");
+        frame.color = self.out.color;
         for (row, out) in frame.data.chunks_exact_mut(stride).enumerate() {
             // SAFETY: both rows lie inside the locked buffer, which stays locked until `picture` drops.
             out.copy_from_slice(unsafe { picture.row(if row < h { row } else { luma_rows + row - h }, stride) });
@@ -227,7 +229,14 @@ fn free_frame(pool: &mut Vec<Arc<CameraFrame>>, out: &Output, len: usize) -> usi
         return i;
     }
     let stride = if out.format == PixelFormat::Yuy2 { out.w as usize * 2 } else { out.w as usize };
-    pool.push(Arc::new(CameraFrame { format: out.format, w: out.w, h: out.h, stride, data: vec![0; len] }));
+    pool.push(Arc::new(CameraFrame {
+        format: out.format,
+        color: Default::default(),
+        w: out.w,
+        h: out.h,
+        stride,
+        data: vec![0; len],
+    }));
     pool.len() - 1
 }
 
@@ -306,7 +315,13 @@ fn current(reader: &IMFSourceReader) -> windows::core::Result<Output> {
     let (w, h) = ((size >> 32) as u32, size as u32);
     let bytes = if format == PixelFormat::Yuy2 { 2 } else { 1 };
     let pitch = unsafe { t.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(w as isize * bytes, |s| s as i32 as isize);
-    Ok(Output { format, w, h, pitch })
+    // Absent attributes mean what UVC means by saying nothing. Media Foundation's MJPEG decoder states full range.
+    let color = Yuv {
+        bt709: unsafe { t.GetUINT32(&MF_MT_YUV_MATRIX) }.is_ok_and(|m| m as i32 == MFVideoTransferMatrix_BT709.0),
+        full_range: unsafe { t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) }
+            .is_ok_and(|r| r as i32 == MFNominalRange_0_255.0),
+    };
+    Ok(Output { format, color, w, h, pitch })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -480,7 +495,14 @@ mod tests {
             fn next(&mut self, _: &mut Vec<Arc<CameraFrame>>) -> Result<Option<Arc<CameraFrame>>> {
                 thread::sleep(Duration::from_millis(5));
                 self.0 = self.0.checked_sub(1).ok_or(Error::DeviceLost("camera"))?;
-                let frame = CameraFrame { format: PixelFormat::Nv12, w: 2, h: 2, stride: 2, data: vec![0; 6] };
+                let frame = CameraFrame {
+                    format: PixelFormat::Nv12,
+                    color: Default::default(),
+                    w: 2,
+                    h: 2,
+                    stride: 2,
+                    data: vec![0; 6],
+                };
                 Ok(Some(Arc::new(frame)))
             }
         }

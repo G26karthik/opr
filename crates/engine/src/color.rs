@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use yuv::{BufferStoreMut, YuvGrayImageMut, YuvRange, YuvStandardMatrix, bgra_to_yuv400};
 
 /// Luma weights of a standard; chroma follows from them.
+#[derive(Clone, Copy)]
 pub struct Matrix {
     kr: f64,
     kb: f64,
@@ -37,21 +38,23 @@ pub fn weigh(row: usize, [b, g, r]: [i32; 3]) -> i32 {
     FWD[row][0] * r + FWD[row][1] * g + FWD[row][2] * b
 }
 
-/// Limited-range BT.601 Y'CbCr to BT.709, on values without their 16/128 offset: [Y, Cb, Cr] x
-/// [Y, Cb, Cr] in 16-bit fixed point. Grey stays grey, so the Cb and Cr rows ignore Y.
-pub const BT601_TO_709: [[i32; 3]; 3] = {
-    /// Where one limited-range BT.601 component vector lands in BT.709.
-    const fn to709(y: f64, pb: f64, pr: f64) -> [f64; 3] {
-        let (kr, kb) = (BT601.kr, BT601.kb);
+/// Y'CbCr of `from` to limited-range BT.709, on values without their offsets (luma black, 128):
+/// [Y, Cb, Cr] x [Y, Cb, Cr] in 16-bit fixed point. Grey stays grey, so the Cb and Cr rows ignore Y.
+pub const fn to_bt709(from: Matrix, full_range: bool) -> [[i32; 3]; 3] {
+    /// Where one component vector of `from`, as fractions of the full swing, lands in BT.709.
+    const fn to709(from: Matrix, y: f64, pb: f64, pr: f64) -> [f64; 3] {
+        let (kr, kb) = (from.kr, from.kb);
         let (r, b) = (y + 2.0 * (1.0 - kr) * pr, y + 2.0 * (1.0 - kb) * pb);
         let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
         let (kr, kb) = (BT709.kr, BT709.kb);
         let y = kr * r + (1.0 - kr - kb) * g + kb * b;
         [y * 219.0, (b - y) / (2.0 * (1.0 - kb)) * 224.0, (r - y) / (2.0 * (1.0 - kr)) * 224.0]
     }
-    let (y, cb, cr) = (to709(1.0 / 219.0, 0.0, 0.0), to709(0.0, 1.0 / 224.0, 0.0), to709(0.0, 0.0, 1.0 / 224.0));
+    let (luma, chroma) = if full_range { (255.0, 255.0) } else { (219.0, 224.0) };
+    let (y, cb, cr) =
+        (to709(from, 1.0 / luma, 0.0, 0.0), to709(from, 0.0, 1.0 / chroma, 0.0), to709(from, 0.0, 0.0, 1.0 / chroma));
     [[fx(y[0]), fx(cb[0]), fx(cr[0])], [fx(y[1]), fx(cb[1]), fx(cr[1])], [fx(y[2]), fx(cb[2]), fx(cr[2])]]
-};
+}
 
 /// NV12 planes to write to, starting at the first converted pixel, with their shared byte stride.
 pub struct Planes<'a> {
@@ -392,8 +395,10 @@ mod arm {
     }
 }
 
-/// Inverse weights, 16-bit fixed point, for converting limited-range YUV to RGB.
+/// Inverse weights, 16-bit fixed point, for converting YUV to RGB.
 pub struct Inverse {
+    /// The luma value that is black.
+    black: i32,
     ys: i32,
     rv: i32,
     gu: i32,
@@ -402,12 +407,13 @@ pub struct Inverse {
 }
 
 impl Matrix {
-    pub const fn inverse(self) -> Inverse {
+    pub const fn inverse(self, full_range: bool) -> Inverse {
         let (kr, kb) = (self.kr, self.kb);
         let kg = 1.0 - kr - kb;
-        let c = 255.0 / 224.0 * 2.0;
+        let c = if full_range { 2.0 } else { 255.0 / 224.0 * 2.0 };
         Inverse {
-            ys: fx(255.0 / 219.0),
+            black: if full_range { 0 } else { 16 },
+            ys: fx(if full_range { 1.0 } else { 255.0 / 219.0 }),
             rv: fx(c * (1.0 - kr)),
             gu: fx(c * (1.0 - kb) * kb / kg),
             gv: fx(c * (1.0 - kr) * kr / kg),
@@ -420,7 +426,7 @@ impl Inverse {
     /// Returns [b, g, r].
     #[inline(always)]
     pub fn bgr(&self, y: u8, u: u8, v: u8) -> [u8; 3] {
-        let (ys, u, v) = ((y as i32 - 16) * self.ys, u as i32 - 128, v as i32 - 128);
+        let (ys, u, v) = ((y as i32 - self.black) * self.ys, u as i32 - 128, v as i32 - 128);
         let q = |x: i32| ((x + 32768) >> 16).clamp(0, 255) as u8;
         [q(ys + self.bu * u), q(ys - self.gu * u - self.gv * v), q(ys + self.rv * v)]
     }
@@ -432,7 +438,7 @@ mod tests {
 
     #[test]
     fn bt601_to_709_keeps_grey_and_luma_scale() {
-        let m = BT601_TO_709;
+        let m = to_bt709(BT601, false);
         assert_eq!((m[0][0], m[1][0], m[2][0]), (65536, 0, 0));
     }
 
@@ -518,7 +524,7 @@ mod tests {
 
     #[test]
     fn inverse_undoes_forward() {
-        let inv = BT709.inverse();
+        let inv = BT709.inverse(false);
         for (b, g, r) in [(255, 255, 255), (0, 0, 0), (200, 40, 90), (10, 220, 30)] {
             let [y, u, v] = convert(b, g, r);
             let got = inv.bgr(y, u, v);

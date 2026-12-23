@@ -358,6 +358,7 @@ mod tests {
         let (w, h) = (640, 360);
         let frame = CameraFrame {
             format: PixelFormat::Nv12,
+            color: Default::default(),
             w,
             h,
             stride: w as usize,
