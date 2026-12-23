@@ -49,12 +49,11 @@ pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<(
     let mut f = File::open(input)?;
     let sources = sources(&mut f)?;
     let (tracks, kept, ticks, span) = cut(sources, start_ns, end_ns)?;
-    let out = File::create_new(output)?; // never overwrites
-    let done = write(&mut f, out, &tracks, &kept, ticks);
-    if done.is_err() {
-        let _ = fs::remove_file(output);
-    }
-    done.map(|()| span)
+    super::complete(output, |part| {
+        let out = File::create_new(part)?;
+        write(&mut f, out, &tracks, &kept, ticks).inspect_err(|_| drop(fs::remove_file(part)))
+    })?;
+    Ok(span)
 }
 
 fn sources(f: &mut File) -> Result<Vec<Source>> {

@@ -36,15 +36,34 @@ use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
 use live::Live;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
     mem,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub use live::{Reader, Source};
 pub use recover::recover;
 pub use trim::trim;
+
+/// Has `write` make a file under a temporary name next to `path` and gives it that name once it is complete, so
+/// that quitting half way leaves nothing that looks like a recording. An existing file is never replaced.
+/// `write` creates the file with `create_new` and removes it if it fails.
+pub(crate) fn complete(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    // The process id keeps what an earlier run left behind out of the way.
+    part.push(format!(".{}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    write(&part)?;
+    // Taking the name first works on every file system; a rename alone would replace someone's file.
+    let done = File::create_new(path)
+        .map(drop)
+        .and_then(|()| fs::rename(&part, path).inspect_err(|_| drop(fs::remove_file(path))));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    Ok(done?)
+}
 
 /// A fragment ends at every key frame, and when it holds this much video or audio.
 const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
@@ -489,6 +508,24 @@ mod tests {
         assert!(File::open(&path).unwrap().try_lock().is_ok(), "free once the writer is gone");
         drop(copy);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_gets_its_name_only_when_it_is_complete() {
+        let dir = std::env::temp_dir().join(format!("opr-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cut.mp4");
+        complete(&path, |part| {
+            std::fs::write(part, b"whole")?;
+            assert!(!path.exists(), "a half written file under the final name looks complete");
+            Ok(())
+        })
+        .unwrap();
+        assert!(complete(&path, |part| Ok(std::fs::write(part, b"other")?)).is_err(), "never overwrites");
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A disk that holds `room` bytes in total; a write that does not fit is cut short and then fails.
