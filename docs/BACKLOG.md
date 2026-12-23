@@ -65,15 +65,23 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   new texture. After, 3 runs each: peak 109.1-112.9 MB, GPU 97.5 MB in motion and still; without a camera unchanged
   (90.3-92.9 MB). Test `a_layer_over_an_unscaled_screen_is_blended_into_the_planes_without_a_scene` (CPU reference, luma
   within 2, chroma within 3). Chroma differs from blending first only where alpha changes inside a 2x2 block's taps.
+- Camera pictures on the CPU side (2026-12-23): the probe now reuses its camera pictures, as the Windows camera source
+  does (a new picture every tick cost about 1 MB more). Done: a YUY2 camera picture is resampled straight from its packed
+  bytes, without the full-size planar copy (1.8 MB at 720p). Output bit-identical on a 720p picture in 4 layouts, render
+  time within noise. 5 interleaved pairs: peak in motion 97.4-98.4 -> 95.3-97.8 MB (median 97.5 -> 96.4), still
+  96.5-97.7 -> 94.8-96.7 (median 97.1 -> 96.0). Test
+  `a_packed_camera_picture_keeps_its_colours_on_their_side_and_mirror_swaps_them` fails when U and V are swapped.
+  A second level at 109-115 MB showed in 2 of 13 earlier runs and in the first run of both builds that day; its cause
+  is not found.
 - Probe findings: the OS peak (114.8 MB without a camera, 117.3 with) is set while the probe makes its own window,
   before the recorder starts.
   A WGC pool of 3 or 2 buffers instead of the default: no reliable change, dropped. Encoder input slots 4 -> 3: about
   3 MB, not done until a 4K60 throughput test shows no dropped frames.
 - Not verified: the packaged app (UI, preview), NVIDIA, 4K, the software path, mem.py desktop runs, a scaled or zoomed
   recording with the camera (still uses the scene), the CPU cost of a new camera texture per picture on slow machines.
-  The camera still costs about 17 MB of private memory over no camera, of which 3 MB GPU: the rest is on the CPU side
-  (camera pictures and their conversion), not yet broken down.
-- Next: measure those; then the remaining candidates: the AV1 check device made at app start, the camera file's second
+  With a camera the peak is now about 4 MB over no camera (96 vs 91-93 MB), except for the 109-115 MB level above,
+  which keeps the camera case over the target in some runs.
+- Next: find the 109-115 MB level; measure those; then the remaining candidates: the AV1 check device made at app start, the camera file's second
   device, the encoder self-test transient.
 
 ## 4. CPU and GPU on a still screen - partial

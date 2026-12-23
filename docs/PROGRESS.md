@@ -365,6 +365,11 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
 
+## Session 2026-12-23 (recording memory, on dev)
+- The camera's YUY2 picture was copied to full-size planes before scaling (1.8 MB at 720p). It is now resampled straight
+  from the packed bytes; output bit-identical. Probe with a camera, 5 interleaved pairs: peak 97.5 -> 96.4 MB in motion,
+  97.1 -> 96.0 still (medians). Some runs still reach 109-115 MB, cause unknown (BACKLOG.md 3).
+
 ## Session 2026-12-21 (recording memory, on dev)
 - The GPU screen started at the full output size although no frame had arrived, and the compositor kept a full-size BGRA
   scene (about 10 MB at 1080p) even when it converts the screen directly. Now the screen starts as one black pixel, which

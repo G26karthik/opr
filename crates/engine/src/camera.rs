@@ -137,8 +137,6 @@ struct Scratch {
     chroma: Vec<u8>,
     /// The previous sprite after noise reduction, before the shape is applied.
     prev: Vec<u8>,
-    /// Planar copy of a packed YUY2 picture: luma and interleaved chroma.
-    packed: (Vec<u8>, Vec<u8>),
 }
 
 impl CameraRenderer {
@@ -408,37 +406,31 @@ fn sample(
             Taps::new(y / hy, ch / hy, h, sh.div_ceil(sub.1), false),
         )
     };
-    let (luma, chroma, inv, vsub) = match cam.format {
+    match cam.format {
         PixelFormat::Bgra => {
             let t = taps((1, 1));
-            return resample::<4>(cam.data, cam.stride, (&t.0, &t.1), 0..w, 0..h, out, &mut s.resampler);
+            resample::<4>(cam.data, cam.stride, (&t.0, &t.1), 0..w, 0..h, out, &mut s.resampler);
         }
-        PixelFormat::Nv12 => ((cam.data, cam.stride), (&cam.data[cam.stride * sh..], cam.stride), INV709, 2),
+        PixelFormat::Nv12 => {
+            s.luma.resize(w * h, 0);
+            s.chroma.resize(w * h * 2, 0);
+            let (lt, ct) = (taps((1, 1)), taps((2, 2)));
+            let uv = &cam.data[cam.stride * sh..];
+            resample::<1>(cam.data, cam.stride, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
+            resample::<2>(uv, cam.stride, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
+            to_bgra::<1, 2>(&s.luma, &s.chroma, &INV709, out);
+        }
+        // Resampled straight from the packed picture, without a planar copy: luma as 2-byte pixels
+        // (Y, then U or V) and chroma as 4-byte pairs (Y0 U Y1 V). The extra channels are dropped.
         PixelFormat::Yuy2 => {
-            let rows = (y.floor() as usize).saturating_sub(1)..((y + ch).ceil() as usize + 1).min(sh);
-            let (yp, uvp) = &mut s.packed;
-            yp.resize(sw * sh, 0);
-            uvp.resize(sw * sh, 0);
-            for r in rows {
-                let packed = cam.data[r * cam.stride..][..sw * 2].as_chunks::<4>().0;
-                let planes = yp[r * sw..][..sw]
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(uvp[r * sw..][..sw].as_chunks_mut::<2>().0.iter_mut());
-                for ((l, c), p) in planes.zip(packed) {
-                    (l[0], c[0], l[1], c[1]) = (p[0], p[1], p[2], p[3]);
-                }
-            }
-            ((&yp[..], sw), (&uvp[..], sw), INV601, 1)
+            s.luma.resize(w * h * 2, 0);
+            s.chroma.resize(w * h * 4, 0);
+            let (lt, ct) = (taps((1, 1)), taps((2, 1)));
+            resample::<2>(cam.data, cam.stride, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
+            resample::<4>(cam.data, cam.stride, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
+            to_bgra::<2, 4>(&s.luma, &s.chroma, &INV601, out);
         }
-    };
-    s.luma.resize(w * h, 0);
-    s.chroma.resize(w * h * 2, 0);
-    let (lt, ct) = (taps((1, 1)), taps((2, vsub)));
-    resample::<1>(luma.0, luma.1, (&lt.0, &lt.1), 0..w, 0..h, &mut s.luma, &mut s.resampler);
-    resample::<2>(chroma.0, chroma.1, (&ct.0, &ct.1), 0..w, 0..h, &mut s.chroma, &mut s.resampler);
-    to_bgra(&s.luma, &s.chroma, &inv, out);
+    }
 }
 
 /// Applies the shape's coverage `clip` to BGRA `out`, then draws premultiplied `over` on top; `over` is empty or as large as `out`.
@@ -467,11 +459,13 @@ fn scale(px: u32, m: u32) -> u32 {
     half(px & 0x00ff_00ff) | half(px >> 8 & 0x00ff_00ff) << 8
 }
 
-/// Opaque BGRA from luma and interleaved chroma of the same size.
-fn to_bgra(luma: &[u8], chroma: &[u8], inv: &Inverse, out: &mut [u8]) {
+/// Opaque BGRA from luma and chroma pixels of the same size: luma in the first of `L` bytes, U and V
+/// in the middle and last of `C` bytes.
+fn to_bgra<const L: usize, const C: usize>(luma: &[u8], chroma: &[u8], inv: &Inverse, out: &mut [u8]) {
     // One u32 store per pixel instead of four byte stores lets the compiler vectorise the loop.
-    for ((px, &l), c) in out.as_chunks_mut::<4>().0.iter_mut().zip(luma).zip(chroma.as_chunks::<2>().0) {
-        let [b, g, r] = inv.bgr(l, c[0], c[1]);
+    let pixels = out.as_chunks_mut::<4>().0.iter_mut().zip(luma.as_chunks::<L>().0);
+    for ((px, l), c) in pixels.zip(chroma.as_chunks::<C>().0) {
+        let [b, g, r] = inv.bgr(l[0], c[C / 2 - 1], c[C - 1]);
         *px = (b as u32 | (g as u32) << 8 | (r as u32) << 16 | 0xff00_0000).to_le_bytes();
     }
 }
@@ -505,6 +499,21 @@ mod tests {
 
     fn pixel(l: &Layer, x: u32, y: u32) -> [u8; 4] {
         l.image.data[((y * l.image.w + x) * 4) as usize..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_packed_camera_picture_keeps_its_colours_on_their_side_and_mirror_swaps_them() {
+        // Grey luma; reddish chroma (V high) on the left half, bluish (U high) on the right.
+        let (w, h) = (64, 48);
+        let row = [[128, 90, 128, 240].repeat(w / 4), [128, 240, 128, 90].repeat(w / 4)].concat();
+        let yuy2 = row.repeat(h);
+        let camera = view(PixelFormat::Yuy2, (w as u32, h as u32), &yuy2);
+        for mirror in [false, true] {
+            let layer = renderer(&CameraLayout { center: (0.25, 0.5), mirror, ..base() }).render(&camera).unwrap();
+            let [lb, _, lr, _] = pixel(&layer, 50, 90);
+            let [rb, _, rr, _] = pixel(&layer, 130, 90);
+            assert_eq!((lr > lb, rb > rr), (!mirror, !mirror), "mirror {mirror}: left {lb} {lr}, right {rb} {rr}");
+        }
     }
 
     #[test]
