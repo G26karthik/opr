@@ -146,6 +146,15 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   comparable perceptual quality, favourable and unfavourable results both reported.
 
 ## 6. Speech, camera sync and long recordings - partial
+- Presenter workload (2026-12-23, crates/engine/examples/presenter.rs and crates/bench/scripts/workload.py, results in
+  crates/bench/results/workload.md): engine-only synthetic (Recorder on a ghost window, synthetic camera with correlated
+  noise, text-to-speech as a fake microphone, camera moved, resized and hidden, one pause), this laptop, AMD H.264 unless
+  noted. 10 minutes: 23,656 frames, none dropped, private memory 131.0 -> 132.4 MB first to last quarter, GPU memory
+  flat, A/V 19-56 ms over 120 markers (includes the harness's drawing delay). Killed after 10 s: recovery gave a playable
+  9.9 s file. Software encoder (Microsoft H.264 on the CPU): 91 % of a core and 21 dropped frames at 1080p30 (57 in a
+  trial); 3840x2160 on AMD: 3 dropped, 348 MB private, 901 MB GPU. The harness's own buffers count in its private
+  memory, so these are not comparable with the memory probe. Next: the same scenarios in the packaged app once virtual
+  camera and microphone devices exist; OpenH264 on Windows as a CPU fallback (the software path uses Microsoft's encoder).
 - Evidence: A/V offset of system sound, one Windows laptop, flash-and-beep scene, 60 s runs: live bench medians +1.2
   and +2.1 ms (app, `124cb30`, live_raw.csv); later engine runs on 2026-12-18 read about 6 or about 16 ms per run (15
   runs, raw files not committed, PROGRESS.md; cause is in the loopback timestamps, not settled which clock is right).
