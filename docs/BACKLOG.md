@@ -196,6 +196,9 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Next: speech quality per bit rate (device loss and recovery are covered in section 6).
 
 ## 10. First-time user experience - unverified
+- Home screen read through UI Automation (2026-12-23, release build, fresh settings, no clicks): every control has a
+  name and takes keyboard focus; Camera Off, Microphone Off, System audio On and the source tabs expose their state
+  (TogglePattern); Quality exposes "Quality: Automatic". One press of Record starts a screen recording.
 - The redesigned window was checked on Windows 11 only.
 - 4fea693 (UX pass, `cargo test -p opr` 53 passed, both new tests failed first): Settings Back returns to the page it
   was opened from (Result no longer drops to Home and loses the cut controls); a cut whose end is not after its start

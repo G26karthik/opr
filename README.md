@@ -33,18 +33,18 @@
 
 <p align="center"><sub>The two windows above are the redesigned window of version 0.1.3, on Windows 11. Version 0.1.2 looks different.</sub></p>
 
-OPR is still a **beta**. This page describes version **0.1.3**, a pre-release. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+OPR is still a **beta**. This page describes version **0.1.4**, a pre-release. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
 - **Tutorials and walkthroughs.** Record the screen with your voice and, if you want, your face in a round camera picture.
 - **Bug reports.** Record one window or one area, with the system sound, and attach the MP4.
-- **Code and document demos.** Still screens cost almost nothing: typing code at 1080p and 30 frames per second averaged 66 kbit/s in the [benchmark](docs/BENCHMARKS.md) of 13 December 2026 (before 0.1.2; not repeated on 0.1.3).
+- **Code and document demos.** Still screens cost almost nothing: typing code at 1080p and 30 frames per second averaged 66 kbit/s in the [benchmark](docs/BENCHMARKS.md) of 13 December 2026 (before 0.1.2; not repeated since).
 - **Keeping recordings private.** Files stay on your computer. Sharing is up to you.
 
 ## Download
 
-Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 0.1.3. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 0.1.4. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -64,13 +64,17 @@ More detail, including checksums and the Linux libraries: [docs/INSTALL.md](docs
 
 ## What the repository shows
 
-Every number below comes from a file in this repository. They were measured on 13 December 2026 on a build of commit `124cb30`, before 0.1.2, and not repeated on 0.1.2 or 0.1.3, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
+Every number below comes from a file in this repository. They were measured on 13 December 2026 on a build of commit `124cb30`, before 0.1.2, and not repeated on later versions, on one Windows 11 laptop (Ryzen 9 8945HS, Radeon 780M) at 1080p and 30 frames per second, against OBS Studio 33.0.3 with constant-quality H.264 (CQP 24). Nothing here says how OPR compares on other computers.
 
 - **Smaller files, by an amount that depends on the scene.** OPR Automatic (the default) wrote files 21% (slides) to 59% (still document) smaller than OBS at constant quality: 39% smaller over the six scenes by total bytes, 44% by the geometric mean of the six ratios. It was slightly softer on slides, scrolling and fast motion, so this is not a comparison at equal quality. OPR High, about as sharp as OBS, was 7% smaller by total bytes (31% by geometric mean) and 4% larger in fast motion. Source: [docs/BENCHMARKS.md](docs/BENCHMARKS.md), 158 runs in [live_raw.csv](crates/bench/results/live_raw.csv).
 - **Light on the computer.** 4 to 7% of one processor thread and 111 to 120 MB of memory, against 21 to 27% and 283 to 286 MB for OBS (same document).
 - **It also loses.** OPR Automatic is slightly softer than OBS on slides, scrolling and fast motion, and it takes about 0.1 s longer to start. The full list is under "Where OPR loses" in the benchmarks.
 - **No account, no upload.** OPR has no account and uploads nothing. The only network use is optional: on Linux, the download of Cisco's OpenH264 library, and only when you press Download.
 - **Windows, macOS and Linux from one code base.** How each was tested is below.
+
+One newer measurement, of the packaged app itself (23 December 2026, the same laptop, a synthetic 1920x1080 window at 30
+frames per second, no camera or sound): peak memory while recording 125 to 129.5 MB in 0.1.3 and 91 to 94 MB in 0.1.4;
+between recordings 58 to 73 MB in 0.1.3 and 22 to 25 MB in 0.1.4 ([docs/BACKLOG.md](docs/BACKLOG.md), section 3).
 
 | Platform | How it was tested |
 |---|---|
@@ -83,7 +87,7 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 
 ## Features
 
-In 0.1.3:
+In 0.1.4:
 
 - Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (OPR keeps that choice for later runs) and the Window and Area tabs are not offered.
 - Camera picture in a round or other shape. Microphone (off until you turn it on) and system sound (on until you turn it off).
@@ -96,6 +100,10 @@ New in 0.1.3: instant replay of the last 30 seconds, a Cut button on the result 
 an optional separate camera file, click zoom and a pointer log, optional AV1 (Windows), separate microphone and system tracks,
 less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
 Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
+
+New in 0.1.4: smaller downloads (Windows zip 3.45 MiB), a faster start on Windows, less memory while and after
+recording on Windows, and a safer start: OPR never records another window, display or camera than the one it shows,
+and renames, deletes or repairs only files a recording created. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
 Which feature is in which version, and how far each was checked: [docs/FEATURES.md](docs/FEATURES.md).
 
