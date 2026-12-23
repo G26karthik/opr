@@ -48,6 +48,10 @@ pub struct Devices {
     /// The window of the last session was looked for.
     recalled: bool,
     camera: Slot,
+    /// The listed device that the default camera (empty id) was opened on: the first in the list then.
+    // shortcut: assumes the platform opens the first listed camera as the default (Windows and Linux do); macOS may
+    // pick another, and then unplugging the first one reopens the default needlessly, with a notice.
+    default_device: Option<String>,
     /// The bubble, with the source it follows.
     preview: Option<(Source, Preview)>,
 }
@@ -76,7 +80,11 @@ impl Devices {
         match &self.camera {
             Slot::Opening(wanted) => wanted == id,
             // A chosen camera that left the list is opened again, which finds out that it is gone.
-            Slot::Open(open, _) => open == id && (id.is_empty() || self.cameras.iter().any(|d| d.id == id)),
+            // The default camera left alone while the device it was opened on is listed, or when that is unknown.
+            Slot::Open(open, _) => {
+                let wanted = if id.is_empty() { self.default_device.as_deref() } else { Some(id) };
+                open == id && wanted.is_none_or(|w| self.cameras.iter().any(|d| d.id == w))
+            }
             Slot::Closed => false,
         }
     }
@@ -185,6 +193,10 @@ impl App {
                         };
                         // Two opens of one device can fail as busy and switch the camera off.
                         if on && !app.devices.borrow().has_camera(&id) {
+                            // A recording keeps the camera it started with; the new one is in view before the next.
+                            if id.is_empty() && app.devices.borrow().camera().is_some() {
+                                app.notice("The camera was disconnected. The default camera is used.");
+                            }
                             app.reopen_camera();
                         }
                     });
@@ -264,7 +276,10 @@ impl App {
         }
         match opened {
             Ok(camera) => {
-                self.devices.borrow_mut().camera = Slot::Open(id, camera);
+                let mut d = self.devices.borrow_mut();
+                d.default_device = if id.is_empty() { d.cameras.first().map(|c| c.id.clone()) } else { None };
+                d.camera = Slot::Open(id, camera);
+                drop(d);
                 self.sync_bubble();
                 self.sync_record_wait();
             }
@@ -414,6 +429,16 @@ mod tests {
         assert!(open("").has_camera(""), "the default one is not in the list by its empty id");
         assert!(!open("a").has_camera("b"));
         assert!(!open("gone").has_camera("gone"), "unplugged: opening it again finds that out");
+        let default_on = |device: Option<&str>, listed: &[&str]| Devices {
+            camera: Slot::Open(String::new(), Arc::new(Fake)),
+            cameras: listed.iter().map(|&id| Device { id: id.into(), name: id.into() }).collect(),
+            default_device: device.map(Into::into),
+            ..Default::default()
+        };
+        assert!(default_on(Some("a"), &["b", "a"]).has_camera(""), "a camera plugged in later does not take over");
+        assert!(!default_on(Some("a"), &["b"]).has_camera(""), "the default camera was unplugged");
+        assert!(!default_on(Some("a"), &[]).has_camera(""));
+        assert!(default_on(None, &["b"]).has_camera(""), "unknown device: left alone");
     }
 
     #[test]
