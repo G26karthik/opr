@@ -39,6 +39,9 @@ END
 "#
         );
         std::fs::write(format!("{out}/version.rc"), info).unwrap();
+        let manifest = std::fs::read_to_string("assets/opr.manifest").unwrap();
+        let identity = format!("version=\"{a}.{b}.{c}.0\"");
+        assert!(manifest.contains(&identity), "assets/opr.manifest must carry {identity}, as Cargo.toml does");
         // assets/opr.rc includes version.rc from OUT_DIR.
         embed_resource::compile(
             "assets/opr.rc",
