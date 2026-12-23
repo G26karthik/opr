@@ -108,6 +108,13 @@ pub struct Status {
     pub finished: bool,
 }
 
+/// What a warning is about; a new one replaces the last of the same topic only.
+#[derive(Clone, Copy, PartialEq)]
+enum Topic {
+    Other,
+    Slept,
+}
+
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
@@ -123,7 +130,8 @@ struct Shared {
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
     camera_backend: Mutex<String>,
-    warning: Mutex<Option<String>>,
+    /// What did not stop the recording, at most one per topic, oldest first.
+    warnings: Mutex<Vec<(Topic, String)>>,
     /// The files this recording has made with `create_new`.
     created: Mutex<Vec<PathBuf>>,
     /// `None` when the replay is off, so that the writer takes no lock for it.
@@ -132,7 +140,24 @@ struct Shared {
 
 impl Shared {
     fn warn(&self, e: &Error) {
-        *lock(&self.warning) = Some(e.to_string());
+        self.warn_as(Topic::Other, e.to_string());
+    }
+
+    fn warn_as(&self, topic: Topic, text: impl Into<String>) {
+        let mut warnings = lock(&self.warnings);
+        warnings.retain(|(t, _)| *t != topic);
+        warnings.push((topic, text.into()));
+    }
+
+    fn unwarn(&self, topic: Topic) {
+        lock(&self.warnings).retain(|(t, _)| *t != topic);
+    }
+
+    /// The one to show while recording: that it is paused after a sleep, or else the newest.
+    fn warning(&self) -> Option<String> {
+        let warnings = lock(&self.warnings);
+        let first = warnings.iter().find(|(t, _)| *t == Topic::Slept);
+        first.or(warnings.last()).map(|(_, text)| text.clone())
     }
 
     /// Freezes the clock first, so that audio and video end at the same instant.
@@ -144,10 +169,15 @@ impl Shared {
     /// Runs `f` on the timeline with the current host time, once recording has begun.
     fn clock<T>(&self, f: impl FnOnce(&mut Timeline, i64) -> T) -> Option<T> {
         let now = platform::now();
-        lock(&self.timeline).as_mut().map(|t| {
-            t.advance(now);
+        let mut slept = false;
+        let out = lock(&self.timeline).as_mut().map(|t| {
+            slept = t.advance(now);
             f(t, now)
-        })
+        });
+        if slept {
+            self.warn_as(Topic::Slept, "Paused after the computer slept. Press Resume to continue.");
+        }
+        out
     }
 }
 
@@ -283,6 +313,7 @@ impl Recorder {
 
     pub fn resume(&self) {
         self.shared.clock(|t, now| t.resume(now));
+        self.shared.unwarn(Topic::Slept);
     }
 
     pub fn set_layout(&self, layout: CameraLayout) {
@@ -305,7 +336,7 @@ impl Recorder {
             level: f32::from_bits(s.level.swap(0, Relaxed)),
             backend: lock(&s.backend).clone(),
             camera_backend: lock(&s.camera_backend).clone(),
-            warning: lock(&s.warning).clone(),
+            warning: s.warning(),
             finished: s.finished.load(Relaxed),
         }
     }
@@ -336,9 +367,12 @@ impl Recorder {
             _ => {}
         }
         let files = files?;
+        self.shared.unwarn(Topic::Slept); // nothing is left to resume
+        let warnings: Vec<String> = mem::take(&mut *lock(&self.shared.warnings)).into_iter().map(|w| w.1).collect();
+        let warning = (!warnings.is_empty()).then(|| warnings.join(" "));
         let created = self.created();
         let aux = mem::take(&mut self.extras).into_iter().filter(|p| created.contains(p) && p.exists()).collect();
-        Ok(Recording { files, aux, warning: lock(&self.shared.warning).take() })
+        Ok(Recording { files, aux, warning })
     }
 }
 
@@ -1156,6 +1190,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn waking_from_sleep_stays_paused_and_says_so_until_resumed() {
+        let shared = Arc::new(Shared::default());
+        // The last look at the clock was ten seconds ago.
+        *lock(&shared.timeline) = Some(Timeline::start(platform::now() - 10 * SECOND));
+        let recorder = Recorder { shared, writer: None, camera: None, extras: Vec::new() };
+        let status = recorder.status();
+        assert!(status.paused);
+        assert_eq!(status.warning.as_deref(), Some("Paused after the computer slept. Press Resume to continue."));
+        recorder.resume();
+        let status = recorder.status();
+        assert!(!status.paused && status.warning.is_none(), "{status:?}");
+    }
+
     /// On Wayland `open` shows the system's dialog and returns when the user has answered it.
     #[test]
     fn choosing_a_screen_may_take_longer_than_the_first_picture() {
@@ -1256,8 +1304,9 @@ mod tests {
         assert!(done(), "timed out");
     }
 
+    /// Takes the newest warning, so that the next look sees only newer ones.
     fn warning(shared: &Shared) -> Option<String> {
-        lock(&shared.warning).take()
+        lock(&shared.warnings).pop().map(|w| w.1)
     }
 
     #[test]
@@ -1293,7 +1342,7 @@ mod tests {
         let run = run("gap", usize::MAX, |_| Some(u64::MAX));
         until(|| lock(&run.times).len() >= 3);
         run.camera.0.clear();
-        until(|| lock(&run.shared.warning).is_some());
+        until(|| run.shared.warning().is_some());
         assert!(warning(&run.shared).unwrap().contains("camera"));
         thread::sleep(Duration::from_millis(1200));
         assert!(warning(&run.shared).is_none(), "one warning per interruption");

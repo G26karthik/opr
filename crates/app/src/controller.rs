@@ -38,6 +38,8 @@ pub enum Event {
         countdown: bool,
     },
     Pause,
+    /// The recorder paused by itself (the computer slept).
+    SelfPaused,
     /// The area selector closed; `true` if the user confirmed an area.
     Picked(bool),
     /// One second of the countdown passed.
@@ -122,6 +124,10 @@ impl Controller {
                 self.phase = Recording { paused: !paused };
                 vec![Pause(!paused)]
             }
+            (Recording { .. }, Event::SelfPaused) => {
+                self.phase = Recording { paused: true };
+                vec![]
+            }
             (Recording { .. }, Event::Toggle { .. } | Event::Ended) => {
                 self.phase = Stopping;
                 vec![Stop]
@@ -171,6 +177,14 @@ mod tests {
 
     fn run(c: &mut Controller, events: Vec<Event>) -> Vec<Effect> {
         events.into_iter().flat_map(|e| c.on(e)).collect()
+    }
+
+    /// The engine pauses by itself after a system sleep; the first press of Pause/Resume must then resume.
+    #[test]
+    fn the_first_press_after_the_recorder_paused_itself_resumes() {
+        let mut c = Controller::new();
+        run(&mut c, vec![Event::Toggle { needs_area: false, countdown: false }, Event::Started(Ok(()))]);
+        assert_eq!(run(&mut c, vec![Event::SelfPaused, Event::Pause]), [Pause(false)]);
     }
 
     #[test]

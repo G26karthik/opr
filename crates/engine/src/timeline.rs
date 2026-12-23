@@ -40,13 +40,15 @@ impl Timeline {
     }
 
     /// Every thread calls this with the current time before using the timeline. A jump means the
-    /// computer slept (or the process was frozen); the gap becomes a pause.
-    pub fn advance(&mut self, now: i64) {
-        if now - self.seen > MAX_JUMP && !self.is_paused() {
+    /// computer slept (or the process was frozen); the recording is then paused from before the gap, until it is
+    /// resumed. True if this call did that.
+    pub fn advance(&mut self, now: i64) -> bool {
+        let slept = now - self.seen > MAX_JUMP && !self.is_paused();
+        if slept {
             self.pause(self.seen);
-            self.resume(now);
         }
         self.seen = self.seen.max(now);
+        slept
     }
 
     /// Media time of a host instant, or `None` if it falls before the start or inside a pause.
@@ -77,11 +79,12 @@ mod tests {
         t.advance(4 * s);
         t.advance(3000 * s);
         t.advance(3001 * s);
-        assert_eq!(t.duration(3001 * s), 5 * s);
+        assert!(t.is_paused(), "waking up does not resume by itself");
+        assert_eq!(t.duration(3001 * s), 4 * s);
         assert_eq!(t.media_time(1000 * s), None);
-        t.pause(3001 * s);
-        t.advance(9000 * s);
-        assert!(t.is_paused());
+        assert_eq!(t.media_time(3001 * s), None);
+        t.resume(3001 * s);
+        assert_eq!(t.duration(3002 * s), 5 * s);
     }
 
     #[test]

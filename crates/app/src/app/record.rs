@@ -20,6 +20,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, PhysicalPosition, Timer, TimerMode, winit_030::WinitWindowAccessor,
 };
 use std::{
+    mem,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -111,6 +112,8 @@ pub struct Live {
     start_id: u64,
     /// Ends that opening, however long a device takes to answer.
     cancel: Arc<AtomicBool>,
+    /// The recorder's warning at the last poll.
+    warning: Option<String>,
     /// The warning the user closed, so that the same text does not return.
     dismissed: Option<String>,
     poll: Timer,
@@ -449,7 +452,7 @@ impl App {
                 self.mark(recorder.created());
                 let mut live = self.recording.borrow_mut();
                 live.recorder = Some(recorder);
-                live.dismissed = None;
+                (live.warning, live.dismissed) = (None, None);
                 live.poll.start(TimerMode::Repeated, POLL, || with_app(|app| app.poll()));
                 drop(live);
                 self.show_time(Duration::ZERO);
@@ -511,15 +514,29 @@ impl App {
         self.float_toolbar();
         self.show_time(status.duration);
         self.toolbar.set_paused(status.paused);
+        if status.paused && self.flow.borrow().phase() == (Phase::Recording { paused: false }) {
+            self.dispatch(Event::SelfPaused);
+        }
         if !status.backend.is_empty() {
             let camera = Some(status.camera_backend).filter(|c| !c.is_empty());
             let text = camera.map_or(status.backend.clone(), |c| format!("{}; camera file: {c}", status.backend));
             self.state().set_encoder(text.into());
         }
         self.toolbar.set_level(meter::smooth(self.toolbar.get_level(), status.level));
-        let dismissed = self.recording.borrow().dismissed.clone();
-        if let Some(warning) = status.warning.filter(|w| dismissed.as_ref() != Some(w)) {
-            self.toolbar.set_warning(warning.into());
+        let (before, dismissed) = {
+            let mut live = self.recording.borrow_mut();
+            if status.warning.is_none() {
+                live.dismissed = None; // it may come again
+            }
+            (mem::replace(&mut live.warning, status.warning.clone()), live.dismissed.clone())
+        };
+        match status.warning {
+            Some(warning) if dismissed.as_ref() != Some(&warning) => self.toolbar.set_warning(warning.into()),
+            // The engine took it back; a message of the application's own stays.
+            None if before.is_some_and(|w| w == self.toolbar.get_warning().as_str()) => {
+                self.toolbar.set_warning("".into());
+            }
+            _ => {}
         }
         if status.finished {
             self.dispatch(Event::Ended);
