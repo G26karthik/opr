@@ -19,6 +19,10 @@ Notable changes per release. Releases are betas and the builds are not code-sign
   that is switched on but not open yet holds the start back.
 - A pointer log or camera file that another program creates under the recording's name is never renamed, deleted or
   repaired: OPR lists each file once it has created it.
+- A cut or a crash repair that finishes while a new recording runs no longer opens the main window over it; cuts and
+  saved replays get their name only when they are complete, so quitting half way leaves no broken file under it.
+- Opening the camera list no longer restarts a working camera (which could switch it off when the device was busy);
+  the microphone meter is no longer reopened on every screen change; a cancelled area pick no longer opens its selector.
 - Less recording memory on Windows: the compositor starts from a one-pixel screen, makes its full-size picture only
   when scaling or zoom needs it, blends the camera straight into the encoder's planes, scales a YUY2 camera picture
   without a full-size copy and makes each GPU shader the first time it is needed. Measured with a synthetic window and
