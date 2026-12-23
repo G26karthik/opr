@@ -41,6 +41,8 @@ struct Replay {
     lost: bool,
     /// From this frame on the stream has other parameters.
     other_format_at: u32,
+    /// How often `finish` was called, on all paths that share it.
+    finished: Arc<AtomicU32>,
     /// The number of layers in the last picture.
     layers: Arc<AtomicU32>,
     /// Host time of the first picture.
@@ -71,6 +73,7 @@ impl VideoPath for Replay {
     }
 
     fn finish(&mut self, _: PacketSink) -> Result<()> {
+        self.finished.fetch_add(1, Relaxed);
         Ok(())
     }
 
@@ -92,6 +95,7 @@ fn replay() -> Replay {
         closes: false,
         lost: false,
         other_format_at: u32::MAX,
+        finished: Arc::default(),
         layers: Arc::default(),
         first_encode: Arc::default(),
     }
@@ -428,7 +432,9 @@ fn a_changed_video_format_continues_in_a_second_file() {
 #[test]
 fn a_closed_window_ends_the_recording_with_a_complete_file() {
     let path = output("closed");
-    let video = || Ok(Box::new(Replay { closes: true, ..replay() }) as _);
+    let finished = Arc::new(AtomicU32::new(0));
+    let count = finished.clone();
+    let video = move || Ok(Box::new(Replay { closes: true, finished: count.clone(), ..replay() }) as _);
     let recorder = Recorder::start(config(&path, Box::new(video))).unwrap();
     for _ in 0..100 {
         if recorder.status().finished {
@@ -437,7 +443,11 @@ fn a_closed_window_ends_the_recording_with_a_complete_file() {
         sleep(Duration::from_millis(20));
     }
     assert!(recorder.status().finished);
-    assert_eq!(recorder.stop().unwrap().files, std::slice::from_ref(&path));
+    assert_eq!(finished.load(Relaxed), 1, "what the encoder still holds is flushed");
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.files, std::slice::from_ref(&path));
+    let why = recording.warning.unwrap_or_default();
+    assert!(why.contains("was closed") && why.contains("is saved"), "{why}");
     assert!(!opr_engine::mp4::recover(&path).unwrap(), "the file is already complete");
 }
 

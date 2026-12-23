@@ -31,6 +31,11 @@ use std::{
     time::Duration,
 };
 
+/// The message for a recording that left no file, with the recorder's reason if it gave one.
+fn nothing_recorded(why: Option<String>) -> String {
+    why.map_or_else(|| "Nothing was recorded.".into(), |why| format!("Nothing was recorded. {why}"))
+}
+
 /// `id`, or the default microphone (the empty id) if the chosen one is not connected any more.
 fn present(id: &str) -> &str {
     let gone = !id.is_empty() && platform::microphones().is_ok_and(|list| list.iter().all(|d| d.id != id));
@@ -568,10 +573,10 @@ impl App {
             self.flush();
         }
         let result = match stopped {
-            Ok(Recording { files, aux, .. }) if files.is_empty() => {
+            Ok(Recording { files, aux, warning }) if files.is_empty() => {
                 // A pointer log without a video is of no use to anyone.
                 drop(files::delete(&[], &aux));
-                Err("Nothing was recorded.".to_string())
+                Err(nothing_recorded(warning))
             }
             Ok(Recording { files, aux, warning }) => {
                 Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
@@ -627,6 +632,12 @@ mod tests {
         app::{RESOLUTIONS, audio_at, quality_at},
         settings::FRAME_RATES,
     };
+
+    #[test]
+    fn an_empty_recording_keeps_the_reason() {
+        assert_eq!(nothing_recorded(None), "Nothing was recorded.");
+        assert_eq!(nothing_recorded(Some("The disk is full.".into())), "Nothing was recorded. The disk is full.");
+    }
 
     /// The AV1 probe can take a while after launch; an H.264 recording must not wait for it.
     #[test]

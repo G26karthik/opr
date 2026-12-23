@@ -38,7 +38,7 @@ const AUDIO_LATENCY: i64 = SECOND / 5;
 const POLLS: i64 = 8;
 const OPEN_TIMEOUT: i64 = 10 * SECOND;
 /// A driver update or a switched display can take this long.
-const REOPEN_TIMEOUT: i64 = 60 * SECOND;
+const REOPEN_TIMEOUT: i64 = if cfg!(test) { 2 * SECOND } else { 60 * SECOND };
 /// How long after the end the writer waits for threads that hang in a driver.
 const END_TIMEOUT: i64 = 5 * SECOND;
 /// Packets buffered towards the disk: several seconds of audio and video.
@@ -113,6 +113,8 @@ pub struct Status {
 enum Topic {
     Other,
     Slept,
+    /// Why the recording ended by itself.
+    End,
 }
 
 #[derive(Default)]
@@ -153,10 +155,10 @@ impl Shared {
         lock(&self.warnings).retain(|(t, _)| *t != topic);
     }
 
-    /// The one to show while recording: that it is paused after a sleep, or else the newest.
+    /// The one to show: why the recording ended or is paused, or else the newest.
     fn warning(&self) -> Option<String> {
         let warnings = lock(&self.warnings);
-        let first = warnings.iter().find(|(t, _)| *t == Topic::Slept);
+        let first = warnings.iter().find(|(t, _)| matches!(t, Topic::Slept | Topic::End));
         first.or(warnings.last()).map(|(_, text)| text.clone())
     }
 
@@ -368,7 +370,12 @@ impl Recorder {
         }
         let files = files?;
         self.shared.unwarn(Topic::Slept); // nothing is left to resume
-        let warnings: Vec<String> = mem::take(&mut *lock(&self.shared.warnings)).into_iter().map(|w| w.1).collect();
+        let warnings = mem::take(&mut *lock(&self.shared.warnings));
+        let ended = warnings.iter().any(|(t, _)| *t == Topic::End);
+        let mut warnings: Vec<String> = warnings.into_iter().map(|w| w.1).collect();
+        if ended && !files.is_empty() {
+            warnings.push("What was recorded is saved.".into());
+        }
         let warning = (!warnings.is_empty()).then(|| warnings.join(" "));
         let created = self.created();
         let aux = mem::take(&mut self.extras).into_iter().filter(|p| created.contains(p) && p.exists()).collect();
@@ -624,10 +631,15 @@ fn record_video(
         }
     }
     let mut failing_since = platform::now();
-    while let Err(e) = video.run(path.as_mut())
-        && !matches!(e, Error::SourceClosed)
-        && !shared.stop.load(Relaxed)
-    {
+    // Why the recording ends by itself, if it does.
+    let ended = loop {
+        let Err(e) = video.run(path.as_mut()) else { break None };
+        if shared.stop.load(Relaxed) {
+            break None;
+        }
+        if matches!(e, Error::SourceClosed) {
+            break Some("The recorded window or display was closed, so the recording stopped.".to_owned());
+        }
         // Typically a graphics driver reset. The clock keeps running: audio still records.
         shared.warn(&e);
         // A driver that fails again before its first picture gets no new minute.
@@ -636,9 +648,15 @@ fn record_video(
         }
         path = match open_and_wait(shared, open, failing_since + REOPEN_TIMEOUT - platform::now()) {
             Ok(path) => path,
-            Err(_) => break,
+            Err(e) => {
+                let why = format!("The video could not restart, so the recording stopped. {e}");
+                break (!shared.stop.load(Relaxed)).then_some(why);
+            }
         };
         video.start = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    };
+    if let Some(why) = ended {
+        shared.warn_as(Topic::End, why);
     }
     if let Some(Err(e)) = video.pointer.take().map(Pointer::finish) {
         shared.warn(&e);
@@ -722,73 +740,79 @@ impl VideoLoop<'_> {
         // The camera changes almost every frame; only screen changes hold back the sharp pass.
         let (mut changed, mut camera_changed) = (Some(Change::WHOLE), false);
         let mut wait = 0;
-        while !shared.stop.load(Relaxed) {
-            thread::sleep(Duration::from_nanos(wait as u64));
-            wait = step / POLLS;
-            changed = merge(changed, path.update()?);
-            if let Some(camera) = &self.camera {
-                let (version, layout) = &*lock(&shared.layout);
-                let moved = *version != layout_version;
-                if moved {
-                    layout_version = *version;
-                    if let Err(e) = renderer.set_layout(layout) {
-                        shared.warn(&e);
-                    }
-                }
-                let picture = camera.latest();
-                // Without a picture the camera is gone, and its last one must not stay.
-                if picture.as_ref().is_none_or(|(version, _)| moved || *version != camera_version) {
-                    let had_layer = !layers.is_empty();
-                    layers.clear();
-                    if let Some((version, frame)) = picture {
-                        camera_version = version;
-                        layers.extend(renderer.render(&frame.view()));
-                    }
-                    if moved || layers.is_empty() {
-                        if had_layer || !layers.is_empty() {
-                            changed = Some(Change::WHOLE);
+        // However it ends, what the encoder still holds is flushed afterwards.
+        let ran = (|| -> Result<()> {
+            while !shared.stop.load(Relaxed) {
+                thread::sleep(Duration::from_nanos(wait as u64));
+                wait = step / POLLS;
+                changed = merge(changed, path.update()?);
+                if let Some(camera) = &self.camera {
+                    let (version, layout) = &*lock(&shared.layout);
+                    let moved = *version != layout_version;
+                    if moved {
+                        layout_version = *version;
+                        if let Err(e) = renderer.set_layout(layout) {
+                            shared.warn(&e);
                         }
-                    } else {
-                        camera_changed = true;
+                    }
+                    let picture = camera.latest();
+                    // Without a picture the camera is gone, and its last one must not stay.
+                    if picture.as_ref().is_none_or(|(version, _)| moved || *version != camera_version) {
+                        let had_layer = !layers.is_empty();
+                        layers.clear();
+                        if let Some((version, frame)) = picture {
+                            camera_version = version;
+                            layers.extend(renderer.render(&frame.view()));
+                        }
+                        if moved || layers.is_empty() {
+                            if had_layer || !layers.is_empty() {
+                                changed = Some(Change::WHOLE);
+                            }
+                        } else {
+                            camera_changed = true;
+                        }
                     }
                 }
-            }
 
-            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
-                changed = Some(Change::WHOLE); // show the present state right after a pause
-                continue;
-            };
-            let t_ms = pts / 1_000_000;
-            match self.pointer.as_mut().map(|p| p.sample(t_ms, (w, h))) {
-                Some(Err(e)) => shared.warn(&e),
-                Some(Ok(Some((x, y, buttons))))
-                    if let Some(zoom) = &mut self.zoom
-                        && let Some(view) = zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons)
-                        && path.set_view(view) =>
-                {
-                    changed = Some(Change::WHOLE);
+                let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
+                    changed = Some(Change::WHOLE); // show the present state right after a pause
+                    continue;
+                };
+                let t_ms = pts / 1_000_000;
+                match self.pointer.as_mut().map(|p| p.sample(t_ms, (w, h))) {
+                    Some(Err(e)) => shared.warn(&e),
+                    Some(Ok(Some((x, y, buttons))))
+                        if let Some(zoom) = &mut self.zoom
+                            && let Some(view) =
+                                zoom.update(t_ms, (x as f32 / w as f32, y as f32 / h as f32), buttons)
+                            && path.set_view(view) =>
+                    {
+                        changed = Some(Change::WHOLE);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            if pts <= self.last_pts {
-                continue;
-            }
-            if let Some(hint) = scheduler.tick(pts, changed, camera_changed) {
-                let begin = platform::now();
-                path.encode(&layers, pts, hint, &mut sink)?;
-                let busy = platform::now() - begin;
-                shared.dropped.fetch_add((busy / step) as u64, Relaxed);
-                wait = wait.max(scheduler.rest(pts) - busy);
-                scheduler.spent(spent.take());
-                // Once a second: a path that falls back mid-recording (DMA-BUF to memory) changes its name.
-                if shared.frames.fetch_add(1, Relaxed) % self.fps as u64 == 0 {
-                    *lock(&shared.backend) = path.name();
+                if pts <= self.last_pts {
+                    continue;
                 }
-                self.last_pts = pts;
-                (changed, camera_changed) = (None, false);
+                if let Some(hint) = scheduler.tick(pts, changed, camera_changed) {
+                    let begin = platform::now();
+                    path.encode(&layers, pts, hint, &mut sink)?;
+                    let busy = platform::now() - begin;
+                    shared.dropped.fetch_add((busy / step) as u64, Relaxed);
+                    wait = wait.max(scheduler.rest(pts) - busy);
+                    scheduler.spent(spent.take());
+                    // Once a second: a path that falls back mid-recording (DMA-BUF to memory) changes its name.
+                    if shared.frames.fetch_add(1, Relaxed) % self.fps as u64 == 0 {
+                        *lock(&shared.backend) = path.name();
+                    }
+                    self.last_pts = pts;
+                    (changed, camera_changed) = (None, false);
+                }
             }
-        }
-        path.finish(&mut sink)
+            Ok(())
+        })();
+        let flushed = path.finish(&mut sink);
+        ran.and(flushed)
     }
 }
 
@@ -929,6 +953,16 @@ fn write_camera(
     }
 }
 
+/// Why the writer gave up.
+fn write_failure(e: &Error) -> String {
+    match e {
+        Error::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+            "The disk is full, so the recording stopped.".into()
+        }
+        e => format!("The recording stopped because the file could not be written: {e}"),
+    }
+}
+
 /// Keeps enough room to write the index and to leave the system usable.
 const MIN_FREE_SPACE: u64 = 200 << 20;
 
@@ -1024,7 +1058,7 @@ impl<'a> Writer<'a> {
                     let _ = ready.send(Err(e));
                     return Ok(self.files);
                 }
-                self.shared.warn(&e);
+                self.shared.warn_as(Topic::End, write_failure(&e));
                 break;
             }
         }
@@ -1202,6 +1236,73 @@ mod tests {
         recorder.resume();
         let status = recorder.status();
         assert!(!status.paused && status.warning.is_none(), "{status:?}");
+    }
+
+    /// Records its one picture, then the driver is gone for good.
+    struct Dies(bool);
+
+    impl VideoPath for Dies {
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
+        }
+        fn encode(&mut self, _: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+            if mem::replace(&mut self.0, true) {
+                return Err(Error::platform("The graphics driver", "reset"));
+            }
+            sink(VideoPacket { pts, key: true, data: key_frame() })
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            "dies".into()
+        }
+    }
+
+    #[test]
+    fn a_video_that_cannot_restart_ends_the_recording_and_says_why() {
+        let opened = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("opr-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let recorder = Recorder::start(Config {
+            output: dir.join("out.mp4"),
+            fps: 30,
+            quality: Quality::Automatic,
+            audio_bitrate: None,
+            countdown: Duration::ZERO,
+            video: Box::new(move || match opened.fetch_add(1, Relaxed) {
+                0 => Ok(Box::new(Dies(false))),
+                _ => Err(Error::platform("The graphics driver", "gone")),
+            }),
+            camera: None,
+            layout: CameraLayout::default(),
+            microphone: None,
+            system_audio: None,
+            aac: Box::new(|_| unreachable!()),
+            separate_audio: false,
+            replay: Duration::ZERO,
+            pointer: None,
+            camera_file: false,
+            cancel: Arc::default(),
+        })
+        .unwrap();
+        until(|| recorder.status().finished);
+        let recording = recorder.stop().unwrap();
+        let why = recording.warning.unwrap_or_default();
+        assert!(why.contains("could not restart") && why.contains("gone") && why.contains("is saved"), "{why}");
+        assert_eq!(recording.files.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_full_disk_is_named_as_the_reason() {
+        let full = Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert_eq!(write_failure(&full), "The disk is full, so the recording stopped.");
+        assert!(write_failure(&Error::DeviceLost("disk")).contains("could not be written"));
     }
 
     /// On Wayland `open` shows the system's dialog and returns when the user has answered it.
