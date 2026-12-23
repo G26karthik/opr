@@ -51,6 +51,17 @@ impl Gpu {
     }
 }
 
+impl Drop for Gpu {
+    /// Drivers keep internal buffers for the frames to come; Trim hands them back. On an integrated GPU they are
+    /// process memory: the AMD driver kept about 47 MB after a recording without it (memprobe, 2026-12-23).
+    fn drop(&mut self) {
+        unsafe { self.ctx.ClearState() };
+        if let Ok(dxgi) = self.dev.cast::<IDXGIDevice3>() {
+            unsafe { dxgi.Trim() };
+        }
+    }
+}
+
 fn create(
     adapter: Option<&IDXGIAdapter>,
     driver: D3D_DRIVER_TYPE,
