@@ -496,20 +496,26 @@ mod tests {
             .filter(|&b| b != b'\r')
             .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/video/shaders");
-        if std::env::var_os("OPR_WRITE_SHADERS").is_some() {
-            let ps = s!("ps_5_0");
-            let entries = [
-                ("scale", s!("scale"), ps),
-                ("sprite", s!("sprite"), ps),
-                ("luma", s!("luma"), ps),
-                ("chroma", s!("chroma"), ps),
-                ("sprite_luma", s!("sprite_luma"), ps),
-                ("sprite_chroma", s!("sprite_chroma"), ps),
-                ("vs", s!("vs"), s!("vs_5_0")),
-            ];
-            for (name, entry, target) in entries {
-                std::fs::write(dir.join(format!("{name}.dxbc")), compile(entry, target)).unwrap();
+        let ps = s!("ps_5_0");
+        let entries = [
+            ("scale", s!("scale"), ps),
+            ("sprite", s!("sprite"), ps),
+            ("luma", s!("luma"), ps),
+            ("chroma", s!("chroma"), ps),
+            ("sprite_luma", s!("sprite_luma"), ps),
+            ("sprite_chroma", s!("sprite_chroma"), ps),
+            ("vs", s!("vs"), s!("vs_5_0")),
+        ];
+        let write = std::env::var_os("OPR_WRITE_SHADERS").is_some();
+        for (name, entry, target) in entries {
+            let (path, code) = (dir.join(format!("{name}.dxbc")), compile(entry, target));
+            if write {
+                std::fs::write(&path, &code).unwrap();
             }
+            // Also catches a file written by hand or by another compiler setting.
+            assert!(std::fs::read(&path).unwrap() == code, "{name}.dxbc is not what shaders.hlsl compiles to");
+        }
+        if write {
             std::fs::write(dir.join("source.hash"), format!("{hash:016x}\n")).unwrap();
         }
         let shipped = std::fs::read_to_string(dir.join("source.hash")).unwrap_or_default();
