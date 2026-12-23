@@ -23,6 +23,7 @@ mod boxes;
 mod index;
 mod live;
 mod recover;
+pub mod shrink;
 mod sps;
 mod trim;
 

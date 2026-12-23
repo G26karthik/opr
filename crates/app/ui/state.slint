@@ -132,6 +132,12 @@ callback restore-defaults();
     /// From and to, as written: "1:30", "90" or empty for the start and the end.
     callback trim(string, string);
     in property <bool> trimmable;
+    /// Sizes in MB that a smaller copy of the shown recording can be made for; none where that is not possible.
+    in property <[int]> smaller;
+    /// What a smaller copy being made says; empty when none is.
+    in property <string> shrinking;
+    callback shrink(int);
+    callback cancel-shrink();
     callback delete-file();
     callback new-recording();
     callback dismiss-notice();

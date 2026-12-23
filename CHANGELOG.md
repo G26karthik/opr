@@ -4,6 +4,8 @@ Notable changes per release. Releases are betas and the builds are not code-sign
 
 ## Unreleased
 
+- Windows: the result page can save a smaller copy of at most 10, 25 or 50 MB for sharing. The recording stays as
+  it is (docs/research/smaller-copy.md).
 - Window recording no longer fails on the first press: the Record button says "Finding windows..." until the list
   is there, no window is chosen for you, and Record opens the picker while none is chosen. The window you picked is
   picked again after a restart if exactly one open window has that program and title (both are kept in

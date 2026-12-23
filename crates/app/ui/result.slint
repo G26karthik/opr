@@ -118,6 +118,16 @@ export component Result inherits VerticalLayout {
         }
         Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }
     }
+    if State.shrinking == "" && State.smaller.length > 0 && !root.confirming: HorizontalLayout {
+        spacing: 8px;
+        Text { text: "Smaller copy"; color: Theme.ink-soft; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
+        for mb in State.smaller: Button { text: mb + " MB"; clicked => { State.shrink(mb); } }
+    }
+    if State.shrinking != "": HorizontalLayout {
+        spacing: 8px;
+        Text { text: State.shrinking; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; accessible-role: text; }
+        Button { text: "Cancel"; clicked => { State.cancel-shrink(); } }
+    }
     // The suggested next step, in bone: not red, which is for recording alone.
     if !root.confirming: Pressable {
         height: 56px;

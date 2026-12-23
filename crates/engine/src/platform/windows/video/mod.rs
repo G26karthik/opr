@@ -4,6 +4,7 @@
 mod capture;
 mod compose;
 mod cpu;
+mod decode;
 mod device;
 mod encode;
 #[cfg(test)]
@@ -20,6 +21,8 @@ use crate::{
     soft::{SoftwarePath, camera_rect},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
 };
+pub use decode::{Frames, Sound};
+
 use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
