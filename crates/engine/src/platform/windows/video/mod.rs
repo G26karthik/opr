@@ -15,16 +15,20 @@ mod thumb;
 use super::init_com;
 use crate::{
     Error, Result,
-    frame::{Layer, Nv12, Rect},
+    frame::{Image, Layer, Nv12, Rect},
     platform::{Source, VideoRequest},
     soft::{SoftwarePath, camera_rect},
-    video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
+    video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
 };
 use capture::{Capture, Item};
 use compose::Composer;
 use device::{Gpu, Output};
 use encode::Encoder;
-use std::{sync::OnceLock, thread};
+use std::{
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
+};
 use windows::{Graphics::Capture::GraphicsCaptureItem, Win32::Foundation::HWND};
 
 /// Opens the best path that works here: the GPU with its hardware encoder, else the CPU path. The
@@ -69,6 +73,26 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         Some(gpu) => path.because(gpu.to_string()),
         None => path,
     }))
+}
+
+/// One picture of the window alone, whatever covers it: what a recording of it shows. A crop of the
+/// desktop would show the windows in front of it too.
+pub fn window_picture(id: u64) -> Result<Image> {
+    init_com();
+    let (_, target, _) = resolve(&Source::Window(id))?;
+    let mut capture = cpu::WgcCpu::open(target, target.create()?, None, false, 30)?;
+    // A minimised window delivers nothing.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut picture = None;
+    while picture.is_none() && Instant::now() < deadline {
+        capture.latest(&mut |f| {
+            let row = f.w as usize * 4;
+            let data = f.data.chunks(f.stride).take(f.h as usize).flat_map(|r| &r[..row]).copied().collect();
+            picture = Some(Image { w: f.w, h: f.h, data });
+        })?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    picture.ok_or_else(|| Error::Unsupported("the window delivered no picture".into()))
 }
 
 /// An encoder for the camera's own file: the hardware one the screen uses when it works here, else the CPU

@@ -129,6 +129,10 @@ struct TestWindow {
 
 impl TestWindow {
     fn open() -> Self {
+        Self::open_as(WS_EX_TOPMOST, AT, SIZE)
+    }
+
+    fn open_as(extra: WINDOW_EX_STYLE, at: (i32, i32), size: (i32, i32)) -> Self {
         let (sent, received) = mpsc::channel();
         let thread = thread::spawn(move || unsafe {
             let instance = GetModuleHandleW(None).expect("the module exists");
@@ -140,16 +144,16 @@ impl TestWindow {
                 ..Default::default()
             });
             // Windows Server 2025 refuses to capture a tool window; the application offers none either.
-            let style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
+            let style = extra | WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
             let hwnd = CreateWindowExW(
                 style,
                 class,
                 w!("opr video test"),
                 WS_POPUP | WS_VISIBLE,
-                AT.0,
-                AT.1,
-                SIZE.0,
-                SIZE.1,
+                at.0,
+                at.1,
+                size.0,
+                size.1,
                 None,
                 None,
                 Some(instance.into()),
@@ -462,6 +466,29 @@ fn dropped_captures_leave_no_helper_threads_behind() {
     while capture::HELPERS.load(Relaxed) > before {
         assert!(start.elapsed() < Duration::from_secs(5), "a capture's close helper is still running");
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The window is all but invisible on the screen (alpha 1 of 255, at the bottom), so a crop of the desktop
+/// could not show its colours: the picture is the window's own, as it must be when something covers it.
+#[test]
+fn a_window_picture_shows_the_window_not_the_desktop_above_it() {
+    let Some(_desktop) = desktop() else { return };
+    let (w, h) = (320, 180);
+    let window = TestWindow::open_as(WS_EX_LAYERED | WS_EX_TRANSPARENT, (0, 0), (w, h));
+    unsafe {
+        SetLayeredWindowAttributes(window.handle(), Default::default(), 1, LWA_ALPHA).unwrap();
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(window.handle(), Some(HWND_BOTTOM), 0, 0, 0, 0, flags).unwrap();
+    }
+    thread::sleep(Duration::from_millis(200)); // painted
+    let picture = window_picture(window.id()).unwrap();
+    assert_eq!((picture.w, picture.h), (w as u32, h as u32));
+    // A point inside each quadrant, clear of the square on the middle line.
+    for (i, (x, y)) in [(80, 40), (240, 40), (80, 140), (240, 140)].into_iter().enumerate() {
+        let [b, g, r, _] = picture.data[(y * picture.w as usize + x) * 4..][..4].try_into().unwrap();
+        let near = [r, g, b].iter().zip(COLOURS[i]).all(|(a, b)| a.abs_diff(b) <= 3);
+        assert!(near, "quadrant {i}: {:?}", (r, g, b));
     }
 }
 

@@ -200,10 +200,15 @@ impl App {
                         .map(|d| (d.clone(), Some(Rect { x: r.x - d.rect.x, y: r.y - d.rect.y, ..r })))
                 }),
             };
-            let picture = target.and_then(|(display, crop)| {
-                let shot = platform::screenshot(&display.id).ok()?;
+            let shot = match &source {
+                // The window alone: a crop of the desktop would show whatever covers it.
+                #[cfg(windows)]
+                Source::Window(id) => platform::window_picture(*id).ok().map(|shot| (shot, None)),
+                _ => target.and_then(|(display, crop)| Some((platform::screenshot(&display.id).ok()?, crop))),
+            };
+            let picture = shot.map(|(shot, crop)| {
                 let crop = inside(crop.unwrap_or(Rect { x: 0, y: 0, w: shot.w, h: shot.h }), shot.w, shot.h);
-                Some((shrink(&shot, crop, max), (crop.w, crop.h)))
+                (shrink(&shot, crop, max), (crop.w, crop.h))
             });
             on_ui(move |app| {
                 if app.stage.borrow().generation == generation {
