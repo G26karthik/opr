@@ -223,6 +223,26 @@ fn every_view_renders() {
         shoot("home-window-long-no-camera", 1.0);
         st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));
 
+        st.set_source_name("Finding windows\u{2026}".into());
+        st.set_source_info("".into());
+        st.set_finding_windows(true);
+        shoot("home-window-finding", 1.0);
+        st.set_finding_windows(false);
+
+        // Record with no window chosen opens the picker, which asks for a fresh list.
+        let listed = Rc::new(std::cell::Cell::new(false));
+        let seen = listed.clone();
+        st.on_list_opened(move |_| seen.set(true));
+        st.set_source_items(strings(["Lecture notes (editor)", "Inbox (mail)"]));
+        st.set_source_current(-1);
+        st.set_source_name("Choose a window".into());
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        st.set_picker_request(st.get_picker_request() + 1);
+        shoot("home-window-choose", 1.0);
+        assert!(listed.get(), "the window picker did not open");
+        click(5.0, 5.0);
+        st.set_source_current(0);
+
         st.set_source(2);
         st.set_source_name("No area chosen yet".into());
         st.set_source_info("".into());

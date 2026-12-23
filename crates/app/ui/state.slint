@@ -29,6 +29,10 @@ export global State {
     in-out property <int> source-current;
     in property <string> source-name;
     in property <string> source-info;
+    /// The window list is not here yet: Record waits.
+    in property <bool> finding-windows;
+    /// Counts the times the application asks for the window picker to open.
+    in property <int> picker-request;
     in property <image> stage;
     in property <string> stage-note;
     in property <length> pic-x;

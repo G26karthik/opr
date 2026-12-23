@@ -53,7 +53,9 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Found by that run, in every build: with the Window source, a press before the window list arrived was dropped
   ("Choose a window to record first."); 6-7 of 16 runs needed a second press. A fix that started the press when the
   list landed (second press 6/16 -> 0/16) was taken out again: no window has been chosen at launch, so it recorded one
-  the user had never seen. Next: remember the chosen window (title and application) and start only if it is there.
+  the user had never seen. Done: Record shows "Finding windows..."
+  and is disabled until the list is there, no window is chosen for the user (the last pick comes back by program and
+  title), and Record opens the picker while none is chosen. A press while the list loads still starts nothing.
 - Limits: first visible window 55 ms on a quiet machine, 71-76 ms with other sessions' jobs running; one laptop only.
 - Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 

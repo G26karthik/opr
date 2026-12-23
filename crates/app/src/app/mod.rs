@@ -15,7 +15,7 @@ use crate::{
     controller::{Controller, Done},
     files,
     hotkeys::Hotkeys,
-    settings::{self, Settings, SourceKind},
+    settings::{self, Settings, SourceKind, WindowChoice},
     shapes,
 };
 use opr_engine::{
@@ -398,7 +398,12 @@ impl App {
             Field::SourceItem => {
                 let at = usize::try_from(st.get_source_current()).unwrap_or(0);
                 if self.settings.borrow().source == SourceKind::Window {
-                    self.devices.borrow_mut().window_pick = at;
+                    let picked = {
+                        let mut devices = self.devices.borrow_mut();
+                        devices.window_pick = at;
+                        devices.windows.get(at).map(|w| WindowChoice { app: w.app.clone(), title: w.title.clone() })
+                    };
+                    self.update(|s| s.window = picked);
                 } else {
                     let id = self.devices.borrow().displays.get(at).map(|d| d.id.clone());
                     self.update(|s| s.display = id.unwrap_or_default());

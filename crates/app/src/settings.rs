@@ -38,6 +38,13 @@ impl Area {
     }
 }
 
+/// A window as the user knows it: its id does not survive a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowChoice {
+    pub app: String,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
     pub name: String,
@@ -72,6 +79,8 @@ pub struct Settings {
     /// Display id; empty selects the primary display.
     pub display: String,
     pub area: Option<Area>,
+    /// The window the user picked last, to pick it again after a restart.
+    pub window: Option<WindowChoice>,
     pub camera_on: bool,
     /// Device id; empty selects the default.
     pub camera: String,
@@ -127,6 +136,7 @@ impl Default for Settings {
             source: SourceKind::Screen,
             display: String::new(),
             area: None,
+            window: None,
             camera_on: false,
             camera: String::new(),
             microphone_on: false,

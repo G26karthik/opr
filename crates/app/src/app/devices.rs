@@ -1,7 +1,10 @@
 //! Displays, windows, cameras and microphones, and the camera that backs the preview bubble.
 
 use super::{App, on_ui, strings};
-use crate::{List, settings::SourceKind};
+use crate::{
+    List,
+    settings::{SourceKind, WindowChoice},
+};
 use opr_engine::{
     Error,
     camera::CameraLayout,
@@ -19,6 +22,17 @@ enum Slot {
     Open(String, Arc<dyn Camera>),
 }
 
+/// Where the choice of a window to record stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    /// The list is not here yet.
+    Listing,
+    NoneFound,
+    /// Windows are listed and the user has not picked one.
+    Unchosen,
+    Chosen,
+}
+
 #[derive(Default)]
 pub struct Devices {
     pub displays: Vec<Display>,
@@ -29,6 +43,10 @@ pub struct Devices {
     pub microphones: Vec<Device>,
     /// The index in `windows` that is chosen.
     pub window_pick: usize,
+    /// `windows` has been listed at least once.
+    listed: bool,
+    /// The window of the last session was looked for.
+    recalled: bool,
     camera: Slot,
     /// The bubble, with the source it follows.
     preview: Option<(Source, Preview)>,
@@ -65,13 +83,31 @@ impl Devices {
 
     /// Takes the window list that was looked up and finds in it the window chosen by now. A chosen window
     /// that is gone leaves no choice (an index past the end), never another window.
-    fn windows_listed(&mut self, windows: Vec<Window>) {
+    pub fn window_state(&self) -> WindowState {
+        match self.windows.get(self.window_pick) {
+            _ if !self.listed => WindowState::Listing,
+            _ if self.windows.is_empty() => WindowState::NoneFound,
+            Some(_) => WindowState::Chosen,
+            None => WindowState::Unchosen,
+        }
+    }
+
+    /// Takes the window list that was looked up and finds in it the window chosen by now, or the one
+    /// remembered from the last session if only one has its name. Otherwise there is no choice (an index
+    /// past the end): a window the user did not pick is never recorded.
+    fn windows_listed(&mut self, windows: Vec<Window>, remembered: Option<&WindowChoice>) {
         let chosen = self.windows.get(self.window_pick).map(|w| w.id);
-        let first = if self.windows.is_empty() { 0 } else { windows.len() };
-        self.window_pick = match chosen {
-            Some(id) => windows.iter().position(|w| w.id == id).unwrap_or(windows.len()),
-            None => first,
+        let pick = match chosen {
+            Some(id) => windows.iter().position(|w| w.id == id),
+            None if !self.recalled => remembered.and_then(|r| {
+                let mut same = (0..windows.len()).filter(|&i| windows[i].app == r.app && windows[i].title == r.title);
+                same.next().filter(|_| same.next().is_none())
+            }),
+            None => None,
         };
+        self.window_pick = pick.unwrap_or(windows.len());
+        self.listed = true;
+        self.recalled |= !windows.is_empty();
         self.windows = windows;
     }
 
@@ -132,7 +168,7 @@ impl App {
                 thread::spawn(|| {
                     let windows = platform::windows().unwrap_or_default();
                     on_ui(move |app| {
-                        app.devices.borrow_mut().windows_listed(windows);
+                        app.devices.borrow_mut().windows_listed(windows, app.settings.borrow().window.as_ref());
                         app.push_source();
                     });
                 });
@@ -300,17 +336,48 @@ mod tests {
         d.windows.get(d.window_pick).map(|w| w.id)
     }
 
+    fn choice(title: &str) -> Option<WindowChoice> {
+        Some(WindowChoice { app: "app".into(), title: title.into() })
+    }
+
+    #[test]
+    fn no_window_is_chosen_for_the_user() {
+        let mut d = Devices::default();
+        assert_eq!(d.window_state(), WindowState::Listing);
+        d.windows_listed(vec![], None);
+        assert_eq!(d.window_state(), WindowState::NoneFound);
+        d.windows_listed(vec![window(1), window(2)], None);
+        assert_eq!((picked(&d), d.window_state()), (None, WindowState::Unchosen));
+    }
+
+    #[test]
+    fn the_window_picked_last_time_is_picked_again_and_no_look_alike() {
+        let listed = |windows: Vec<Window>, remembered: Option<WindowChoice>| {
+            let mut d = Devices::default();
+            d.windows_listed(windows, remembered.as_ref());
+            picked(&d)
+        };
+        assert_eq!(listed(vec![window(1), window(2)], choice("2")), Some(2));
+        assert_eq!(listed(vec![window(1)], choice("2")), None, "it is not open");
+        let other = Some(WindowChoice { app: "other".into(), title: "1".into() });
+        assert_eq!(listed(vec![window(1)], other), None, "another program's window");
+        let twin = Window { id: 9, ..window(1) };
+        assert_eq!(listed(vec![window(1), twin], choice("1")), None, "which of the two is not known");
+    }
+
     #[test]
     fn a_chosen_window_that_is_gone_is_never_replaced_by_another() {
         let mut d = Devices::default();
-        d.windows_listed(vec![window(1), window(2)]);
-        assert_eq!(picked(&d), Some(1), "the first one is offered before anything was chosen");
+        d.windows_listed(vec![window(1), window(2)], None);
         d.window_pick = 1;
-        d.windows_listed(vec![window(3), window(2)]);
+        d.windows_listed(vec![window(3), window(2)], None);
         assert_eq!(picked(&d), Some(2), "the choice follows its window");
-        d.windows_listed(vec![window(3), window(4)]);
+        assert_eq!(d.window_state(), WindowState::Chosen);
+        // The same name on another window is not the same window.
+        let namesake = Window { id: 5, ..window(2) };
+        d.windows_listed(vec![window(3), namesake.clone()], choice("2").as_ref());
         assert_eq!(picked(&d), None, "another window was chosen for the user");
-        d.windows_listed(vec![window(3), window(4)]);
+        d.windows_listed(vec![window(3), namesake], choice("2").as_ref());
         assert_eq!(picked(&d), None, "the next refresh chose one after all");
     }
 

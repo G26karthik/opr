@@ -1,7 +1,8 @@
 //! Starting, running and ending a recording: performs the effects of the state machine.
 
-use super::{App, meter, native_id, on_ui, with_app};
+use super::{App, devices::WindowState, meter, native_id, on_ui, with_app};
 use crate::{
+    List, Page,
     controller::{COUNTDOWN, Done, Effect, Event, Phase},
     files,
     hotkeys::Action,
@@ -179,12 +180,45 @@ impl App {
                     return;
                 }
             }
+            if self.settings.borrow().source == SourceKind::Window && !self.window_ready() {
+                return;
+            }
             if let Some(problem) = self.cannot_start(needs_area) {
                 self.notice(&problem);
                 return;
             }
         }
         self.dispatch(Event::Toggle { needs_area, countdown });
+    }
+
+    /// Whether there is a window to record; if not, shows what is still to be done. Nothing starts later
+    /// by itself: the user has not seen which window it would be.
+    fn window_ready(self: &Rc<Self>) -> bool {
+        let state = self.devices.borrow().window_state();
+        match state {
+            WindowState::Chosen => return true,
+            // The Record button says that the list is on its way.
+            WindowState::Listing => self.reveal(),
+            WindowState::NoneFound => {
+                self.reveal();
+                self.notice("No open window was found. Open one, then press Record.");
+                self.refresh(List::Windows);
+            }
+            WindowState::Unchosen => {
+                self.reveal();
+                self.notice("");
+                let st = self.state();
+                st.set_page(Page::Home);
+                st.set_picker_request(st.get_picker_request() + 1);
+            }
+        }
+        false
+    }
+
+    /// Brings the main window up: the shortcut may be pressed while it is minimised or behind others.
+    fn reveal(&self) {
+        self.ui.window().set_minimized(false);
+        self.ui.window().with_winit_window(|w| w.focus_window());
     }
 
     fn cannot_start(&self, needs_area: bool) -> Option<String> {
@@ -194,9 +228,6 @@ impl App {
         // With no area yet, the selector comes first.
         if needs_area {
             return None;
-        }
-        if self.source().is_none() {
-            return Some("Choose a window to record first.".into());
         }
         let on = self.settings.borrow().camera_on;
         self.devices.borrow().camera_missing(on).then(|| CAMERA_STARTING.into())

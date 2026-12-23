@@ -1,6 +1,6 @@
 //! The stage: a miniature of what will be recorded, with the live camera bubble where it will be.
 
-use super::{App, native_id, on_ui, rgba, strings};
+use super::{App, devices::WindowState, native_id, on_ui, rgba, strings};
 use crate::{controller::Phase, selector, settings::SourceKind};
 use opr_engine::{
     camera::CameraRenderer,
@@ -13,6 +13,7 @@ use std::{rc::Rc, thread, time::Duration};
 
 /// The stage's size in logical pixels; the picture is fitted into it.
 const STAGE: (f32, f32) = (400.0, 225.0);
+const FINDING_WINDOWS: &str = "Finding windows\u{2026}";
 /// Camera pictures are drawn this often while the bubble is on show.
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -105,16 +106,25 @@ impl App {
             }
             SourceKind::Window => {
                 let at = d.window_pick;
-                let empty = d.windows.is_empty();
-                st.set_source_items(strings(if empty {
-                    vec!["No windows found".to_string()]
-                } else {
-                    d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect()
+                let state = d.window_state();
+                st.set_source_items(strings(match state {
+                    WindowState::Listing => Vec::new(),
+                    WindowState::NoneFound => vec!["No windows found".to_string()],
+                    _ => d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect(),
                 }));
-                // -1: the chosen window is gone and none takes its place.
-                st.set_source_current(if empty || at < d.windows.len() { at as i32 } else { -1 });
-                let none = if empty { "No windows found" } else { "Choose a window" };
-                st.set_source_name(d.windows.get(at).map_or(none.to_string(), |w| w.title.clone()).into());
+                // -1: none is chosen.
+                st.set_source_current(match state {
+                    WindowState::Chosen => at as i32,
+                    WindowState::Unchosen => -1,
+                    WindowState::Listing | WindowState::NoneFound => 0,
+                });
+                let name = match state {
+                    WindowState::Listing => FINDING_WINDOWS.to_string(),
+                    WindowState::NoneFound => "No windows found".into(),
+                    WindowState::Unchosen => "Choose a window".into(),
+                    WindowState::Chosen => d.windows[at].title.clone(),
+                };
+                st.set_source_name(name.into());
                 let rect = d.windows.get(at).and_then(|w| platform::source_rect(&Source::Window(w.id)));
                 st.set_source_info(size(rect).into());
             }
@@ -125,6 +135,7 @@ impl App {
                 st.set_source_info(text.unwrap_or_default().into());
             }
         }
+        st.set_finding_windows(kind == SourceKind::Window && d.window_state() == WindowState::Listing);
         drop(d);
         self.refresh_stage();
     }
@@ -136,8 +147,11 @@ impl App {
             return self.stage_failed(match self.settings.borrow().source {
                 _ if devices.displays.is_empty() => &devices.no_displays,
                 SourceKind::Area => "Choose the area to record.",
-                _ if devices.windows.is_empty() => "There is no window to show.",
-                _ => "Choose a window to record.",
+                _ => match devices.window_state() {
+                    WindowState::Listing => FINDING_WINDOWS,
+                    WindowState::NoneFound => "There is no window to show.",
+                    _ => "Choose a window to record.",
+                },
             });
         };
         let displays = self.devices.borrow().displays.clone();
