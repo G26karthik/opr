@@ -80,18 +80,18 @@ component RecordBar inherits Pressable {
     height: 56px;
     radius: 28px;
     property <color> ink: self.enabled ? #FFFFFF : Theme.ink-soft;
-    enabled: !State.finding-windows;
+    enabled: State.record-wait == "";
     background: !self.enabled ? Theme.surface : self.pressed ? Theme.record.darker(0.25) : self.hovered ? Theme.record.darker(0.1) : Theme.record;
     accessible-role: button;
-    accessible-label: State.finding-windows ? "Finding windows\u{2026}" : "Record";
-    accessible-description: State.finding-windows ? "Record can be pressed once the open windows are listed." : State.hint;
+    accessible-label: State.record-wait != "" ? State.record-wait : "Record";
+    accessible-description: State.record-wait != "" ? "Record can be pressed in a moment." : State.hint;
     HorizontalLayout {
         padding-left: 24px;
         padding-right: 12px;
         spacing: 12px;
         Rectangle { width: 16px; height: 16px; border-radius: 8px; background: root.ink; cross-axis-self-alignment: center; }
-        Text { text: State.finding-windows ? "Finding windows\u{2026}" : "Record"; color: root.ink; font-size: 17px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
-        if State.hint != "" && !State.finding-windows: Rectangle {
+        Text { text: State.record-wait != "" ? State.record-wait : "Record"; color: root.ink; font-size: 17px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+        if State.hint != "" && State.record-wait == "": Rectangle {
             background: #00000040;
             border-radius: 16px;
             height: 32px;

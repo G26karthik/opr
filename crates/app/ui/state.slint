@@ -30,7 +30,8 @@ export global State {
     in property <string> source-name;
     in property <string> source-info;
     /// The window list is not here yet: Record waits.
-    in property <bool> finding-windows;
+    /// What Record waits for (the window list, the camera); empty when it can be pressed.
+    in property <string> record-wait;
     /// Counts the times the application asks for the window picker to open.
     in property <int> picker-request;
     in property <image> stage;

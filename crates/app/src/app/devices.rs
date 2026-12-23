@@ -243,6 +243,7 @@ impl App {
             if on { Slot::Opening(id.clone()) } else { Slot::Closed },
         );
         self.sync_bubble();
+        self.sync_record_wait();
         thread::spawn(move || {
             // Closing a webcam waits for its driver, 0.3 to 0.5 s, for ever if the driver hangs; and the
             // device must be free before it is opened again.
@@ -265,6 +266,7 @@ impl App {
             Ok(camera) => {
                 self.devices.borrow_mut().camera = Slot::Open(id, camera);
                 self.sync_bubble();
+                self.sync_record_wait();
             }
             // The camera that was chosen is unplugged: the default one takes its place.
             Err(Error::DeviceLost(_)) if !id.is_empty() => {
@@ -277,6 +279,7 @@ impl App {
                 self.devices.borrow_mut().camera = Slot::Closed;
                 self.update(|s| s.camera_on = false);
                 self.state().set_camera_on(false);
+                self.sync_record_wait();
                 self.notice(&e.to_string());
             }
         }

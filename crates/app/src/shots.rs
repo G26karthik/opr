@@ -225,9 +225,9 @@ fn every_view_renders() {
 
         st.set_source_name("Finding windows\u{2026}".into());
         st.set_source_info("".into());
-        st.set_finding_windows(true);
+        st.set_record_wait("Finding windows\u{2026}".into());
         shoot("home-window-finding", 1.0);
-        st.set_finding_windows(false);
+        st.set_record_wait("".into());
 
         // Record with no window chosen opens the picker, which asks for a fresh list.
         let listed = Rc::new(std::cell::Cell::new(false));
