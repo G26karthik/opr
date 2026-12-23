@@ -49,7 +49,7 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
 - Limits: first visible window 55 ms on a quiet machine, 71-76 ms with other sessions' jobs running; one laptop only.
 - Next: profile the first frame; measure on a slower CPU and with a cold disk cache.
 
-## 3. Recording memory (target under 100 MB) - partial: met on one probe, unverified elsewhere
+## 3. Recording memory (target under 100 MB) - partial: met by the packaged app on one AMD laptop without a camera
 - Evidence: Windows hardware 1080p peak private 140-143 MB (AMD 780M, mem.py desktop, dev of 2026-12-20; mem.py and its
   output are not in the repo), software 163-166 MB; v0.1.2 116-118 MB. About 21 MB are the driver's long-term reference buffers (PROGRESS.md, 2026-12-19).
 - Probe (2026-12-21, scratch `memprobe`, not in the repo): Recorder on a 1920x1080 window drawn at 60 fps, alpha 1/255,
@@ -88,15 +88,30 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   `the_shipped_bytecode_is_compiled_from_shaders_hlsl` fails when shaders.hlsl changes without new bytecode (checked).
   Probe, 5 interleaved pairs with a camera and 3 without: medians about 1 MB lower (camera 97.1 -> 96.2 MB in motion;
   no camera 91.4 -> 90.3), within run-to-run noise; start time unchanged (the compile was not on the measured path).
-- Probe findings: the OS peak (114.8 MB without a camera, 117.3 with) is set while the probe makes its own window,
-  before the recorder starts.
+- Probe findings: the OS peak (114.8 MB without a camera, 117.3 with; earlier written here as set by the probe's own
+  window) is the start check in session.rs, `try_reserve_exact(112 MiB)`, which commits 112 MiB for a moment and touches
+  no page. Tried (2026-12-23): asking Windows for the free commit instead (`GlobalMemoryStatusEx`); it does not see a
+  job's process memory limit, and the test `starting_without_memory_is_an_error_not_a_crash` then started recording.
+  Reverted; the reservation stays until a check that sees job limits is worth its code.
+- Packaged app (2026-12-23, `mem_app.py` in the scratch folder, not in the repo): release opr.exe, fresh settings, Window
+  source on a synthetic 1920x1080 window with one pixel on the display (alpha 1/255, click-through), 1080p30, no camera,
+  microphone or sound, two 10 s recordings per launch, private bytes sampled every 50 ms, every file checked with
+  ffprobe (301 frames, 1920x1080). Peak while recording: v0.1.3 (published zip) 125-129.5 MB, working set 143-155;
+  dev f3242aa 91-93.3 MB, working set 116-127. Idle after launch 13-15 MB in both. After a recording both kept
+  58-73 MB.
+- After a recording (2026-12-23): the process's GPU memory was 0 three seconds after the stop, but about 47 MB of
+  write-combined private memory stayed (two blocks of 21-32 MB, found by walking the address space): the AMD
+  driver's internal buffers. Done (bf8707b): the device is trimmed (`ClearState`, `IDXGIDevice3::Trim`) when it is
+  released. Probe 3 s after stop: 63.8 -> 22.2 MB without a camera, 70.6 -> 28.3 with one; packaged app after each
+  recording 58-64 -> 22.5-25 MB, working set about 105 -> 64-69 MB; peaks unchanged (90.8-94, one run 106.9).
   A WGC pool of 3 or 2 buffers instead of the default: no reliable change, dropped. Encoder input slots 4 -> 3: about
   3 MB, not done until a 4K60 throughput test shows no dropped frames.
-- Not verified: the packaged app (UI, preview), NVIDIA, 4K, the software path, mem.py desktop runs, a scaled or zoomed
+- Not verified: the packaged app with a camera, microphone or sound (no virtual devices here), NVIDIA, 4K, the
+  software path, mem.py desktop runs, a scaled or zoomed
   recording with the camera (still uses the scene), the CPU cost of a new camera texture per picture on slow machines.
   With a camera the peak is about 5 MB over no camera (96-97 vs 91 MB). The first launch after an install or update
   is still over the target with a camera (106 MB) and under it without (92-97 MB).
-- Next: measure those; the camera's first launch (106 MB); then the remaining candidates: the AV1 check device made at app start, the camera file's second
+- Next: a virtual camera for the packaged-app run; the camera's first launch (106 MB); then the remaining candidates: the AV1 check device made at app start, the camera file's second
   device, the encoder self-test transient.
 
 ## 4. CPU and GPU on a still screen - partial

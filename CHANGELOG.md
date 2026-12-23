@@ -24,7 +24,10 @@ Notable changes per release. Releases are betas and the builds are not code-sign
   without a full-size copy and makes each GPU shader the first time it is needed. Measured with a synthetic window and
   camera on one AMD laptop (1080p60, H.264): peak 126-128 -> about 91 MB without a camera, 127-131 -> about 97 MB with
   one; the first recording after an install or update, when the graphics driver compiles the shaders, about 106 MB
-  with a camera. The packaged app, NVIDIA and Intel were not measured.
+  with a camera. The packaged app, recording a synthetic 1920x1080 window at 30 frames a second without camera or
+  sound: peak 125-129.5 MB in v0.1.3, 91-94 MB now. NVIDIA and Intel were not measured.
+- After a recording the app gives the graphics driver's internal buffers back: on the AMD laptop the app went from
+  58-64 MB to 22-25 MB between recordings.
 - Recording start: the shaders ship compiled, so starting a recording no longer compiles them (about 70 ms of
   processor time) or loads the HLSL compiler library.
 - Camera: a frame where only the camera changed is coded 4 quantiser steps coarser (synthetic screen and camera file

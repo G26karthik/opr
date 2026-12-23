@@ -373,6 +373,13 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   15 MB); the next launch is normal. Each pixel shader is now made the first time a frame needs it: first launch with a
   camera 113-114 -> 106 MB, without 102-104 -> 92-97 MB (2 fresh copies each). Later launches unchanged (BACKLOG.md 3).
 - opr.exe had no version resource (empty ProductVersion in Explorer). build.rs now writes one from Cargo.toml.
+- Packaged app memory measured for the first time (synthetic window, no camera or sound): peak 125-129.5 MB (v0.1.3)
+  -> 91-94 MB (dev). After a recording it kept 58-64 MB: the AMD driver's internal buffers. Trimming the device when
+  it is released brings that to 22-25 MB. The 115-120 MB OS peak of the probe is the 112 MiB start check, not use.
+- Merged from parallel work: recording start never records a window, display or camera other than the one shown;
+  rename, delete and recovery act only on files the recording created; SVG shapes refuse looping and very deep
+  references (they hung or crashed usvg); docs corrected where results were attributed to the wrong baseline; bench
+  rows carry the binary's SHA-256, commit and configuration.
 - CHANGELOG "Unreleased" now lists the changes on dev since v0.1.3.
 - The compositor's shaders ship as compiled bytecode: no HLSL compile (about 70 ms of CPU) at each recording start and no
   d3dcompiler_47.dll import. Memory about 1 MB lower, within noise. A test fails when shaders.hlsl changes without new bytecode.
