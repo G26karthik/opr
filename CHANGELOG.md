@@ -11,6 +11,29 @@ Notable changes per release. Releases are betas and the builds are not code-sign
 - Smaller Linux download: the x86_64 AppImage falls from 8.86 to about 6.4 MiB (local build, same packaging). With the
   parley change above, the screen-sharing portal library moved back one version (ashpd 0.13), so OPR links one D-Bus
   library instead of two.
+- Faster start on Windows: the AV1 check no longer runs on the window's thread, and an H.264 recording (the default)
+  no longer waits for it. One laptop, warm, medians: first visible window 281 -> 90 ms against v0.1.3; Record to first
+  picture 205 -> 157 ms.
+- Record pressed right after start, before the window list has arrived, now starts when the list arrives. Before, the
+  press was ignored with "Choose a window to record first." (6 to 7 of 16 test launches needed a second press).
+- Less recording memory on Windows: the compositor starts from a one-pixel screen, makes its full-size picture only
+  when scaling or zoom needs it, blends the camera straight into the encoder's planes, scales a YUY2 camera picture
+  without a full-size copy and makes each GPU shader the first time it is needed. Measured with a synthetic window and
+  camera on one AMD laptop (1080p60, H.264): peak 126-128 -> about 91 MB without a camera, 127-131 -> about 97 MB with
+  one; the first recording after an install or update, when the graphics driver compiles the shaders, about 106 MB
+  with a camera. The packaged app, NVIDIA and Intel were not measured.
+- Recording start: the shaders ship compiled, so starting a recording no longer compiles them (about 70 ms of
+  processor time) or loads the HLSL compiler library.
+- Camera: a frame where only the camera changed is coded 4 quantiser steps coarser (synthetic screen and camera file
+  6.6 % smaller); drawing the camera bubble takes about half the processor time, with the same pixels.
+- Audio: a microphone recorded alone uses the speech rate on Linux (Opus 48 kbit/s); a wrong-size Opus block is
+  reported as an error instead of closing the app.
+- The microphone meter and camera preview stop while the window is minimised.
+- Settings, Back returns to the page Settings was opened from; a cut whose end is not after its start is refused with
+  what to change; error messages say what to do next.
+- Windows N editions without the Media Feature Pack: OPR starts and explains what is missing instead of closing
+  (tested on a simulated N edition only).
+- Windows: opr.exe carries its version, so Explorer and Task Manager show it.
 
 ## 0.1.3 (2026-12-21)
 

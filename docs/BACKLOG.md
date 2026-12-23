@@ -93,9 +93,9 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   3 MB, not done until a 4K60 throughput test shows no dropped frames.
 - Not verified: the packaged app (UI, preview), NVIDIA, 4K, the software path, mem.py desktop runs, a scaled or zoomed
   recording with the camera (still uses the scene), the CPU cost of a new camera texture per picture on slow machines.
-  With a camera the peak is now about 4 MB over no camera (96 vs 91-93 MB), except for the 109-115 MB level above,
-  which keeps the camera case over the target in some runs.
-- Next: find the 109-115 MB level; measure those; then the remaining candidates: the AV1 check device made at app start, the camera file's second
+  With a camera the peak is about 5 MB over no camera (96-97 vs 91 MB). The first launch after an install or update
+  is still over the target with a camera (106 MB) and under it without (92-97 MB).
+- Next: measure those; the camera's first launch (106 MB); then the remaining candidates: the AV1 check device made at app start, the camera file's second
   device, the encoder self-test transient.
 
 ## 4. CPU and GPU on a still screen - partial
@@ -201,5 +201,6 @@ GNOME title bar (UX cost); 256 K AppImage blocks; caching the encoder self-test 
 row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PROGRESS.md).
 
 ## Release
-v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done. No merge, tag
+v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
+"Unreleased" lists what dev has over v0.1.3. No merge, tag
 or publication without the owner's approval.
