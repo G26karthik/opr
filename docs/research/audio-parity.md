@@ -52,7 +52,10 @@ published facts carry sources; the rest is marked as a guess.
 | Pause after sleep | yes | likely missing | likely missing | likely missing |
 | Save on system quit | windows close first | hook | no hook (recovery repairs) | same |
 
-Top gaps by harm: (1) sleep on macOS and Linux - Linux CLOCK_MONOTONIC excludes suspend and macOS
+Fixed on v1 since (2026-12-23): sleep is measured with a clock that includes it on Linux (CLOCK_BOOTTIME) and macOS
+(CLOCK_MONOTONIC_RAW), and a lock file keeps a second copy out on Linux and macOS (it says so on stderr only).
+
+Top gaps by harm, as found: (1) sleep on macOS and Linux - Linux CLOCK_MONOTONIC excludes suspend and macOS
 mach_absolute_time does not advance in sleep, so Timeline's clock-jump detection likely never fires and a recording
 resumes after wake without a pause or warning (inferred; present since before 0.1.3); (2) on Linux OPR's own windows can
 be recorded and Wayland has no shortcuts unless turned on; (3) Opus on Linux, which some upload sites do not list;
