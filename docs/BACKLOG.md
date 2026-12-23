@@ -10,10 +10,12 @@ Targets: download under 5 MB; recording memory under 100 MB; warm start under 70
 screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recordings.
 
 ## 1. Download size (target under 5 MB) - partial
-- Release workflow on dev 1a2c8a6 (2026-12-23, manual run 51297606672, GitHub-hosted runners, artifacts only): Windows
-  x64 zip 3,671,149 B (v0.1.3 5,973,568), Windows arm64 zip 3,414,080 (5,700,596), macOS arm64 dmg 3,702,313
-  (6,268,890), macOS x64 dmg 4,098,425 (6,869,146), Linux x86_64 AppImage 6,261,240 (9,292,280), Linux aarch64
-  AppImage 5,868,040 (8,874,504). Only the AppImages are over 5 MB; the local .tar.xz below is 4,171,104.
+- Release workflow on dev b0f204c (2026-12-23, manual run 51381432448, GitHub-hosted runners, artifacts only; PR CI
+  51381305543 green on the same commit): Windows x64 zip 3,809,780 B (v0.1.3 5,973,568), Windows arm64 zip 3,553,568
+  (5,700,596), macOS arm64 dmg 3,692,717 (6,268,890), macOS x64 dmg 4,254,968 (6,869,146), Linux x86_64 AppImage
+  6,453,752 (9,292,280), Linux aarch64 AppImage 6,072,840 (8,874,504), Linux x86_64 tar.xz 4,311,760, aarch64 tar.xz
+  3,740,620. Only the AppImages are over 5 MB. Against the 1a2c8a6 run, +139 KB on Windows and +193-205 KB on the
+  AppImages, most of it zune-jpeg 0.5.17 (measured +125 KB xz on Linux x86_64).
 - Evidence: Windows x64 zip 3.45 MiB (local build of dev after c1173b1, opr.exe plus licences; published v0.1.3
   5.70 MiB, 5.56 for the local build before the parley change). Linux x86_64 AppImage about 6.4 MiB (6,703,608 B, local
   WSL build packed like appimagetool 1.9.1; published v0.1.3 8.86 MiB). macOS dev builds not measured (published v0.1.3
@@ -304,11 +306,24 @@ row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PRO
   candidate until it has run on real recordings.
 
 ## Release
-Release candidate (2026-12-23): draft PR #7 dev -> main. The release workflow built all six packages from dev 1a2c8a6;
-the Windows x64 package reports 0.1.4 in its version resource and carries the licences; the Linux x86_64 AppImage
-starts under Xvfb (WSL). The CI-built Windows x64 package, packaged-app memory run: peak 91.6/92.3 MB while recording (working set 120.6),
-22.1/24.4 MB after each recording, both files 301 frames at 1920x1080 (two earlier tries were refused by the harness
-because another window was first in the list). Not yet: macOS packages run on a Mac.
+Release candidate (2026-12-23): draft PR #7 dev -> main, candidate commit b0f204c62f257474b563f5a5ba58cbe244f9d325.
+- CI source checks: PR CI run 51381305543 (fmt; clippy and tests on windows-latest, macos-latest, ubuntu-latest;
+  licences and advisories) green on b0f204c.
+- Packages: release workflow run 51381432448 (workflow_dispatch, artifacts only, no release) built all eight files
+  from b0f204c. SHA-256: windows-x64.zip 615b158e..45550, windows-arm64.zip 7960af08..e96f1, macos-arm64.dmg
+  05261fad..feb5a, macos-x64.dmg a716d49d..e50d1, linux-x86_64.AppImage 82c063fd..d46d0a, linux-aarch64.AppImage
+  0559be3d..4d4238, linux-x86_64.tar.xz 446642e4..65ad79, linux-aarch64.tar.xz bdefd5a6..5e02 (full values are the
+  SHA256SUMS the draft-release job writes; recomputed here from the downloaded artifacts). opr.exe (x64) 8,027,648 B,
+  SHA-256 fa51888f694f7dcc7f01126f95baf30d7a900207c28199c1e91d82c4ba834bae, version resource 0.1.4; Linux x86_64 opr
+  SHA-256 c6f367390c8a49e01aed2023aaf4ac96e5a875d24f83913eb0e127764d914bfe.
+- Packaged-app checks on this laptop (Windows 11, AMD 780M): the downloaded Windows x64 package recorded a synthetic
+  1920x1080 window twice per run, two runs: peak 90.5-94.4 MB private while recording, 21.4-25.2 MB after each
+  recording, every file 301 frames at 1920x1080. A first attempt with the old harness recorded nothing: it named the
+  window the 0.1.3 way and 0.1.4 asked instead of recording (as intended). The downloaded Linux x86_64 tar.xz and
+  AppImage start and keep running under Xvfb in WSL (exit 124 after 8 and 10 s).
+- Hardware: the presenter workflow ran in a release-equivalent build with the test-devices feature (synthetic camera,
+  microphone and system sound; section 8). Not run: real cameras or microphones, macOS packages on a Mac, Linux
+  packages on real hardware or Wayland, Windows on ARM.
 v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
 "Unreleased" lists what dev has over v0.1.3. No merge, tag
 or publication without the owner's approval.
