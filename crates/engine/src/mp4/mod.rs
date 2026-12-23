@@ -58,11 +58,22 @@ pub(crate) fn complete(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> 
     // Taking the name first works on every file system; a rename alone would replace someone's file.
     let done = File::create_new(path)
         .map(drop)
-        .and_then(|()| fs::rename(&part, path).inspect_err(|_| drop(fs::remove_file(path))));
+        .and_then(|()| retried(|| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(path))));
     if done.is_err() {
         let _ = fs::remove_file(&part);
     }
     Ok(done?)
+}
+
+/// A sync client or a virus scanner may hold a file that was just written for a moment: tries again for 1.5 s.
+fn retried(mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for wait in [100, 200, 400, 800] {
+        if rename().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    rename()
 }
 
 /// A fragment ends at every key frame, and when it holds this much video or audio.
@@ -490,6 +501,19 @@ impl Mp4Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_is_tried_again_while_another_program_holds_the_file() {
+        let tries = std::cell::Cell::new(0);
+        let held = |until: u32| {
+            tries.set(tries.get() + 1);
+            if tries.get() > until { Ok(()) } else { Err(io::Error::from(io::ErrorKind::PermissionDenied)) }
+        };
+        assert!(retried(|| held(2)).is_ok());
+        assert_eq!(tries.replace(0), 3);
+        assert_eq!(retried(|| held(u32::MAX)).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tries.get(), 5, "and then it gives up");
+    }
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,

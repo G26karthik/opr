@@ -82,6 +82,8 @@ pub struct App {
     area: RefCell<area::Pick>,
     /// The recording on the result view.
     result: RefCell<Option<Done>>,
+    /// Threads that are writing a file.
+    saves: RefCell<Vec<std::thread::JoinHandle<()>>>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
     meter: RefCell<Option<meter::Meter>>,
@@ -136,6 +138,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         recording: RefCell::default(),
         area: RefCell::default(),
         result: RefCell::default(),
+        saves: RefCell::default(),
         sketch: RefCell::default(),
         stage: RefCell::default(),
         meter: RefCell::new(None),

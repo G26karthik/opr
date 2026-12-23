@@ -154,7 +154,7 @@ impl App {
         let has_log = self.result.borrow().as_ref().is_some_and(|d| d.aux.contains(&files::pointer_log(&src)));
         let out = files::unused(src.parent().unwrap_or(Path::new(".")), &format!("{} (cut)", file_name(&src)), "mp4");
         self.toast("Cutting…", false);
-        thread::spawn(move || {
+        self.saving(thread::spawn(move || {
             let cut = mp4::trim(&src, &out, t0, t1);
             // The pointer log follows the start the video really has.
             let mut aux = Vec::new();
@@ -178,7 +178,7 @@ impl App {
                 }
                 Err(e) => app.toast(&format!("The cut could not be saved. Check the times and try again - {e}"), true),
             });
-        });
+        }));
     }
 
     fn delete(self: &Rc<Self>) {

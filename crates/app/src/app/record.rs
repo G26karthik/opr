@@ -27,9 +27,20 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
-    thread,
-    time::Duration,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
+
+/// How long leaving waits for files being written: a disk that hangs must not keep the application open for ever.
+const SAVE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Waits for the threads that write files. One still busy after `limit` is left to die with the application.
+fn finish_saves(saves: Vec<JoinHandle<()>>, limit: Duration) {
+    let begin = Instant::now();
+    while !saves.iter().all(JoinHandle::is_finished) && begin.elapsed() < limit {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// The message for a recording that left no file, with the recorder's reason if it gave one.
 fn nothing_recorded(why: Option<String>) -> String {
@@ -260,13 +271,20 @@ impl App {
         };
         let stem = files::stem(files::now()).replacen("Recording", "Replay", 1);
         let path = files::unused(&self.folder(), &stem, "mp4");
-        thread::spawn(move || {
+        self.saving(thread::spawn(move || {
             let text = match clip.save(&path) {
                 Ok(()) => format!("Saved the last {} seconds as {}.", REPLAY.as_secs(), files::short_path(&path)),
                 Err(e) => format!("The replay could not be saved: {e}"),
             };
             on_ui(move |app| app.toolbar.set_warning(text.into()));
-        });
+        }));
+    }
+
+    /// Remembers a thread that writes a file, so that leaving waits for it.
+    pub(super) fn saving(&self, thread: JoinHandle<()>) {
+        let mut saves = self.saves.borrow_mut();
+        saves.retain(|t| !t.is_finished());
+        saves.push(thread);
     }
 
     pub(super) fn dispatch(self: &Rc<Self>, event: Event) {
@@ -560,10 +578,10 @@ impl App {
         self.mark(recorder.created());
         self.toolbar.set_mode(1);
         self.toolbar.set_status("Saving\u{2026}".into());
-        thread::spawn(move || {
+        self.saving(thread::spawn(move || {
             let stopped = recorder.stop();
             on_ui(move |app| app.stopped(stopped, duration));
-        });
+        }));
     }
 
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
@@ -596,6 +614,8 @@ impl App {
         {
             self.clear_marker();
         }
+        // A cut, a replay or a stop that is still being written.
+        finish_saves(self.saves.take(), SAVE_LIMIT);
         self.flush();
     }
 
@@ -632,6 +652,26 @@ mod tests {
         app::{RESOLUTIONS, audio_at, quality_at},
         settings::FRAME_RATES,
     };
+
+    #[test]
+    fn leaving_waits_for_files_being_written_but_not_for_ever() {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let save = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            flag.store(true, Relaxed);
+        });
+        finish_saves(vec![save], Duration::from_secs(30));
+        assert!(done.load(Relaxed));
+
+        let (_keep, hang) = std::sync::mpsc::channel::<()>();
+        let stuck = thread::spawn(move || {
+            let _ = hang.recv();
+        });
+        let begin = Instant::now();
+        finish_saves(vec![stuck], Duration::from_millis(100));
+        assert!(begin.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn an_empty_recording_keeps_the_reason() {
