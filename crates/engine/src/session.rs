@@ -109,9 +109,13 @@ pub struct Status {
 }
 
 /// What a warning is about; a new one replaces the last of the same topic only.
+///
+/// The microphone and the camera have their own, so that one does not overwrite the other.
 #[derive(Clone, Copy, PartialEq)]
 enum Topic {
     Other,
+    Microphone,
+    Camera,
     Slept,
     /// Why the recording ended by itself.
     End,
@@ -146,9 +150,12 @@ impl Shared {
     }
 
     fn warn_as(&self, topic: Topic, text: impl Into<String>) {
-        let mut warnings = lock(&self.warnings);
-        warnings.retain(|(t, _)| *t != topic);
-        warnings.push((topic, text.into()));
+        let (mut warnings, text) = (lock(&self.warnings), text.into());
+        // A problem that repeats keeps its place, so that it does not hide a newer one.
+        if !warnings.iter().any(|(t, old)| *t == topic && *old == text) {
+            warnings.retain(|(t, _)| *t != topic);
+            warnings.push((topic, text));
+        }
     }
 
     fn unwarn(&self, topic: Topic) {
@@ -576,7 +583,8 @@ impl Source {
             }
         });
         if let Err(e) = result {
-            shared.warn(&e);
+            let topic = if microphone { Topic::Microphone } else { Topic::Other };
+            shared.warn_as(topic, e.to_string());
             self.input = None;
             self.retry_at = now + SECOND;
         }
@@ -603,6 +611,8 @@ fn record_video(
         start: 0,
         last_pts: -1,
         delivered: Cell::new(false),
+        camera_seen: platform::now(),
+        camera_lost: false,
         pointer: None,
         zoom: None,
     };
@@ -707,6 +717,9 @@ struct VideoLoop<'a> {
     last_pts: i64,
     /// The current path has encoded something.
     delivered: Cell<bool>,
+    /// When the camera last had a picture, and whether its loss has been reported.
+    camera_seen: i64,
+    camera_lost: bool,
     /// Its log stops after a write error: the log must never cost the video.
     pointer: Option<Pointer>,
     zoom: Option<Zoom>,
@@ -756,6 +769,15 @@ impl VideoLoop<'_> {
                         }
                     }
                     let picture = camera.latest();
+                    if picture.is_some() {
+                        self.camera_seen = platform::now();
+                        if mem::take(&mut self.camera_lost) {
+                            shared.unwarn(Topic::Camera);
+                        }
+                    } else if !self.camera_lost && platform::now() - self.camera_seen > CAMERA_SILENCE {
+                        self.camera_lost = true;
+                        shared.warn_as(Topic::Camera, "The camera stopped; the recording continues without it.");
+                    }
                     // Without a picture the camera is gone, and its last one must not stay.
                     if picture.as_ref().is_none_or(|(version, _)| moved || *version != camera_version) {
                         let had_layer = !layers.is_empty();
@@ -919,11 +941,14 @@ fn write_camera(
             camera.hidden.store(hidden, Relaxed);
             let picture = video.update()?;
             if picture.is_some() {
+                if silent {
+                    shared.unwarn(Topic::Camera);
+                }
                 (picture_at, silent) = (now, false);
             } else if !silent && now - picture_at > CAMERA_SILENCE {
                 silent = true; // once per interruption
                 let why = "no pictures arrive (unplugged or used by another application); the file continues when they return";
-                shared.warn(&Error::platform("The camera", why));
+                shared.warn_as(Topic::Camera, Error::platform("The camera", why).to_string());
             }
             changed = merge(changed, picture);
             let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else { continue };
@@ -1549,6 +1574,8 @@ mod tests {
             start: 0,
             last_pts: -1,
             delivered: Cell::new(false),
+            camera_seen: 0,
+            camera_lost: false,
             pointer: None,
             zoom: None,
         };

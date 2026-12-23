@@ -468,14 +468,23 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     camera.0.publish(picture());
     let (counter, webcam) = (layers.clone(), camera.clone());
     let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
-    let recorder = Recorder::start(Config { camera: Some(webcam), ..config(&path, Box::new(video)) }).unwrap();
+    // The microphone is lost over and over: its warning and the camera's must not hide each other for good.
+    let config = Config { camera: Some(webcam), microphone: tone(10), ..config(&path, Box::new(video)) };
+    let recorder = Recorder::start(config).unwrap();
+    let warned = |part: &str| recorder.status().warning.is_some_and(|w| w.contains(part));
     sleep(Duration::from_millis(300));
     assert_eq!(layers.load(Relaxed), 1);
+    assert!(warned("microphone"));
     camera.0.clear();
     sleep(Duration::from_millis(300));
     assert_eq!(layers.load(Relaxed), 0, "no frozen picture stays behind");
+    assert!(!warned("camera"), "a short gap is not worth a warning");
+    wait_for(|| warned("The camera stopped; the recording continues without it."));
+    sleep(Duration::from_millis(1200));
+    assert!(warned("The camera stopped"), "the repeating microphone warning does not take its place");
     camera.0.publish(picture());
-    sleep(Duration::from_millis(300));
+    wait_for(|| warned("microphone"));
+    assert!(warned("microphone"), "the camera is back and its warning gone");
     assert_eq!(layers.load(Relaxed), 1);
     recorder.stop().unwrap();
 }
