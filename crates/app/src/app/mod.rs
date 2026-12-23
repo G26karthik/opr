@@ -488,9 +488,13 @@ impl App {
         let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle
             && self.ui.window().is_visible()
             && !self.ui.window().is_minimized();
-        *self.meter.borrow_mut() = (on && idle).then(|| meter::Meter::start(device));
+        let mut meter = self.meter.borrow_mut();
         if !(on && idle) {
+            *meter = None;
             self.state().set_level(0.0);
+        } else if !meter.as_ref().is_some_and(|m| m.listens_to(&device)) {
+            // Only then: every change of the window comes through here, and opening takes the device.
+            *meter = Some(meter::Meter::start(device));
         }
     }
 

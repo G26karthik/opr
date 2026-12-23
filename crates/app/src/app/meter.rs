@@ -21,12 +21,17 @@ pub fn smooth(level: f32, peak: f32) -> f32 {
 }
 
 /// Dropping it ends the thread that listens.
-pub struct Meter(Arc<AtomicBool>);
+pub struct Meter {
+    /// Also held by the thread for as long as it listens.
+    stop: Arc<AtomicBool>,
+    device: String,
+}
 
 impl Meter {
     pub fn start(device: String) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let id = device.clone();
         thread::spawn(move || {
             // A microphone that is gone is replaced by the default one, as the recording does.
             let Ok(mut input) =
@@ -46,12 +51,33 @@ impl Meter {
             }
             let _ = slint::invoke_from_event_loop(|| with_app(|app| app.state().set_level(0.0)));
         });
-        Self(stop)
+        Self { stop, device: id }
+    }
+
+    /// Whether this meter still listens to `device`; one whose microphone failed has to be started again.
+    pub fn listens_to(&self, device: &str) -> bool {
+        self.device == device && Arc::strong_count(&self.stop) > 1
     }
 }
 
 impl Drop for Meter {
     fn drop(&mut self) {
-        self.0.store(true, Relaxed);
+        self.stop.store(true, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_running_meter_is_kept_for_the_same_microphone() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let listening = stop.clone(); // stands for the thread; no microphone is opened
+        let meter = Meter { stop, device: "a".into() };
+        assert!(meter.listens_to("a"), "the microphone would be opened again");
+        assert!(!meter.listens_to("b"));
+        drop(listening);
+        assert!(!meter.listens_to("a"), "a meter whose thread ended");
     }
 }
