@@ -1,0 +1,56 @@
+# Frame-accurate trimming, a target file size, and the camera bubble on Linux
+
+Research of 2026-12-23 (sources read on the web; nothing measured yet). Each section ends with the next experiment.
+
+## Frame-accurate trimming
+
+Today a cut starts at the first key frame at or after the chosen time (`mp4/trim.rs`). Key frames are forced after
+10 s of encoded frames on Automatic (5 s High, 20 s Compact) or 30 s of wall time, and unchanged frames are skipped,
+so on a still screen the start can move by up to 30 s, not only a few seconds.
+
+How others do it: LosslessCut's "smart cut" re-encodes from the cut to the next key frame and copies the rest
+(src/renderer/src/smartcut.ts in mifi/lossless-cut; still marked experimental, issue 126). The smartcut project does
+the same and gives the re-encoded head its own SPS id to avoid a clash (skeskinen/smartcut, video_cutter.py).
+
+H.264 constraints: the copied tail must start at an IDR (check the NAL type, not only `stss`); same size, chroma
+format and bit depth; no B-frames (trim.rs already refuses `ctts`); two adjacent IDRs need different
+`idr_pic_id`. The main risk is the parameter sets: `avc1` keeps one SPS/PPS in `avcC`, and both streams will use
+id 0. If a new encoder session on the same machine gives byte-identical SPS/PPS, the head can simply be joined;
+otherwise fall back to today's cut (and say so), or write a second sample description (valid ISO BMFF, player support
+unknown).
+
+Privacy holds: the head is newly encoded from decoded pictures at and after the cut, so nothing before it is in the
+file.
+
+Decoders without new dependencies: Media Foundation's H.264 decoder on Windows (to level 5.1; above that, fall back),
+VideoToolbox on macOS. Linux has none in OPR today (OpenH264's decoder is documented for Constrained Baseline only).
+AV1: keep the key-frame cut.
+
+**Next experiment:** encode two separate short streams per hardware encoder (AMD, NVIDIA, later Intel and Apple) with
+the offline harness and compare their SPS/PPS bytes. Only if they match is the simple join worth building.
+
+## A file under N MB
+
+While recording the length is unknown, so no size can be promised; the live size can be shown. After recording:
+HandBrake advises against size targets and uses two passes for average bitrate; ffmpeg4discord retries hardware
+encodes until the result fits. A sane design: if the file fits, stop; offer a trim first if that would fit; copy the
+audio; video budget about 0.97 x limit minus audio and index; re-encode at constant QP starting from
+qp_old + 6 log2(size / budget) (the scheduler's own rule that 6 steps halve the rate), at most 3 tries, then a lower
+resolution or rate; keep a result only if it really fits; never overwrite the original; refuse with the smallest
+readable size when even 720p near QP 40 does not fit. The thresholds are guesses until calibrated on text-heavy clips.
+
+**Next experiment:** the same decode path as smart cut is needed first; build that, then calibrate QP against size on
+the benchmark scenes.
+
+## The camera bubble on Linux
+
+X11: a managed window with `_NET_WM_STATE_ABOVE` (EWMH) can float; winit's `set_window_level(AlwaysOnTop)` sets it.
+X11 capture cannot exclude a window, so the bubble would be recorded too: the composited camera has to cover it
+exactly, or compositing must be off. wlroots, KDE and COSMIC support wlr-layer-shell; GNOME's Mutter does not, and an
+app cannot pin itself there (Firefox opens the window menu so the user can choose "Always on Top", bug 1536747).
+Kooha has no webcam overlay (issue 393); GPU Screen Recorder composites the camera at a position given on the
+command line.
+
+**Next experiment:** on X11, float the bubble with `set_window_level` and check that the composited camera covers the
+captured bubble with no visible edge (needs an X11 desktop with a window manager; Xvfb alone has none). On GNOME
+Wayland, keep the composited camera and let the user move it from OPR's own window during the recording.
