@@ -71,8 +71,16 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   time within noise. 5 interleaved pairs: peak in motion 97.4-98.4 -> 95.3-97.8 MB (median 97.5 -> 96.4), still
   96.5-97.7 -> 94.8-96.7 (median 97.1 -> 96.0). Test
   `a_packed_camera_picture_keeps_its_colours_on_their_side_and_mirror_swaps_them` fails when U and V are swapped.
-  A second level at 109-115 MB showed in 2 of 13 earlier runs and in the first run of both builds that day; its cause
-  is not found.
+  A second level at 109-115 MB: it is the first launch of an exe the AMD driver has not seen. That launch writes new
+  files to `%LOCALAPPDATA%\AMD\DxCache` and keeps about 15 MB more (8 MB without a camera) until the process ends; the next
+  launch is normal (fresh copies of the probe, 3 of 3). A real user meets it on the first recording after an install or
+  update. Not solved: the driver compiles the shaders' bytecode for the GPU then.
+- Shaders compiled ahead (2026-12-23): the compositor compiled its 7 shaders from HLSL with `D3DCompile` at every
+  recording start (about 70 ms of CPU, measured as 349 ms for 5 rounds) and the exe imported d3dcompiler_47.dll. Now it
+  creates them from stripped bytecode in `video/shaders/` (7.8 KB); the test
+  `the_shipped_bytecode_is_compiled_from_shaders_hlsl` fails when shaders.hlsl changes without new bytecode (checked).
+  Probe, 5 interleaved pairs with a camera and 3 without: medians about 1 MB lower (camera 97.1 -> 96.2 MB in motion;
+  no camera 91.4 -> 90.3), within run-to-run noise; start time unchanged (the compile was not on the measured path).
 - Probe findings: the OS peak (114.8 MB without a camera, 117.3 with) is set while the probe makes its own window,
   before the recorder starts.
   A WGC pool of 3 or 2 buffers instead of the default: no reliable change, dropped. Encoder input slots 4 -> 3: about

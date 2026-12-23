@@ -14,19 +14,15 @@ use crate::{
     zoom::View,
 };
 use std::sync::Arc;
-use windows::{
-    Win32::Graphics::{
-        Direct3D::{
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
-        },
-        Direct3D11::*,
-        Dxgi::Common::*,
-    },
-    core::{PCSTR, s},
-};
+use windows::Win32::Graphics::{Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Direct3D11::*, Dxgi::Common::*};
 
-const SHADERS: &str = include_str!("shaders.hlsl");
+/// The bytecode of an entry of shaders.hlsl, compiled ahead (`D3DCompile`, O3): a recording neither loads the HLSL
+/// compiler nor compiles at start. `the_shipped_bytecode_is_compiled_from_shaders_hlsl` keeps it in step with the source.
+macro_rules! bytecode {
+    ($entry:literal) => {
+        include_bytes!(concat!("shaders/", $entry, ".dxbc"))
+    };
+}
 
 /// An NV12 texture with a render target view for each plane.
 pub(super) struct Target {
@@ -174,36 +170,6 @@ pub(super) struct Composer {
     view: View,
 }
 
-fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
-    let (mut code, mut errors) = (None, None);
-    let result = unsafe {
-        D3DCompile(
-            SHADERS.as_ptr().cast(),
-            SHADERS.len(),
-            None,
-            None,
-            None,
-            entry,
-            target,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    let blob_text = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
-        std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec()
-    };
-    match (result, code) {
-        (Ok(()), Some(code)) => Ok(blob_text(&code)),
-        (Err(e), _) => {
-            let log = errors.map(|b| String::from_utf8_lossy(&blob_text(&b)).into_owned()).unwrap_or_default();
-            Err(crate::Error::platform("Compiling the shaders", format!("{e}: {log}")))
-        }
-        (Ok(()), None) => unreachable!("D3DCompile returns code on success"),
-    }
-}
-
 /// The part of `out` that a picture of `source` size covers: centred, never enlarged, even offsets.
 fn fit(source: (u32, u32), out: (u32, u32)) -> Rect {
     let scale = (out.0 as f32 / source.0 as f32).min(out.1 as f32 / source.1 as f32).min(1.0);
@@ -216,21 +182,21 @@ impl Composer {
     pub fn new(gpu: &Gpu, out: (u32, u32)) -> Result<Self> {
         let err = fail("Preparing the compositor");
         let (dev, ctx) = (gpu.dev.clone(), gpu.ctx.clone());
-        let pixel = |entry: PCSTR| -> Result<ID3D11PixelShader> {
+        let pixel = |code: &[u8]| -> Result<ID3D11PixelShader> {
             let mut shader = None;
-            unsafe { dev.CreatePixelShader(&compile(entry, s!("ps_5_0"))?, None, Some(&mut shader)) }.map_err(&err)?;
+            unsafe { dev.CreatePixelShader(code, None, Some(&mut shader)) }.map_err(&err)?;
             Ok(shader.expect("set on success"))
         };
         let ps = Passes {
-            scale: pixel(s!("scale"))?,
-            sprite: pixel(s!("sprite"))?,
-            luma: pixel(s!("luma"))?,
-            chroma: pixel(s!("chroma"))?,
-            sprite_luma: pixel(s!("sprite_luma"))?,
-            sprite_chroma: pixel(s!("sprite_chroma"))?,
+            scale: pixel(bytecode!("scale"))?,
+            sprite: pixel(bytecode!("sprite"))?,
+            luma: pixel(bytecode!("luma"))?,
+            chroma: pixel(bytecode!("chroma"))?,
+            sprite_luma: pixel(bytecode!("sprite_luma"))?,
+            sprite_chroma: pixel(bytecode!("sprite_chroma"))?,
         };
         let mut vs = None;
-        unsafe { dev.CreateVertexShader(&compile(s!("vs"), s!("vs_5_0"))?, None, Some(&mut vs)) }.map_err(&err)?;
+        unsafe { dev.CreateVertexShader(bytecode!("vs"), None, Some(&mut vs)) }.map_err(&err)?;
 
         let sampler = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
@@ -453,6 +419,77 @@ mod tests {
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
     };
+    use windows::{
+        Win32::Graphics::Direct3D::Fxc::{
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCOMPILER_STRIP_DEBUG_INFO, D3DCOMPILER_STRIP_REFLECTION_DATA,
+            D3DCOMPILER_STRIP_TEST_BLOBS, D3DCompile, D3DStripShader,
+        },
+        core::{PCSTR, s},
+    };
+
+    fn compile(entry: PCSTR, target: PCSTR) -> Vec<u8> {
+        let source = include_str!("shaders.hlsl");
+        let (mut code, mut errors) = (None, None);
+        let result = unsafe {
+            D3DCompile(
+                source.as_ptr().cast(),
+                source.len(),
+                None,
+                None,
+                None,
+                entry,
+                target,
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        let bytes = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
+            std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec()
+        };
+        if let Err(e) = result {
+            let log = errors.map(|b| String::from_utf8_lossy(&bytes(&b)).into_owned()).unwrap_or_default();
+            panic!("compiling the shaders: {e}: {log}");
+        }
+        let code = bytes(&code.expect("D3DCompile returns code on success"));
+        // Creating a shader needs none of the reflection, debug or test data.
+        let strip =
+            D3DCOMPILER_STRIP_REFLECTION_DATA.0 | D3DCOMPILER_STRIP_DEBUG_INFO.0 | D3DCOMPILER_STRIP_TEST_BLOBS.0;
+        bytes(&unsafe { D3DStripShader(code.as_ptr().cast(), code.len(), strip as u32) }.unwrap())
+    }
+
+    #[test]
+    fn the_shipped_bytecode_is_compiled_from_shaders_hlsl() {
+        // The source is hashed instead of comparing bytecode: D3DCompile's output can differ between Windows versions.
+        let hash = include_str!("shaders.hlsl")
+            .bytes()
+            .filter(|&b| b != b'\r')
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/video/shaders");
+        if std::env::var_os("OPR_WRITE_SHADERS").is_some() {
+            let ps = s!("ps_5_0");
+            let entries = [
+                ("scale", s!("scale"), ps),
+                ("sprite", s!("sprite"), ps),
+                ("luma", s!("luma"), ps),
+                ("chroma", s!("chroma"), ps),
+                ("sprite_luma", s!("sprite_luma"), ps),
+                ("sprite_chroma", s!("sprite_chroma"), ps),
+                ("vs", s!("vs"), s!("vs_5_0")),
+            ];
+            for (name, entry, target) in entries {
+                std::fs::write(dir.join(format!("{name}.dxbc")), compile(entry, target)).unwrap();
+            }
+            std::fs::write(dir.join("source.hash"), format!("{hash:016x}\n")).unwrap();
+        }
+        let shipped = std::fs::read_to_string(dir.join("source.hash")).unwrap_or_default();
+        assert_eq!(
+            shipped.trim(),
+            format!("{hash:016x}"),
+            "shaders.hlsl changed: rewrite the bytecode with OPR_WRITE_SHADERS=1 cargo test -p opr-engine the_shipped_bytecode"
+        );
+    }
 
     #[test]
     fn picture_fits_centred_and_is_never_enlarged() {

@@ -368,7 +368,11 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 ## Session 2026-12-23 (recording memory, on dev)
 - The camera's YUY2 picture was copied to full-size planes before scaling (1.8 MB at 720p). It is now resampled straight
   from the packed bytes; output bit-identical. Probe with a camera, 5 interleaved pairs: peak 97.5 -> 96.4 MB in motion,
-  97.1 -> 96.0 still (medians). Some runs still reach 109-115 MB, cause unknown (BACKLOG.md 3).
+  97.1 -> 96.0 still (medians).
+- The 109-115 MB runs are the first launch of a new exe on the AMD driver (it writes its shader cache then and keeps about
+  15 MB); the next launch is normal. Not solved (BACKLOG.md 3).
+- The compositor's shaders ship as compiled bytecode: no HLSL compile (about 70 ms of CPU) at each recording start and no
+  d3dcompiler_47.dll import. Memory about 1 MB lower, within noise. A test fails when shaders.hlsl changes without new bytecode.
 
 ## Session 2026-12-21 (recording memory, on dev)
 - The GPU screen started at the full output size although no frame had arrived, and the compositor kept a full-size BGRA
