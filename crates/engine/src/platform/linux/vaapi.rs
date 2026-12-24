@@ -928,7 +928,7 @@ impl VaApi {
         done
     }
 
-    fn collect(&self, pts: i64, key: bool, sink: PacketSink) -> Result<()> {
+    fn read_packet(&self, pts: i64, key: bool, sink: PacketSink) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
         let mut ptr: *mut c_void = std::ptr::null_mut();
         check(unsafe { (api.map_buffer)(dpy, self.coded, &mut ptr) }, "Reading the encoded picture")?;
@@ -1216,7 +1216,7 @@ impl VaApi {
             let _ = unsafe { (api.destroy_buffer)(dpy, id) };
         }
         rendered?;
-        self.collect(pts, key, sink)?;
+        self.read_packet(pts, key, sink)?;
         self.reference = Some(surface);
         if key {
             (self.frame, self.idr) = (1, self.idr.wrapping_add(1));
