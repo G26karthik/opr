@@ -337,7 +337,7 @@ impl App {
     /// The user dragged or resized the floating bubble during a recording.
     fn bubble_moved(&self, moved: CameraLayout) {
         self.update(|s| (s.layout.center, s.layout.size) = (moved.center, moved.size));
-        self.recording.borrow().layout(&self.settings.borrow().layout);
+        self.recording.borrow().layout.set(self.settings.borrow().layout.clone());
         self.push_look();
     }
 }

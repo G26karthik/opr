@@ -483,7 +483,7 @@ impl App {
 
     fn restyled(&self) {
         let layout = self.settings.borrow().layout.clone();
-        self.recording.borrow().layout(&layout);
+        self.recording.borrow().layout.set(layout.clone());
         self.devices.borrow().preview_layout(&layout);
         self.push_look();
         self.mark_stage_dirty();

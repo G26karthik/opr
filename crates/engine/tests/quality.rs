@@ -154,7 +154,7 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         countdown: Duration::ZERO,
         video: Box::new(move || platform::open_video(&request)),
         camera: Some(camera),
-        layout: CameraLayout::default(),
+        layout: CameraLayout::default().into(),
         microphone: Some(Box::new(|| Ok(Box::new(Hiss { next: platform::now(), noise: Noise(12345) })))),
         system_audio: None,
         aac: {

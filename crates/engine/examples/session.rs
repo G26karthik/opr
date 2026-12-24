@@ -13,7 +13,6 @@
 //! complete, with the time `stop` took), `BACKEND <name>`.
 
 use opr_engine::{
-    camera::CameraLayout,
     frame::Rect,
     platform::{self, Quality, Resolution, Source, VideoRequest},
     session::{Config, PointerUse, Recorder},
@@ -108,7 +107,7 @@ fn run() -> Result<(), String> {
         countdown: Default::default(),
         video: Box::new(move || platform::open_video(&request)),
         camera: camera.map(|id| platform::open_camera(&id)).transpose().map_err(|e| e.to_string())?,
-        layout: CameraLayout::default(),
+        layout: Default::default(),
         microphone: microphone.map(|id| Box::new(move || platform::open_microphone(&id, false)) as _),
         system_audio: Some(Box::new(platform::open_system_audio)),
         aac: Box::new(platform::aac_encoder),

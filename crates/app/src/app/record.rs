@@ -10,10 +10,9 @@ use crate::{
 };
 use opr_engine::{
     Result as EngineResult,
-    camera::CameraLayout,
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
-    session::{Config, PointerUse, Recorder, Recording},
+    session::{Config, LiveLayout, PointerUse, Recorder, Recording},
     video::{Camera, VideoCodec},
 };
 use slint::{
@@ -94,7 +93,7 @@ fn config(
         countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
         video: Box::new(move || platform::open_video(&request)),
         camera,
-        layout: s.layout,
+        layout: s.layout.into(),
         microphone: s.microphone_on.then(|| {
             Box::new(move || platform::open_microphone(&microphone, reduce_echo)) as opr_engine::session::OpenAudio
         }),
@@ -128,20 +127,14 @@ pub struct Live {
     start_id: u64,
     /// Ends that opening, however long a device takes to answer.
     cancel: Arc<AtomicBool>,
+    /// The camera in that recording, from before it begins.
+    pub layout: LiveLayout,
     /// The recorder's warning at the last poll.
     warning: Option<String>,
     /// The warning the user closed, so that the same text does not return.
     dismissed: Option<String>,
     poll: Timer,
     countdown: Timer,
-}
-
-impl Live {
-    pub fn layout(&self, layout: &CameraLayout) {
-        if let Some(recorder) = &self.recorder {
-            recorder.set_layout(layout.clone());
-        }
-    }
 }
 
 impl App {
@@ -446,11 +439,12 @@ impl App {
         self.toolbar.set_has_microphone(s.microphone_on);
         self.toolbar.set_has_camera(camera.is_some());
         self.toolbar.set_camera_shown(true);
-        let (id, cancel) = {
+        let (id, cancel, layout) = {
             let mut live = self.recording.borrow_mut();
             live.start_id += 1;
             live.cancel = Arc::default();
-            (live.start_id, live.cancel.clone())
+            live.layout = s.layout.clone().into();
+            (live.start_id, live.cancel.clone(), live.layout.clone())
         };
         let marker = output.clone();
         thread::spawn(move || {
@@ -458,7 +452,7 @@ impl App {
             let microphone = present(&s.microphone).to_owned();
             let replaced = s.microphone_on && microphone != s.microphone;
             let request = video_request(&s, source);
-            let config = config(s, request, output, camera, countdown, microphone, cancel);
+            let config = Config { layout, ..config(s, request, output, camera, countdown, microphone, cancel) };
             let started = Recorder::start(config);
             on_ui(move |app| app.started(id, &marker, replaced, started));
         });

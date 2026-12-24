@@ -800,7 +800,7 @@ mod bench {
             countdown: Duration::ZERO,
             video: Box::new(move || platform::open_video(&request)),
             camera: webcam.clone().map(|c| c as Arc<dyn Camera>),
-            layout: layout.clone(),
+            layout: layout.clone().into(),
             microphone: speech.map(|s| fake(Sound::Speech(s), t0, origin)),
             system_audio: system.then(|| fake(Sound::Music, t0, origin)),
             aac: Box::new(platform::aac_encoder),

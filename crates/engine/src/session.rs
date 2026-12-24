@@ -75,6 +75,35 @@ pub type OpenVideo = Box<dyn Fn() -> Result<Box<dyn VideoPath>> + Send>;
 pub type OpenAudio = Box<dyn Fn() -> Result<Box<dyn AudioInput>> + Send>;
 pub type OpenAac = Box<dyn Fn(u32) -> Result<Box<dyn AacEncoder>> + Send>;
 
+/// Where the camera goes. It can be changed before the recording has begun as well as while it runs, so that a camera
+/// hidden during the countdown is in no picture.
+#[derive(Clone)]
+pub struct LiveLayout(Arc<Mutex<(u64, CameraLayout)>>);
+
+impl LiveLayout {
+    pub fn set(&self, layout: CameraLayout) {
+        let mut current = self.now();
+        *current = (current.0 + 1, layout);
+    }
+
+    /// The layout with its number, which grows with every change.
+    fn now(&self) -> MutexGuard<'_, (u64, CameraLayout)> {
+        lock(&self.0)
+    }
+}
+
+impl From<CameraLayout> for LiveLayout {
+    fn from(layout: CameraLayout) -> Self {
+        Self(Arc::new(Mutex::new((1, layout))))
+    }
+}
+
+impl Default for LiveLayout {
+    fn default() -> Self {
+        CameraLayout::default().into()
+    }
+}
+
 /// Everything a recording needs. Devices come as factories, because each is opened on the thread
 /// that uses it and is reopened there after a failure.
 pub struct Config {
@@ -87,7 +116,7 @@ pub struct Config {
     pub countdown: Duration,
     pub video: OpenVideo,
     pub camera: Option<Arc<dyn Camera>>,
-    pub layout: CameraLayout,
+    pub layout: LiveLayout,
     pub microphone: Option<OpenAudio>,
     pub system_audio: Option<OpenAudio>,
     pub aac: OpenAac,
@@ -167,7 +196,7 @@ struct Shared {
     unmuted_at: AtomicI64,
     /// `None` until the first screen picture arrived.
     timeline: Mutex<Option<Timeline>>,
-    layout: Mutex<(u64, CameraLayout)>,
+    layout: LiveLayout,
     backend: Mutex<String>,
     camera_backend: Mutex<String>,
     /// How much later than captured the sound is written; see [`sound_delay`].
@@ -301,9 +330,9 @@ impl Recorder {
         let has_audio = microphone.is_some() || system_audio.is_some();
         // Decided here for the whole recording: the camera runs since the preview, and hiding or showing it later
         // must not move the sound.
-        let drawn = camera.as_ref().filter(|_| layout.visible).and_then(|c| c.delay());
+        let drawn = camera.as_ref().filter(|_| layout.now().1.visible).and_then(|c| c.delay());
         let shared = Arc::new(Shared {
-            layout: Mutex::new((1, layout)),
+            layout,
             replay: ring.map(Mutex::new),
             sound_delay: if has_audio { sound_delay(SCREEN_LATE, drawn) } else { 0 },
             ..Default::default()
@@ -380,8 +409,7 @@ impl Recorder {
     }
 
     pub fn set_layout(&self, layout: CameraLayout) {
-        let mut current = lock(&self.shared.layout);
-        *current = (current.0 + 1, layout);
+        self.shared.layout.set(layout);
     }
 
     pub fn mute_microphone(&self, muted: bool) {
@@ -868,7 +896,7 @@ impl VideoLoop<'_> {
                     shared.warn_as(Topic::Picture, text);
                 }
                 if let Some(camera) = &self.camera {
-                    let (version, layout) = &*lock(&shared.layout);
+                    let (version, layout) = &*shared.layout.now();
                     let moved = *version != layout_version;
                     if moved {
                         layout_version = *version;
@@ -1067,7 +1095,7 @@ fn write_camera(
                 ));
                 break;
             }
-            let hidden = !lock(&shared.layout).1.visible;
+            let hidden = !shared.layout.now().1.visible;
             camera.hidden.store(hidden, Relaxed);
             let picture = video.update()?;
             video.collect(&mut sink)?;
@@ -1098,7 +1126,7 @@ fn write_camera(
                 continue;
             }
             // Hidden since the picture was taken: it is not written; the next round takes a black one.
-            if !hidden && !lock(&shared.layout).1.visible {
+            if !hidden && !shared.layout.now().1.visible {
                 continue;
             }
             if let Some(hint) = scheduler.tick(pts, changed, false) {
@@ -1452,7 +1480,7 @@ mod tests {
                 _ => Err(Error::platform("The graphics driver", "gone")),
             }),
             camera: None,
-            layout: CameraLayout::default(),
+            layout: LiveLayout::default(),
             microphone: None,
             system_audio: None,
             aac: Box::new(|_| unreachable!()),
@@ -1792,8 +1820,7 @@ mod tests {
         let run = run("hidden", usize::MAX, |_| Some(u64::MAX));
         let media = || run.shared.clock(|t, now| t.media_time(now)).flatten().unwrap();
         let set = |visible: bool| {
-            let mut layout = lock(&run.shared.layout);
-            *layout = (layout.0 + 1, CameraLayout { visible, ..CameraLayout::default() });
+            run.shared.layout.set(CameraLayout { visible, ..CameraLayout::default() });
         };
         // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second.
         let deliver = |ms: u64| {
@@ -1945,7 +1972,7 @@ mod tests {
             countdown: Duration::ZERO,
             video: Box::new(|| Ok(Box::new(Still))),
             camera,
-            layout: CameraLayout { visible, ..CameraLayout::default() },
+            layout: CameraLayout { visible, ..CameraLayout::default() }.into(),
             microphone: Some(microphone),
             system_audio: None,
             aac,
@@ -2017,7 +2044,7 @@ mod tests {
                 countdown: Duration::ZERO,
                 video: Box::new(|| Ok(Box::new(Still))),
                 camera: None,
-                layout: CameraLayout::default(),
+                layout: LiveLayout::default(),
                 microphone: Some(Box::new(|| Ok(Box::new(Talk(platform::now()))))),
                 system_audio: None,
                 aac: Box::new(move |_| Ok(Box::new(Tape(tape.clone())))),

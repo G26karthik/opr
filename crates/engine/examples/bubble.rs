@@ -192,7 +192,7 @@ mod driver {
                 countdown: Default::default(),
                 video: Box::new(move || platform::open_video(&request)),
                 camera: Some(camera.clone()),
-                layout: CameraLayout { visible: !self.hidden, ..CameraLayout::default() },
+                layout: CameraLayout { visible: !self.hidden, ..CameraLayout::default() }.into(),
                 microphone: None,
                 system_audio: None,
                 aac: Box::new(platform::aac_encoder),

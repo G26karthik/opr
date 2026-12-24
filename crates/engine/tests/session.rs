@@ -7,7 +7,7 @@ use opr_engine::{
     camera::CameraLayout,
     frame::{Layer, PixelFormat},
     platform::{self, Quality, Source},
-    session::{Config, OpenVideo, PointerUse, Recorder},
+    session::{Config, LiveLayout, OpenVideo, PointerUse, Recorder},
     video::{Camera, CameraFrame, Change, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
@@ -185,7 +185,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         countdown: Duration::ZERO,
         video,
         camera: None,
-        layout: CameraLayout::default(),
+        layout: CameraLayout::default().into(),
         microphone: None,
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
@@ -721,6 +721,42 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     wait_for(|| warned("microphone"));
     assert!(warned("microphone"), "the camera is back and its warning gone");
     assert_eq!(layers.load(Relaxed), 1);
+    recorder.stop().unwrap();
+}
+
+/// The user hides the camera while the recording counts down.
+#[test]
+fn a_camera_hidden_during_the_countdown_is_in_no_picture() {
+    let path = output("camera_countdown");
+    let camera = Arc::new(Webcam(Latest::default()));
+    camera.0.publish(Arc::new(CameraFrame {
+        at: 0,
+        format: PixelFormat::Bgra,
+        color: Default::default(),
+        w: 16,
+        h: 16,
+        stride: 64,
+        data: vec![200; 16 * 64],
+    }));
+    let (layers, layout) = (Arc::new(AtomicU32::new(0)), LiveLayout::default());
+    let counter = layers.clone();
+    let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
+    let config = Config {
+        camera: Some(camera),
+        layout: layout.clone(),
+        countdown: Duration::from_millis(500),
+        ..config(&path, Box::new(video))
+    };
+    let start = std::thread::spawn(|| Recorder::start(config).unwrap());
+    sleep(Duration::from_millis(150));
+    layout.set(CameraLayout { visible: false, ..CameraLayout::default() });
+    let recorder = start.join().unwrap(); // the first picture is recorded
+    assert_eq!(layers.load(Relaxed), 0, "the hidden camera is in the first picture");
+    sleep(Duration::from_millis(200));
+    assert_eq!(layers.load(Relaxed), 0, "the hidden camera is in a later picture");
+    layout.set(CameraLayout::default());
+    wait_for(|| layers.load(Relaxed) == 1);
+    assert_eq!(layers.load(Relaxed), 1, "it is there again once shown");
     recorder.stop().unwrap();
 }
 
