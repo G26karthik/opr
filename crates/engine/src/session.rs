@@ -32,6 +32,27 @@ use std::{
     time::Duration,
 };
 
+/// How late screen pictures are stamped: about 20 ms after they were painted, with a hardware encoder on Windows
+/// (docs/research/frame-delivery.md). Not measured elsewhere, so nothing is assumed there.
+const SCREEN_LATE: i64 = if cfg!(windows) { SECOND / 50 } else { 0 };
+/// The newest picture of a 30 a second camera is on average half a frame old, beyond its delay, when it is drawn.
+const CAMERA_WAIT: i64 = SECOND / 60;
+
+/// How much later than captured all sound is written: one value for the whole file, so that nothing ever jumps.
+///
+/// The picture lags the sound: the screen by `screen`, a face in the camera bubble by the camera's delay and more.
+/// ITU-R BT.1359 puts the notice threshold at 45 ms for sound ahead of the picture and at 125 ms for sound behind it,
+/// so the result leaves both errors at the same share of their threshold: `(face - s) / 45 = (s - screen) / 125`.
+/// `camera` is [`Camera::delay`] of a camera that is drawn into the picture.
+fn sound_delay(screen: i64, camera: Option<i64>) -> i64 {
+    const MS: i64 = SECOND / 1000;
+    // Under 5 ms the driver gave no capture time (pictures are stamped as they arrive); over half a second is no
+    // camera's delay.
+    let Some(delay) = camera.filter(|d| (5 * MS..=500 * MS).contains(d)) else { return screen };
+    // At most 100 ms behind the screen, short of the 125 ms that is noticed.
+    ((125 * (delay + CAMERA_WAIT) + 45 * screen) / 170).min(screen + 100 * MS)
+}
+
 /// How long late audio blocks may take to arrive before they are mixed.
 const AUDIO_LATENCY: i64 = SECOND / 5;
 /// How often per frame interval the screen is checked for a new picture.
@@ -141,6 +162,8 @@ struct Shared {
     layout: Mutex<(u64, CameraLayout)>,
     backend: Mutex<String>,
     camera_backend: Mutex<String>,
+    /// How much later than captured the sound is written; see [`sound_delay`].
+    sound_delay: i64,
     /// What did not stop the recording, at most one per topic, oldest first.
     warnings: Mutex<Vec<(Topic, String)>>,
     /// The files this recording has made with `create_new`.
@@ -267,11 +290,18 @@ impl Recorder {
         let bitrate = crate::audio::bitrate(quality, audio_bitrate, microphone.is_some() && system_audio.is_none());
         let begin = platform::now() + countdown.as_nanos() as i64;
         let ring = (!replay.is_zero()).then(|| Ring::new(replay));
-        let shared =
-            Arc::new(Shared { layout: Mutex::new((1, layout)), replay: ring.map(Mutex::new), ..Default::default() });
+        let has_audio = microphone.is_some() || system_audio.is_some();
+        // Decided here for the whole recording: the camera runs since the preview, and hiding or showing it later
+        // must not move the sound.
+        let drawn = camera.as_ref().filter(|_| layout.visible).and_then(|c| c.delay());
+        let shared = Arc::new(Shared {
+            layout: Mutex::new((1, layout)),
+            replay: ring.map(Mutex::new),
+            sound_delay: if has_audio { sound_delay(SCREEN_LATE, drawn) } else { 0 },
+            ..Default::default()
+        });
         let (packets, queue) = sync_channel(WRITER_QUEUE);
         // Each thread reports once; a thread that dies without a report shows as a closed channel.
-        let has_audio = microphone.is_some() || system_audio.is_some();
         let audio = has_audio.then(|| {
             let (ready, opened) = sync_channel(1);
             let (shared, packets) = (shared.clone(), packets.clone());
@@ -537,8 +567,8 @@ fn record_audio(
                 }
             });
         }
-        // At the end, one more packet covers the last incomplete one.
-        let margin = if stopping { frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
+        // At the end, one more packet covers the last incomplete one, after the last of the delayed sound.
+        let margin = if stopping { shared.sound_delay + frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
         let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
         for lane in &mut lanes {
             while lane.mixer.pull(until, &mut block) {
@@ -602,8 +632,9 @@ impl Source {
                 let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
                 shared.level.fetch_max(peak.to_bits(), Relaxed); // non-negative floats order like their bits
             }
+            // Shifted on the media timeline, so that a pause neither cuts nor doubles any of it.
             if let Some(media_time) = shared.clock(|t, _| t.media_time(host_time)).flatten() {
-                push(media_time, samples);
+                push(media_time + shared.sound_delay, samples);
             }
         });
         if let Err(e) = result {
@@ -1010,8 +1041,9 @@ fn write_camera(
                 shared.warn_as(Topic::Camera, Error::platform("The camera", why).to_string());
             }
             changed = merge(changed, picture);
-            // A picture taken before the clock began starts the file.
-            let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten().map(|t| (t - lag).max(0)) else {
+            // As late as the sound, which it has to line up with. A picture taken before the clock began starts the file.
+            let pts = shared.clock(|t, now| t.media_time(now)).flatten();
+            let Some(pts) = pts.map(|t| (t - lag + shared.sound_delay).max(0)) else {
                 resumed = true;
                 continue;
             };
@@ -1038,7 +1070,7 @@ fn write_camera(
         video.finish(&mut sink)
     };
     let result = run();
-    let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
+    let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + shared.sound_delay;
     match mp4 {
         Some(file) => result.and(file.finish(duration).inspect_err(|e| shared.incomplete(e))),
         None => result,
@@ -1166,8 +1198,9 @@ impl<'a> Writer<'a> {
         self.files
     }
 
+    /// The end of the file: the last picture stays while the delayed sound ends.
     fn end(&self) -> i64 {
-        self.shared.clock(|t, now| t.duration(now)).unwrap_or(0)
+        self.shared.clock(|t, now| t.duration(now)).unwrap_or(0) + self.shared.sound_delay
     }
 
     fn write(&mut self, packet: Packet) -> Result<()> {
@@ -1573,11 +1606,20 @@ mod tests {
     }
 
     fn run(name: &str, fail_at: usize, free: impl Fn(&Path) -> Option<u64> + Send + 'static) -> Run {
+        run_delayed(name, 0, fail_at, free)
+    }
+
+    fn run_delayed(
+        name: &str,
+        sound_delay: i64,
+        fail_at: usize,
+        free: impl Fn(&Path) -> Option<u64> + Send + 'static,
+    ) -> Run {
         let dir = std::env::temp_dir().join(format!("opr-camera-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("out.camera.mp4");
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared { sound_delay, ..Default::default() });
         *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime()));
         let camera = Arc::new(Webcam(Latest::default()));
         camera.0.publish(picture());
@@ -1731,6 +1773,239 @@ mod tests {
         assert!(hidden.iter().all(|(_, y)| *y < 20), "no camera pixel after hiding: {lumas:?}");
         assert!(frames.iter().any(|(t, y)| *t > shown_at + SECOND / 10 && *y > 100), "pictures resume when shown");
         assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < SECOND / 4), "an even cadence: {times:?}");
+    }
+
+    #[test]
+    fn sound_delay_splits_the_lateness_of_face_and_screen() {
+        const MS: i64 = SECOND / 1000;
+        let at = |screen: i64, camera: Option<i64>| sound_delay(screen * MS, camera.map(|c| c * MS)) / MS;
+        assert_eq!(at(20, None), 20);
+        assert_eq!(at(20, Some(100)), 91); // (125 * (100 + 16.7) + 45 * 20) / 170
+        assert_eq!(at(0, Some(100)), 85);
+        // Never more than 100 ms beyond the screen.
+        assert_eq!(at(20, Some(250)), 120);
+        assert_eq!(at(0, Some(500)), 100);
+        // Pictures stamped on arrival, or a delay no camera has: as without a camera.
+        assert_eq!(at(20, Some(0)), 20);
+        assert_eq!(at(20, Some(4)), 20);
+        assert_eq!(at(20, Some(501)), 20);
+    }
+
+    /// Records every picture it is asked for.
+    struct Still;
+
+    impl VideoPath for Still {
+        fn update(&mut self) -> Result<Option<Change>> {
+            Ok(Some(Change::WHOLE))
+        }
+        fn encode(&mut self, _: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+            sink(VideoPacket { pts, key: true, data: key_frame() })
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            "still".into()
+        }
+    }
+
+    /// Silent but for the one block that begins at or after `wanted`; `made` gets its host time.
+    struct Clicks {
+        next: i64,
+        wanted: Arc<AtomicI64>,
+        made: Arc<Mutex<Vec<i64>>>,
+    }
+
+    impl AudioInput for Clicks {
+        fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+            const BLOCK: i64 = SECOND / 100;
+            while self.next + BLOCK <= platform::now() {
+                let wanted = self.wanted.load(Relaxed);
+                let loud =
+                    self.next >= wanted && self.wanted.compare_exchange(wanted, i64::MAX, Relaxed, Relaxed).is_ok();
+                if loud {
+                    lock(&self.made).push(self.next);
+                }
+                lend(self.next, &[if loud { 0.5 } else { 0.0 }; 480 * CHANNELS]);
+                self.next += BLOCK;
+            }
+            Ok(())
+        }
+    }
+
+    /// Keeps the sound as it was mixed.
+    struct Tape(Arc<Mutex<Vec<f32>>>);
+
+    impl AacEncoder for Tape {
+        fn config(&self) -> (Vec<u8>, u32) {
+            (vec![0x11, 0x90], 0)
+        }
+        fn encode(&mut self, pcm: &[f32], out: &mut Vec<Vec<u8>>) -> Result<()> {
+            lock(&self.0).extend_from_slice(pcm);
+            out.push(vec![0; 8]);
+            Ok(())
+        }
+        fn finish(&mut self, _: &mut Vec<Vec<u8>>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Slow(Latest, i64);
+
+    impl Camera for Slow {
+        fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
+            self.0.get()
+        }
+        fn delay(&self) -> Option<i64> {
+            Some(self.1)
+        }
+    }
+
+    /// Records clicks while `act` runs, which calls `click` for each. Returns how much later in the file each one is
+    /// than it was made, and by how much the video outlasts the last one.
+    fn heard_late(
+        name: &str,
+        camera: Option<i64>,
+        visible: bool,
+        camera_file: bool,
+        act: impl Fn(&Recorder, &dyn Fn()),
+    ) -> (Vec<i64>, i64) {
+        let dir = std::env::temp_dir().join(format!("opr-sound-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let wanted = Arc::new(AtomicI64::new(i64::MAX));
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let tape = Arc::new(Mutex::new(Vec::new()));
+        let microphone: OpenAudio = {
+            let (wanted, made) = (wanted.clone(), made.clone());
+            Box::new(move || Ok(Box::new(Clicks { next: platform::now(), wanted: wanted.clone(), made: made.clone() })))
+        };
+        let aac: OpenAac = {
+            let tape = tape.clone();
+            Box::new(move |_| Ok(Box::new(Tape(tape.clone()))))
+        };
+        let camera = camera.map(|delay| {
+            let camera = Slow(Latest::default(), delay);
+            camera.0.publish(picture());
+            Arc::new(camera) as Arc<dyn Camera>
+        });
+        let recorder = Recorder::start(Config {
+            output: dir.join("out.mp4"),
+            fps: 30,
+            quality: Quality::Automatic,
+            audio_bitrate: None,
+            countdown: Duration::ZERO,
+            video: Box::new(|| Ok(Box::new(Still))),
+            camera,
+            layout: CameraLayout { visible, ..CameraLayout::default() },
+            microphone: Some(microphone),
+            system_audio: None,
+            aac,
+            separate_audio: false,
+            replay: Duration::ZERO,
+            pointer: None,
+            camera_file,
+            cancel: Arc::default(),
+        })
+        .unwrap();
+        let click = || {
+            wanted.store(platform::now(), Relaxed);
+            until(|| wanted.load(Relaxed) == i64::MAX);
+        };
+        thread::sleep(Duration::from_millis(200));
+        act(&recorder, &click);
+        let shared = recorder.shared.clone();
+        let recording = recorder.stop().unwrap();
+        let (_, video_end) = crate::mp4::trim(&recording.files[0], &dir.join("cut.mp4"), 0, 3600 * SECOND).unwrap();
+        let tape = lock(&tape);
+        let mut onsets = Vec::new();
+        for (i, frame) in tape.as_chunks::<CHANNELS>().0.iter().enumerate() {
+            let at = i as i64 * SECOND / RATE as i64;
+            if frame[0] > 0.1 && onsets.last().is_none_or(|&last| at - last > SECOND / 50) {
+                onsets.push(at);
+            }
+        }
+        let timeline = lock(&shared.timeline);
+        let made: Vec<i64> =
+            lock(&made).iter().map(|&host| timeline.as_ref().unwrap().media_time(host).unwrap()).collect();
+        assert_eq!(onsets.len(), made.len(), "every click is in the file: {onsets:?} {made:?}");
+        let _ = fs::remove_dir_all(dir);
+        (onsets.iter().zip(&made).map(|(heard, made)| heard - made).collect(), video_end - onsets.last().unwrap())
+    }
+
+    /// Within one block: the mixer takes in the step a pause leaves only slowly.
+    fn assert_late(late: &[i64], expected: i64) {
+        assert!(late.iter().all(|l| (l - expected).abs() < SECOND / 90), "{late:?}, expected {expected}");
+    }
+
+    /// The last click is made just before the end: it must be in the file, and the video as long as the sound.
+    #[test]
+    fn without_a_camera_sound_is_written_as_late_as_the_screen_and_the_end_is_kept() {
+        let (late, after) = heard_late("screen", None, true, false, |_, click| {
+            click();
+            thread::sleep(Duration::from_millis(150));
+            click();
+        });
+        assert_late(&late, sound_delay(SCREEN_LATE, None));
+        assert!(after >= SECOND / 100, "the video ends {after} ns after the last click");
+    }
+
+    #[test]
+    fn a_late_camera_delays_all_sound_alike_through_pause_and_hiding() {
+        let (late, after) = heard_late("camera", Some(150_000_000), true, false, |recorder, click| {
+            let show = |visible| recorder.set_layout(CameraLayout { visible, ..CameraLayout::default() });
+            click();
+            show(false);
+            thread::sleep(Duration::from_millis(200));
+            click();
+            show(true);
+            // Longer than the delay, so that no sound of before the pause is still on its way.
+            thread::sleep(Duration::from_millis(200));
+            recorder.pause();
+            thread::sleep(Duration::from_millis(200));
+            recorder.resume();
+            thread::sleep(Duration::from_millis(100));
+            click();
+        });
+        let expected = sound_delay(SCREEN_LATE, Some(150_000_000));
+        assert!(expected >= SECOND / 10);
+        assert_late(&late, expected);
+        assert!(after >= SECOND / 100, "the video ends {after} ns after the last click");
+    }
+
+    /// A camera hidden from the start is not in the picture; showing it later moves no sound.
+    #[test]
+    fn a_camera_hidden_at_the_start_or_in_a_file_of_its_own_does_not_move_the_sound() {
+        let (late, _) = heard_late("hidden", Some(150_000_000), false, false, |recorder, click| {
+            click();
+            recorder.set_layout(CameraLayout { visible: true, ..CameraLayout::default() });
+            thread::sleep(Duration::from_millis(100));
+            click();
+        });
+        assert_late(&late, sound_delay(SCREEN_LATE, None));
+    }
+
+    /// The camera file's pictures move with the sound, so that the two still line up in an editor.
+    #[test]
+    fn the_camera_file_is_written_as_late_as_the_sound() {
+        const LATE: i64 = 100_000_000;
+        let run = run_delayed("delayed", LATE, usize::MAX, |_| None);
+        until(|| !lock(&run.times).is_empty());
+        thread::sleep(Duration::from_millis(300));
+        let taken = platform::now();
+        let mut frame = picture();
+        Arc::get_mut(&mut frame).unwrap().at = taken;
+        run.camera.0.publish(frame);
+        let expected = lock(&run.shared.timeline).as_ref().unwrap().media_time(taken).unwrap() + LATE;
+        thread::sleep(Duration::from_millis(100));
+        run.shared.stop.store(true, Relaxed);
+        run.thread.join().unwrap();
+        let times = lock(&run.times).clone();
+        assert!(times.iter().any(|&t| (t - expected).abs() < 20_000_000), "{expected} is none of {times:?}");
+        let _ = fs::remove_dir_all(run.path.parent().unwrap());
     }
 
     /// A path that falls back to the CPU after its third frame, as the DMA-BUF path does, and stops the run at frame 70.

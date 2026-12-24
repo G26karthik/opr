@@ -36,7 +36,11 @@ const BEEP: u64 = RATE as u64 / 20;
 
 fn epoch() -> i64 {
     static EPOCH: OnceLock<i64> = OnceLock::new();
-    *EPOCH.get_or_init(now)
+    // On a full period of the host clock, so that a window of another process can be painted in time with the beeps.
+    *EPOCH.get_or_init(|| {
+        let t = now();
+        t - t.rem_euclid(SECOND * PERIOD as i64 / FPS)
+    })
 }
 
 pub fn cameras() -> Result<Vec<Device>> {
@@ -176,6 +180,10 @@ struct TestCamera {
 }
 
 impl Camera for TestCamera {
+    fn delay(&self) -> Option<i64> {
+        Some(self.latency)
+    }
+
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
         // The newest picture that has arrived.
         let n = ((now() - epoch() - self.latency).max(0) as i128 * i128::from(FPS) / i128::from(SECOND)) as u64;
@@ -333,7 +341,9 @@ mod tests {
             .unwrap();
         let expected = (now() - begin) * i64::from(RATE) / SECOND;
         assert!((samples as i64 - expected).abs() <= 960, "{samples} for {expected}");
-        assert!(onsets.iter().any(|t| t % (2 * SECOND) < SECOND / 100 && *t > 0), "{onsets:?}");
+        // The block in which a beep starts: blocks are counted from where the player began, not from the epoch.
+        let holds_a_start = |t: i64| (t + SECOND / 100) % (2 * SECOND) < SECOND / 100 + SECOND / 1000;
+        assert!(onsets.iter().any(|&t| holds_a_start(t) && t > 0), "{onsets:?}");
     }
 
     #[test]

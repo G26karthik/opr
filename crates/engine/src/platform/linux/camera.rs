@@ -155,6 +155,9 @@ impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
         self.latest.get()
     }
+    fn delay(&self) -> Option<i64> {
+        self.latest.delay()
+    }
 }
 
 impl Drop for Webcam {

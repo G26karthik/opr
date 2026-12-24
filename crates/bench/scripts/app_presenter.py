@@ -90,14 +90,20 @@ def page(reference):
     Path(reference).write_bytes(ctypes.string_at(bits, W * H * 4))
     dc = u32.GetDC(hwnd)
     msg, n = wt.MSG(), 0
+    ticks, rate = ctypes.c_longlong(), ctypes.c_longlong()
+    k32.QueryPerformanceFrequency(ctypes.byref(rate))
     while True:
         while u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
             u32.DispatchMessageW(ctypes.byref(msg))
         if n % 30 == 0:
             gdi.BitBlt(dc, 0, 30, W, H - 30, mem, 0, 30, 0x00CC0020)
             u32.SetWindowPos(hwnd, wt.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+        # The strip holds the host clock's time of this painting, in ms since its last full 2 s, when the app's
+        # synthetic microphone beeps: with it, the age of a recorded picture can be read against the sound.
+        k32.QueryPerformanceCounter(ctypes.byref(ticks))
+        ms = ticks.value * 1000 // rate.value % 2000
         for k in range(16):
-            fill(dc, k * 16, 0, 16, 16, 0xFFFFFF if n >> k & 1 else 0x000000)
+            fill(dc, k * 16, 0, 16, 16, 0xFFFFFF if ms >> k & 1 else 0x000000)
         n += 1
         if n == 2:
             print("ready", flush=True)
@@ -345,7 +351,8 @@ def analyse_video(path, ref_file, events):
         luma = frame[0]
         diff = np.abs(luma.astype(np.int16) - ref) > 24
         diff[:32] = False
-        row = {"pts": pts[i], "box": None, "n": None}
+        paint = sum(1 << k for k in range(16) if luma[8, 16 * k + 8] > 126)
+        row = {"pts": pts[i], "box": None, "n": None, "paint": paint}
         if (diff.sum(0) > 100).any() and (diff.sum(1) > 100).any():
             # 100: the bubble is hundreds of pixels each way; a noisy coded picture differs in scattered ones.
             xs, ys = np.where(diff.sum(0) > 100)[0], np.where(diff.sum(1) > 100)[0]
@@ -476,6 +483,17 @@ def lip_sync(rows, beeps):
     return out
 
 
+def screen_sync(rows, beeps):
+    """Beep minus screen, ms, per recorded picture: where sound made when the picture was painted lies in the file,
+    minus where the picture lies. Negative: the picture is late."""
+    out = []
+    for r in rows:
+        near = min(beeps, key=lambda b: abs(b - r["pts"]), default=None)
+        if near is not None and r["paint"] < 2000:
+            out.append((r["pts"], ((near + r["paint"] / 1000 - r["pts"] + 1) % 2 - 1) * 1000))
+    return out
+
+
 def media_foundation(path):
     """Decodes every picture and sound with Windows Media Foundation's source reader; returns the counts."""
     class Guid(ctypes.Structure):
@@ -583,6 +601,11 @@ def main(a):
     sync = lip_sync(rows, beeps)
     res["lip_sync_ms_beep_minus_flash"] = {"each(pts, ms, frames into flash)": sync, "start": sync[0][1] if sync else None,
                                           "end": sync[-1][1] if sync else None}
+    screen = screen_sync(rows, beeps)
+    median = lambda rows: round(float(np.median([ms for _, ms in rows])), 1) if rows else None
+    res["screen_sync_ms_beep_minus_paint"] = {
+        "median": median(screen), "start": median([x for x in screen if x[0] < 6]),
+        "end": median([x for x in screen if x[0] > screen[-1][0] - 6])}
     for phase in ("idle", "recording", "stop"):
         s = [x for x in samples if x[1] == phase]
         if len(s) > 1:

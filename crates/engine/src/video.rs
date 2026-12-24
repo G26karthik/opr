@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -177,6 +178,10 @@ pub trait VideoPath {
 pub trait Camera: Send + Sync {
     /// The newest picture with a number that changes with every picture.
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)>;
+    /// How long after they are taken its pictures arrive, in nanoseconds; `None` until that is known.
+    fn delay(&self) -> Option<i64> {
+        None
+    }
 }
 
 pub struct CameraFrame {
@@ -239,16 +244,32 @@ struct Slot {
     /// Counts pictures for good, also across a `clear`.
     number: u64,
     frame: Option<(Arc<CameraFrame>, Instant)>,
+    /// How long after it was taken each of the latest pictures arrived.
+    delays: VecDeque<i64>,
 }
 
 impl Latest {
     /// A picture older than this is not shown: the device stalled without reporting an error.
     const STALE: Duration = Duration::from_secs(2);
 
+    /// The pictures [`Latest::delay`] looks at, a second of most cameras.
+    const DELAYS: usize = 31;
+
     pub fn publish(&self, frame: Arc<CameraFrame>) {
         let mut slot = self.lock();
+        if slot.delays.len() == Self::DELAYS {
+            slot.delays.pop_front();
+        }
+        slot.delays.push_back(crate::platform::now() - frame.at);
         slot.number += 1;
         slot.frame = Some((frame, Instant::now()));
+    }
+
+    /// [`Camera::delay`]: the median over the latest pictures, once there are five.
+    pub fn delay(&self) -> Option<i64> {
+        let mut delays: Vec<i64> = self.lock().delays.iter().copied().collect();
+        delays.sort_unstable();
+        delays.get(delays.len() / 2).copied().filter(|_| delays.len() >= 5)
     }
 
     /// Hides the overlay instead of freezing it, e.g. when the device is gone.
@@ -315,6 +336,29 @@ mod tests {
     fn only_a_picture_at_the_sources_pixels_keeps_the_display_scale() {
         assert_eq!(seen_scale((3840, 2160), (3840, 2160), 2.0), 2.0);
         assert_eq!(seen_scale((3840, 2160), (1920, 1080), 2.0), 1.0);
+    }
+
+    /// The delay is the middle one of the latest pictures, and unknown until a few have come.
+    #[test]
+    fn the_delay_of_the_latest_pictures_is_their_median() {
+        const MS: i64 = 1_000_000;
+        let latest = Latest::default();
+        let publish = |late: i64| {
+            let at = crate::platform::now() - late * MS;
+            let (format, color) = (PixelFormat::Bgra, Default::default());
+            latest.publish(Arc::new(CameraFrame { at, format, color, w: 2, h: 2, stride: 8, data: vec![0; 16] }));
+        };
+        for late in [100, 900, 100, 100] {
+            publish(late);
+        }
+        assert_eq!(latest.delay(), None);
+        publish(100);
+        assert!(latest.delay().is_some_and(|d| (100 * MS..120 * MS).contains(&d)), "{:?}", latest.delay());
+        // Old pictures no longer count.
+        for _ in 0..31 {
+            publish(200);
+        }
+        assert!(latest.delay().is_some_and(|d| (200 * MS..220 * MS).contains(&d)), "{:?}", latest.delay());
     }
 
     #[test]
