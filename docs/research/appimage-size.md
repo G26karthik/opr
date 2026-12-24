@@ -1,8 +1,9 @@
 # AppImage size (x86_64)
 
-Goal: below 5 MB without losing function or slowing start-up. **Not reached: 5,949,944 B, 949,944 B over.** Two
-changes so far: 512 KiB squashfs blocks (first attempt) and opt-level "z" for the Linux release except the crates
-that record or draw (second attempt, below).
+Goal: below 5 MB without losing function or slowing start-up. **Not reached: about 6.21 MB with the shipped 128K blocks.** Two
+changes were made: 512 KiB squashfs blocks (first attempt, **taken back**: 0.26 MB of download for 4.4 MB of memory
+and about 20 ms at every start) and opt-level "z" for the Linux release except the crates that record or draw (second
+attempt, below). The sizes below are with 512K blocks unless said.
 
 | Build | AppImage, B | .tar.xz, B | Binary, B |
 |---|---|---|---|
@@ -117,7 +118,7 @@ Packaging:
 |---|---|---|
 | 128K | 6,212,088 | 11.3 |
 | 256K | 6,068,728 | 13.5 |
-| **512K (kept)** | 5,954,040 | 15.8 |
+| 512K (taken back; 128K ships) | 5,954,040 | 15.8 |
 | 1M | 5,831,160 | 17.0 |
 
 **The 512K blocks of the first attempt cost about 4.4 MB of memory while OPR runs**, for 0.26 MB of download. That
