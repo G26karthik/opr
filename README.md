@@ -33,7 +33,7 @@
 
 <p align="center"><sub>The two windows above are the redesigned window of version 0.1.3, on Windows 11. Version 0.1.2 looks different.</sub></p>
 
-OPR is still a **beta**. This page describes version **0.1.4**, a pre-release. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+This page describes version **1.0.0**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
@@ -44,7 +44,7 @@ OPR is still a **beta**. This page describes version **0.1.4**, a pre-release. T
 
 ## Download
 
-Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 0.1.4. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 1.0.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -73,8 +73,8 @@ Every number below comes from a file in this repository. They were measured on 1
 - **Windows, macOS and Linux from one code base.** How each was tested is below.
 
 One newer measurement, of the packaged app itself (23 December 2026, the same laptop, a synthetic 1920x1080 window at 30
-frames per second, no camera or sound): peak memory while recording 125 to 129.5 MB in 0.1.3 and 91 to 94 MB in 0.1.4;
-between recordings 58 to 73 MB in 0.1.3 and 22 to 25 MB in 0.1.4 ([docs/BACKLOG.md](docs/BACKLOG.md), section 3).
+frames per second, no camera or sound): peak memory while recording 125 to 129.5 MB in 0.1.3 and 91 to 94 MB in the candidate for 1.0.0;
+between recordings 58 to 73 MB in 0.1.3 and 22 to 25 MB in that candidate ([docs/BACKLOG.md](docs/BACKLOG.md), section 3).
 
 | Platform | How it was tested |
 |---|---|
@@ -87,7 +87,7 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 
 ## Features
 
-In 0.1.4:
+In 1.0.0:
 
 - Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (OPR keeps that choice for later runs) and the Window and Area tabs are not offered.
 - Camera picture in a round or other shape. Microphone (off until you turn it on) and system sound (on until you turn it off).
@@ -101,9 +101,11 @@ an optional separate camera file, click zoom and a pointer log, optional AV1 (Wi
 less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
 Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
 
-New in 0.1.4: smaller downloads (Windows zip 3.45 MiB), a faster start on Windows, less memory while and after
-recording on Windows, and a safer start: OPR never records another window, display or camera than the one it shows,
-and renames, deletes or repairs only files a recording created. The full list is in [CHANGELOG.md](CHANGELOG.md).
+New in 1.0.0: fixes to muting, hiding the camera and recording a window on Linux, a
+smaller copy of 10, 25 or 50 MB for sharing (Windows), sound and camera that line up by themselves, steadier motion,
+smaller downloads, a faster start and less memory on Windows, and a safer start: OPR never records another window, display
+or camera than the one it shows, and renames, deletes or repairs only files a recording created. The full list is in
+[CHANGELOG.md](CHANGELOG.md).
 
 Which feature is in which version, and how far each was checked: [docs/FEATURES.md](docs/FEATURES.md).
 

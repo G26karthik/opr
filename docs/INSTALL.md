@@ -36,7 +36,7 @@ The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and n
 extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it with
 `./OPR-...AppImage --appimage-extract-and-run`.
 
-From 0.1.4 there is also a smaller `OPR-<version>-linux-<arch>.tar.xz` with the same program, licences, desktop entry
+From 1.0.0 there is also a smaller `OPR-<version>-linux-<arch>.tar.xz` with the same program, licences, desktop entry
 and icon, without the AppImage runtime: `tar -xJf OPR-*.tar.xz`, then run `./opr` in the new folder. It needs the same
 libraries as the AppImage. The AppImage stays the main Linux download.
 

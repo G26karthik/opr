@@ -1,12 +1,16 @@
 # Changelog
 
-Notable changes per release. Releases are betas and the builds are not code-signed.
+Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
+so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## Unreleased
+## 1.0.0
 
-After the 0.1.4 candidate (branch v1; measurements in docs/research/v1-comparison.md):
+Recommended for everyone: fixes to the microphone's mute button, to hiding the camera and to recording a window on
+Linux with X11 (menus and dialogs that are windows of their own are no longer in such a recording).
 
-- Fixes to the microphone's mute button.
+New and better:
+
+- Windows: a video with 60 pictures a second recorded at 30 frames moves evenly; every second picture is taken.
 - Windows: the result page can save a smaller copy of at most 10, 25 or 50 MB for sharing. The recording stays as
   it is (docs/research/smaller-copy.md).
 - 60 frames a second: a camera picture no longer takes the place of a screen picture, pictures that Windows delivers in pairs
@@ -21,7 +25,7 @@ After the 0.1.4 candidate (branch v1; measurements in docs/research/v1-compariso
 - A still screen wakes the processor about 40 to 50 % less often on Windows.
 - Linux AppImage: about 0.2 MB smaller (the interface is compiled for size, recording is not).
 
-In the 0.1.4 candidate:
+Planned for 0.1.4 and part of this release:
 
 - Window recording no longer fails on the first press: the Record button says "Finding windows..." until the list
   is there, no window is chosen for you, and Record opens the picker while none is chosen. The window you picked is

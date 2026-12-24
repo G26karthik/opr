@@ -6,6 +6,9 @@
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
 - Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (new in 0.1.3, not yet run on a Wayland desktop; 0.1.2 has none). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
+- X11: a window is recorded alone, without the menus, dialogs and tooltips that are windows of their own. Record the display or an area to have them. It needs the COMPOSITE extension, which every current X server has.
+- After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out.
+- A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
   With the software encoder, a virtual machine with four processor threads recorded 1080p
