@@ -16,6 +16,7 @@ pub use opus::aac_encoder;
 pub use portal::{bind_shortcuts, keep_portal_choice};
 pub use x11::copy_file;
 
+#[cfg(test)]
 pub(super) use super::nal_types;
 use super::{Display, Source, VideoRequest, Window, blank_key_frame_is_valid, openh264::OpenH264};
 use crate::{
