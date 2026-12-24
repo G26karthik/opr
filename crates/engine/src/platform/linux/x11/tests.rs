@@ -331,6 +331,25 @@ fn a_window_is_followed_through_moves_and_resizes_until_it_closes() {
     assert!(matches!(capture.latest(&mut |_| ()), Err(Error::SourceClosed)));
 }
 
+/// A message or a password manager over the recorded window is not in the recording.
+#[test]
+fn a_window_is_recorded_without_what_covers_it() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR covered", rect(500, 200, 160, 120), BLUE);
+    let mut before = open(Source::Window(win.into()), false);
+    frame(&mut before).unwrap().unwrap();
+    let above = x.window("OPR above", rect(540, 230, 160, 120), RED);
+    let mut after = open(Source::Window(win.into()), false);
+    x.fill(win, rect(100, 60, 20, 20), GREEN);
+    for capture in [&mut before, &mut after] {
+        let picture = frame(capture).unwrap().expect("what is drawn under the cover is a new picture");
+        assert_eq!((picture.px(110, 70), picture.px(60, 40)), (BGR_GREEN, BGR_BLUE));
+        assert!(picture.bgra.chunks(4).all(|p| p[..3] != BGR_RED), "the window above is in the picture");
+    }
+    x.destroy(above);
+    x.destroy(win);
+}
+
 #[test]
 fn a_missing_window_or_display_is_a_closed_source() {
     let Some(_) = Client::connect() else { return eprintln!("skipped: no X server") };
