@@ -106,6 +106,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           # Host libpipewire/libasound reference glibc 2.38 symbols; they resolve on the user's system at run time.
           RUSTFLAGS: -C link-arg=-Wl,--allow-shlib-undefined
+          # About 200 KB smaller AppImage; Cargo.toml keeps recording and drawing crates at 3 and "s".
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         run: |
           cargo zigbuild --release --locked -p opr --target "$TARGET.2.35"
           max=$(objdump -T "target/$TARGET/release/opr" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)

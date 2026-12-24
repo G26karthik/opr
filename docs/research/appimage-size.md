@@ -1,15 +1,17 @@
 # AppImage size (x86_64)
 
-Goal: below 5 MB without losing function or slowing start-up. **Not reached.** The one change made (512 KiB squashfs
-blocks) gives 6,146,552 B. None of the combinations measured below got under 5,000,000 B (or 5 MiB, 5,242,880 B).
+Goal: below 5 MB without losing function or slowing start-up. **Not reached: 5,949,944 B, 949,944 B over.** Two
+changes so far: 512 KiB squashfs blocks (first attempt) and opt-level "z" for the Linux release except the crates
+that record or draw (second attempt, below).
 
-| Build | AppImage, B |
-|---|---|
-| v0.1.3 release | 9,292,280 |
-| b0f204c release candidate | 6,453,752 |
-| this change (same binary, repacked locally) | 6,146,552 |
+| Build | AppImage, B | .tar.xz, B | Binary, B |
+|---|---|---|---|
+| v0.1.3 release | 9,292,280 | - | 18,732,264 |
+| b0f204c release candidate (CI) | 6,453,752 | 4,311,760 | 14,050,024 |
+| v1 f952ed6, 512K blocks (local) | 6,158,840 | 4,329,680 | 14,114,904 |
+| **the same with opt-level "z"** | **5,949,944** | **4,198,596** | **13,339,096** |
 
-## What is in it (b0f204c)
+## First attempt: what is in it (b0f204c)
 
 - Type-2 runtime: 944,632 B (static, already stripped; about 9 KB of it is empty signature sections).
 - squashfs: 5,509,120 B (zstd 19, 128 KiB blocks). Holds `opr` 14,050,024 B, THIRD-PARTY-LICENSES.md 610,253 B, the
@@ -54,7 +56,7 @@ about 19 runs each): **128K 510 ms, 512K 532 ms, 1M 566 ms.**
 
 The "z" row with 128K blocks was 582 ms in one 9-run test (rc 588): no visible start-up change there.
 
-## Decision
+## Decision (first attempt)
 
 - 512 KiB blocks in `packaging/linux/build-appimage.sh`. The .tar.xz and release.yml are unchanged.
 - opt-level "z" is not used: 340 KB, still far from the goal, and it would change the software renderer that draws
@@ -73,11 +75,106 @@ The "z" row with 128K blocks was 582 ms in one 9-run test (rc 588): no visible s
 - aarch64: not measured. Same files and compressor, so a similar few-percent gain is expected.
 - v0.1.3: size only; it was not rebuilt or timed.
 
+## Second attempt (v1 f952ed6)
+
+Built as the release workflow does (`cargo zigbuild`, glibc 2.35, Rust 1.99.1) in WSL; packaged with the local
+appimagetool (continuous build 296) and the runtime of the b0f204c CI AppImage. AppImage sizes use 512K blocks
+unless said. v0.1.3 and b0f204c are the published or CI files; their options were not rebuilt.
+
+| Option (each against the row "v1") | Binary, B | AppImage 512K, B | AppImage 1M, B | Verdict |
+|---|---|---|---|---|
+| v1 | 14,114,904 | 6,158,840 | 6,027,768 | |
+| `-C force-unwind-tables=no` | 14,114,904 | - | 6,027,768 | no effect |
+| "z" for 63 crates: UI toolkit glue, D-Bus, settings, SVG parsing | 13,924,184 | 6,109,688 | 5,995,000 | small |
+| "z" default; recording at 3, drawing at "s" | 13,349,592 | 5,954,040 | 5,831,160 | slows nothing drawn, but changes the webcam decoder |
+| **the same with `image` at "s"** | **13,339,096** | **5,949,944** | **5,827,064** | **adopted** |
+| the same with `opr` at "s" instead | 13,773,144 | 6,019,576 | 5,929,464 | rejected |
+
+- Unwind tables: with fat LTO the flag changes nothing (.eh_frame 920,588 B both ways; a small test program had the
+  same 402 FDEs with and without it, while without LTO it dropped 4 of 537). So a crash report loses nothing, and
+  nothing is gained. `panic = "abort"` is unchanged.
+- "z" adds unwind entries (less inlining): .eh_frame and its header grow from 1.06 to 1.35 MB.
+
+Linker options, measured by re-running the link of the 63-crate "z" build (13,924,264 B with `rust-lld`):
+
+| Option | Binary, B | Change in the 1M AppImage | Why not used |
+|---|---|---|---|
+| `--icf=safe` | 13,924,264 | none | rustc's objects carry no address-significance table |
+| `--icf=all` | 13,774,504 | -61,440 | zig rejects `--icf`; needs our own linker call around zig's stubs; folded functions compare equal |
+| `-O2` | 13,923,752 | not packed | 512 B; zig ignores it |
+| `--gc-sections` | - | - | already on |
+| `--hash-style=gnu` | 13,921,816 | not packed | 2 KB |
+| `--pack-dyn-relocs=relr` | 13,318,256 | -40,960 | **crashes on glibc 2.35**: the file gets DT_RELR without requiring GLIBC_ABI_DT_RELR, so the release check of symbol versions would still pass |
+
+Packaging:
+
+- THIRD-PARTY-LICENSES.md: the template already prints each licence text once. Removing the whole file would save
+  24,576 B, so there is nothing to gain.
+- `mksquashfs -tailends`, `-no-exports -no-xattrs`, `-sort` and zstd level 22: no change in the file size.
+- Block size, with the adopted settings (measured one build earlier, 4 KB larger):
+
+| Blocks | AppImage, B | Resident memory of the runtime's FUSE process, MB (idle after start) |
+|---|---|---|
+| 128K | 6,212,088 | 11.3 |
+| 256K | 6,068,728 | 13.5 |
+| **512K (kept)** | 5,954,040 | 15.8 |
+| 1M | 5,831,160 | 17.0 |
+
+**The 512K blocks of the first attempt cost about 4.4 MB of memory while OPR runs**, for 0.26 MB of download. That
+was not measured then. 1M stays unused for the same reason (1.2 MB more for 0.12 MB).
+
+Start-up: AppImage started to window viewable on a private Xvfb, alternating, median ms. Load on the machine varied,
+so differences under about 30 ms are noise.
+
+| Run | v0.1.3 | b0f204c | v1 (512K) | "z" 512K | "z" 1M |
+|---|---|---|---|---|---|
+| 15 starts, `image` at "z" | 566 | 560 | 581 | 567 | 576 |
+| 20 starts, `image` at "z" | - | 549 | 582 | 572 | 555 |
+| 20 starts, adopted | 528 | 521 | 559 | 537 | - |
+
+Drawing: `test-devices` builds (synthetic camera, 30 pictures a second in the home window), processor time of 20 s,
+8 runs each, `image` still at "z":
+
+| | camera moving, ms | idle, ms | start to viewable (bare binary), ms |
+|---|---|---|---|
+| v1 | 2,050 (1,770 to 2,220) | 20 | 264 |
+| "z" | 1,805 (1,480 to 1,960) | 20 | 238 |
+
+No slowdown visible. `cargo test --release -p opr` with "z": 71 passed; the 42 rendered pictures outside the recording
+toolbar are byte-identical to a debug build's (the toolbar pictures differ between two runs of the same build).
+
+Recording code. MJPEG webcam decoding, timed with a temporary hook in the release program (1280x720 synthetic JPEG,
+1,000 pictures, 10 alternating runs): 4.19 ms a picture before, 4.27 ms after, single runs from 4.06 to 4.60, so no
+difference seen. There is no Linux micro-benchmark for the rest, so compiled functions were compared instead. Against v1, `yuv` (colour conversion), `tiny-skia` and `pipewire` are instruction for instruction the
+same; `pulseaudio` has the same function sizes; the webcam's main JPEG decode loop has 6,273 instructions against 6,344;
+269 of 295 engine functions are identical (the others include start-up, recovery and portal set-up code); 72 of 112
+`x11rb` functions differ, by inlining. H.264 and Opus encoders are system libraries.
+
+**Trap:** generic code is compiled for whichever crate asks for it. With `image` at "z", the JPEG decoder that reads
+MJPEG webcams was built differently (main loop 5,426 instructions against 6,344) although `zune-jpeg` is set to 3.
+Check the hot functions, not only the profile table, after changing any opt-level. By the same effect the existing
+`zune-jpeg = 3` override may not be what decides that decoder's code today; not checked.
+
+Cargo.toml lists the drawing crates at "s", which is the default elsewhere: the Windows and macOS programs are built
+from the same target settings as before (checked with the unit graph; only build-time host copies change). The
+workflow sets `CARGO_PROFILE_RELEASE_OPT_LEVEL=z` for Linux only; a plain local `cargo build --release` does not.
+
+### What the remaining 950 KB is made of
+
+Runtime 944,632 B; licences and small files under 40 KB; the rest is the binary (13.3 MB, about 4.96 MB packed:
+.text 9.8 MB, unwind tables 1.35 MB, .rodata 1.1 MB, relocations 0.6 MB). Not reachable from this repository's build
+settings: std's backtrace and panic code (prebuilt), and the SVG and picture decoders Slint's winit backend turns on
+(`usvg` 257 KB, `resvg` 87 KB, `image-webp` 76 KB, `ttf-parser` 68 KB of code; the Slint logo and window icon
+need part of it).
+
+Not checked: aarch64 (the same setting applies there, not built); start-up with a cold disk cache; recording on real
+hardware with this build; CI's pinned appimagetool 1.9.1.
+
 ## Next to try
 
 - Nightly `-Z build-std` with `panic_immediate_abort` (drops std's backtrace symbolizer and panic formatting);
   needs rust-src, not installed here.
-- A type-2 runtime built with xz support and without unused parts: 1M xz with BCJ is 5,409,272 B with today's
-  runtime size, so a smaller binary would also be needed.
-- Linking with lld and `--icf=all` while keeping the glibc 2.35 floor.
-- A size profile for zbus/zvariant only, or vendoring Slint to drop image decoders, each measured on its own.
+- A type-2 runtime built with xz support and without unused parts.
+- Vendoring `i-slint-core` to drop `resvg`'s text, raster-image and svgz features.
+- An own linker step with `rust-lld --icf=all` around zig's glibc stubs (61 KB).
+- Whether `image` at opt-level 3 makes the MJPEG webcam decoder faster.
