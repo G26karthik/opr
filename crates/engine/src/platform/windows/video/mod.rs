@@ -94,6 +94,12 @@ pub fn camera_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>
     choose(|| Ok(Box::new(HardwareMft::open(size, fps)?)), || Ok(Box::new(cpu::SoftMft::open(size, fps)?)))
 }
 
+/// The CPU encoder alone, for work that a failed hardware encoder starts again.
+pub fn software_encoder(size: (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    init_com();
+    Ok(Box::new(cpu::SoftMft::open(size, fps)?))
+}
+
 fn choose(
     hardware: impl FnOnce() -> Result<Box<dyn Nv12Encoder>>,
     software: impl FnOnce() -> Result<Box<dyn Nv12Encoder>>,

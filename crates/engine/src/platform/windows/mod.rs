@@ -17,6 +17,7 @@ pub use shell::{
     single_instance,
 };
 pub use sources::{displays, pointer, screenshot, source_rect, window_picture, windows};
+pub(crate) use video::software_encoder;
 pub use video::{Frames, Sound, av1_available, camera_encoder, open_video};
 
 use std::{

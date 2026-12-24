@@ -1,11 +1,11 @@
-use super::{offers, peak_fps, shrink};
+use super::{Open, offers, peak_fps, shrink, shrink_with};
 use crate::{
     audio::{AAC_FRAME, CHANNELS, Codec, RATE},
     frame::Nv12,
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
     platform,
     testing::tool,
-    video::{FrameHint, VideoCodec, VideoPacket},
+    video::{FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{fs, path::Path, process::Command};
 
@@ -113,6 +113,54 @@ fn check(file: &Path, target: u64, (w, h): (u32, u32), frames: usize) {
     assert!(video.stderr.is_empty(), "{}", String::from_utf8_lossy(&video.stderr));
     let at = beep(&ffmpeg, file);
     assert!((at - 3.0).abs() < 0.015, "the sound moved: the tone starts at {at}");
+}
+
+/// An encoder that stops working after some pictures, as a graphics driver does.
+struct Fails(Box<dyn Nv12Encoder>, u32);
+
+impl Nv12Encoder for Fails {
+    fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> crate::Result<()> {
+        self.1 = self.1.checked_sub(1).ok_or_else(|| crate::Error::platform("Encoding video", "gone"))?;
+        self.0.encode(frame, pts, hint, sink)
+    }
+    fn finish(&mut self, sink: PacketSink) -> crate::Result<()> {
+        self.0.finish(sink)
+    }
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+#[test]
+fn a_failing_encoder_or_a_vanished_recording_leaves_no_partial_copy() {
+    if tool("ffmpeg").is_none() || tool("ffprobe").is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("opr-shrink-fail-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("rec.mp4");
+    record(&source, (640, 360));
+    let target = fs::metadata(&source).unwrap().len() * 3 / 4;
+    let dies = |left: u32| {
+        move |size, fps| Ok(Box::new(Fails(platform::camera_encoder(size, fps)?, left)) as Box<dyn Nv12Encoder>)
+    };
+    let out = dir.join("copy.mp4");
+
+    let (mut first, mut second): (Box<Open>, Box<Open>) = (Box::new(dies(5)), Box::new(dies(5)));
+    let failed = shrink_with(&source, &out, target, &mut |_| true, &mut first, &mut second);
+    assert!(failed.unwrap_err().to_string().contains("gone"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "only the recording is left");
+
+    let mut software: Box<Open> = Box::new(platform::software_encoder);
+    let made = shrink_with(&source, &out, target, &mut |_| true, &mut first, &mut software).unwrap();
+    check(&out, target, made.size, SECONDS * 30);
+
+    fs::remove_file(&source).unwrap();
+    let gone = shrink(&source, &dir.join("late.mp4"), target, &mut |_| true).unwrap_err();
+    assert!(gone.to_string().contains("moved or deleted"), "{gone}");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "only the finished copy is left");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

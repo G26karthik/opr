@@ -15,7 +15,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -31,7 +31,11 @@ fn unfit(why: &'static str) -> Error {
 
 /// The tracks of `input` that a copy is made from: H.264 video and, if there is sound, the first AAC track.
 fn open(input: &Path) -> Result<(File, Source, Option<Source>, Probe)> {
-    let mut file = File::open(input)?;
+    // Each pass opens the recording again, and it may have gone meanwhile.
+    let mut file = File::open(input).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => unfit("the recording was moved or deleted"),
+        _ => e.into(),
+    })?;
     let mut all = sources(&mut file)?.into_iter();
     let video = all.next().ok_or_else(|| unfit("there is no video"))?;
     let audio = all.next();
@@ -194,6 +198,8 @@ fn encode(
     plan: Plan,
     may_give_up: bool,
     progress: &mut dyn FnMut(f32) -> bool,
+    open_encoder: &mut Open,
+    encoder_failed: &mut bool,
 ) -> Result<Option<u8>> {
     let (file, video, audio, probe) = open(input)?;
     let kept = keep(&probe.times, plan.fps);
@@ -208,7 +214,7 @@ fn encode(
     let total: f64 = shares.iter().sum::<f64>().max(1.0);
 
     let fps = if plan.fps == 0 { peak_fps(&probe.times).max(30) } else { plan.fps };
-    let mut encoder = platform::camera_encoder(plan.size, fps)?;
+    let mut encoder = open_encoder(plan.size, fps)?;
     let mut tracks = Vec::new();
     let sound = match audio {
         None => None,
@@ -279,12 +285,20 @@ fn encode(
             }
             None => &picture,
         };
-        if let Err(e) = encoder.encode(frame, pts, FrameHint { key, qp, camera: 0 }, &mut |p| out.video(p)) {
+        // Whose failure it is: the encoder's, unless writing what it gave failed.
+        let mut wrote = true;
+        let encoded = encoder.encode(frame, pts, FrameHint { key, qp, camera: 0 }, &mut |p| {
+            out.video(p).inspect_err(|_| wrote = false)
+        });
+        if let Err(e) = encoded {
+            *encoder_failed = wrote;
             platform::let_go(encoder);
             return Err(e);
         }
     }
-    if let Err(e) = encoder.finish(&mut |p| out.video(p)) {
+    let mut wrote = true;
+    if let Err(e) = encoder.finish(&mut |p| out.video(p).inspect_err(|_| wrote = false)) {
+        *encoder_failed = wrote;
         platform::let_go(encoder);
         return Err(e);
     }
@@ -296,38 +310,68 @@ fn encode(
 /// Writes a copy of `input` of at most `target` bytes to the new file `output`. `progress` gets the share
 /// of the current pass, from 0 to 1, and returns false to cancel; it may also block to pause the work. A pass
 /// that cannot be readable or comes out too large is followed by a smaller one (`Plan::smaller`, then a
-/// smaller budget). Nothing is left at `output` when this fails.
+/// smaller budget). When the hardware encoder fails, the software encoder does it again. Nothing is left
+/// behind when this fails.
 pub fn shrink(input: &Path, output: &Path, target: u64, progress: &mut dyn FnMut(f32) -> bool) -> Result<Made> {
+    shrink_with(input, output, target, progress, &mut platform::camera_encoder, &mut platform::software_encoder)
+}
+
+type Open<'a> = dyn FnMut((u32, u32), u32) -> Result<Box<dyn Nv12Encoder>> + 'a;
+
+fn shrink_with<'a>(
+    input: &Path,
+    output: &Path,
+    target: u64,
+    progress: &mut dyn FnMut(f32) -> bool,
+    hardware: &mut Open<'a>,
+    software: &mut Open<'a>,
+) -> Result<Made> {
     let (.., probe) = open(input)?;
     let mut plan = plan(&probe, target).ok_or_else(|| unfit("this recording cannot be made that small"))?;
+    // Said now, not after minutes of work.
+    if platform::free_space(output).is_some_and(|free| free < target + target / 10) {
+        return Err(std::io::Error::from(ErrorKind::StorageFull).into());
+    }
     let mut made = None;
     crate::mp4::complete(output, |part| {
-        let mut retries = 0;
-        while retries < 3 {
-            let smaller = plan.smaller(probe.size);
-            let qp =
-                encode(input, part, plan, smaller.is_some(), progress).inspect_err(|_| drop(fs::remove_file(part)))?;
-            let bytes = fs::metadata(part)?.len();
-            let scaled = plan.size != probe.size;
-            match qp {
-                Some(qp) if bytes <= target => {
-                    let fps = plan.fps;
-                    made = Some(Made { bytes, size: plan.size, scaled, fps, recode_audio: plan.recode_audio, qp });
-                    return Ok(());
+        let (mut retries, mut in_software) = (0, false);
+        let mut run = || {
+            while retries < 3 {
+                let smaller = plan.smaller(probe.size);
+                let open_encoder = if in_software { &mut *software } else { &mut *hardware };
+                let (give_up, mut encoder_failed) = (smaller.is_some(), false);
+                let qp = match encode(input, part, plan, give_up, progress, open_encoder, &mut encoder_failed) {
+                    Ok(qp) => qp,
+                    Err(_) if encoder_failed && !in_software => {
+                        fs::remove_file(part)?;
+                        in_software = true;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let bytes = fs::metadata(part)?.len();
+                let scaled = plan.size != probe.size;
+                match qp {
+                    Some(qp) if bytes <= target => {
+                        let fps = plan.fps;
+                        made = Some(Made { bytes, size: plan.size, scaled, fps, recode_audio: plan.recode_audio, qp });
+                        return Ok(());
+                    }
+                    _ => fs::remove_file(part)?,
                 }
-                _ => fs::remove_file(part)?,
-            }
-            match smaller {
-                Some(smaller) if qp.is_none_or(|qp| qp > UNREADABLE_QP - 4) => plan = smaller,
-                _ => {
-                    // Less in the proportion it was too large, and a little more.
-                    plan.video_bytes = (plan.video_bytes as f64 * target as f64 / bytes as f64 * 0.95) as u64;
-                    plan.qp = (plan.qp + 4).min(51);
-                    retries += 1;
+                match smaller {
+                    Some(smaller) if qp.is_none_or(|qp| qp > UNREADABLE_QP - 4) => plan = smaller,
+                    _ => {
+                        // Less in the proportion it was too large, and a little more.
+                        plan.video_bytes = (plan.video_bytes as f64 * target as f64 / bytes as f64 * 0.95) as u64;
+                        plan.qp = (plan.qp + 4).min(51);
+                        retries += 1;
+                    }
                 }
             }
-        }
-        Err(unfit("the copy would not fit"))
+            Err(unfit("the copy would not fit"))
+        };
+        run().inspect_err(|_| drop(fs::remove_file(part)))
     })?;
     made.ok_or_else(|| unfit("the copy would not fit"))
 }
