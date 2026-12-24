@@ -1,4 +1,4 @@
-use super::{Open, offers, peak_fps, shrink, shrink_with};
+use super::{Open, SMOOTH, lost_by_halving, offers, peak_fps, shrink, shrink_with};
 use crate::{
     audio::{AAC_FRAME, CHANNELS, Codec, RATE},
     frame::Nv12,
@@ -17,6 +17,17 @@ fn the_rate_is_that_of_the_busiest_second() {
     times.extend(ms(&[5000, 9000]));
     assert_eq!(peak_fps(&times), 60);
     assert_eq!((peak_fps(&[]), peak_fps(&[0])), (0, 0));
+}
+
+#[test]
+fn halving_costs_thin_strokes_but_not_gradients() {
+    let mut picture = Nv12::new(64, 64);
+    let luma = 64 * 64;
+    picture.data[..luma].iter_mut().enumerate().for_each(|(at, v)| *v = (at % 64 + at / 64) as u8);
+    assert!(lost_by_halving(&picture) < SMOOTH);
+    // Strokes one pixel wide, as text has.
+    picture.data[..luma].iter_mut().enumerate().for_each(|(at, v)| *v = if at % 2 == 0 { 235 } else { 16 });
+    assert!(lost_by_halving(&picture) > 100.0 * SMOOTH);
 }
 
 const SECONDS: usize = 8;
