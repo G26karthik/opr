@@ -172,6 +172,20 @@ impl Scaler {
     }
 }
 
+/// The most frames that begin within a second. The encoder writes the level its rate needs into the file.
+fn peak_fps(times: &[i64]) -> u32 {
+    let starts = &times[..times.len().saturating_sub(1)]; // the last is the end
+    let mut first = 0;
+    let mut most = 0;
+    for (i, t) in starts.iter().enumerate() {
+        while t - starts[first] >= 1_000_000_000 {
+            first += 1;
+        }
+        most = most.max(i - first + 1);
+    }
+    most as u32
+}
+
 /// One pass: writes the whole copy to `part`, aiming the video at `plan`. The mean quantiser of its frames;
 /// None when `may_give_up` and the pass was on course to be unreadable.
 fn encode(
@@ -193,7 +207,8 @@ fn encode(
     }
     let total: f64 = shares.iter().sum::<f64>().max(1.0);
 
-    let mut encoder = platform::camera_encoder(plan.size, if plan.fps == 0 { 30 } else { plan.fps })?;
+    let fps = if plan.fps == 0 { peak_fps(&probe.times).max(30) } else { plan.fps };
+    let mut encoder = platform::camera_encoder(plan.size, fps)?;
     let mut tracks = Vec::new();
     let sound = match audio {
         None => None,

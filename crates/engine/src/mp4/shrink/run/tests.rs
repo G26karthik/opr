@@ -1,4 +1,4 @@
-use super::{offers, shrink};
+use super::{offers, peak_fps, shrink};
 use crate::{
     audio::{AAC_FRAME, CHANNELS, Codec, RATE},
     frame::Nv12,
@@ -8,6 +8,16 @@ use crate::{
     video::{FrameHint, VideoCodec, VideoPacket},
 };
 use std::{fs, path::Path, process::Command};
+
+#[test]
+fn the_rate_is_that_of_the_busiest_second() {
+    let ms = |t: &[i64]| t.iter().map(|t| t * 1_000_000).collect::<Vec<_>>();
+    assert_eq!(peak_fps(&ms(&[0, 1000, 2000])), 1); // two frames and the end
+    let mut times: Vec<i64> = (0..120).map(|i| i * 1_000_000_000 / 60).collect();
+    times.extend(ms(&[5000, 9000]));
+    assert_eq!(peak_fps(&times), 60);
+    assert_eq!((peak_fps(&[]), peak_fps(&[0])), (0, 0));
+}
 
 const SECONDS: usize = 8;
 /// Where the tone starts, in samples.

@@ -69,10 +69,10 @@ fn init_com() {
 
 /// Drops what may hang in a graphics driver, on a thread of its own, and waits for that a moment: AMD's encoder, once
 /// it had stopped responding, did not come back from its release either. What hangs stays behind until the process ends.
-pub fn let_go<T: 'static>(held: T) {
+pub(crate) fn let_go<T: 'static>(held: T) {
     struct Held<T>(T);
-    // SAFETY: every thread belongs to the multithreaded apartment, where these objects are free-threaded, and nothing
-    // else refers to `held` any more.
+    // SAFETY: `held` is a video path or an encoder that is owned whole. Every thread belongs to the multithreaded
+    // apartment, where their objects are free-threaded.
     unsafe impl<T> Send for Held<T> {}
     let held = Held(held);
     let (done, released) = mpsc::channel();

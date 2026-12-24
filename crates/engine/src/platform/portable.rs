@@ -57,7 +57,7 @@ pub fn check_media() -> Result<()> {
 }
 
 /// Only Windows' encoders were seen to hang in their release.
-pub fn let_go<T: 'static>(held: T) {
+pub(crate) fn let_go<T: 'static>(held: T) {
     drop(held);
 }
 

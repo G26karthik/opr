@@ -615,11 +615,10 @@ impl App {
         {
             self.clear_marker();
         }
-        // A cut, a replay, a stop or a smaller copy that is still being written.
-        self.shrinking.recording.store(false, Relaxed);
-        finish_saves(self.saves.take(), SAVE_LIMIT);
-        // A copy that takes longer than that is given up, without leaving a part of it.
+        // A smaller copy can take minutes and can be made again: it is given up, without leaving a part of it.
         self.shrinking.stop(Duration::from_secs(5));
+        // A cut, a replay or a stop that is still being written.
+        finish_saves(self.saves.take(), SAVE_LIMIT);
         self.flush();
     }
 

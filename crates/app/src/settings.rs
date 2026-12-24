@@ -242,6 +242,23 @@ impl Settings {
         }
     }
 
+    /// The files `from` are now called `to`: a repair that still waits for them has to look for the new names.
+    pub fn renamed(&mut self, from: &[PathBuf], to: &[PathBuf]) {
+        let follow = |path: &mut PathBuf| {
+            if let Some((_, new)) = from.iter().zip(to).find(|(old, _)| *old == path) {
+                path.clone_from(new);
+            }
+        };
+        self.active
+            .iter_mut()
+            .chain(&mut self.active_aux)
+            .chain(self.active_files.iter_mut().flatten())
+            .for_each(follow);
+        for u in &mut self.unfinished {
+            std::iter::once(&mut u.path).chain(&mut u.aux).chain(u.files.iter_mut().flatten()).for_each(follow);
+        }
+    }
+
     /// Every recording that still waits for a repair, oldest first.
     pub fn markers(&self) -> Vec<Unfinished> {
         let active = self.active.clone().map(|path| Unfinished {
@@ -392,6 +409,28 @@ mod tests {
         s.begin_marker("c.mp4".into());
         s.clear_marker(Path::new("a.mp4"));
         assert_eq!(s.markers().iter().map(|m| m.path.as_path()).collect::<Vec<_>>(), [Path::new("c.mp4")]);
+    }
+
+    /// The result page shows a recording whose end could not be written, and it can be renamed there.
+    #[test]
+    fn a_recording_that_waits_for_repair_is_still_found_under_a_new_name() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        for later in [false, true] {
+            let mut s = Settings::default();
+            s.begin_marker("a.mp4".into());
+            s.active_aux = paths(&["a.pointer.csv"]);
+            s.active_files = Some(paths(&["a.mp4", "a.pointer.csv", "a (2).mp4"]));
+            if later {
+                s.begin_marker("b.mp4".into());
+            }
+            s.renamed(
+                &paths(&["a.mp4", "a (2).mp4", "a.pointer.csv"]),
+                &paths(&["x.mp4", "x (2).mp4", "x.pointer.csv"]),
+            );
+            let first = &s.markers()[0];
+            assert_eq!((first.path.as_path(), &first.aux), (Path::new("x.mp4"), &paths(&["x.pointer.csv"])));
+            assert_eq!(first.files, Some(paths(&["x.mp4", "x.pointer.csv", "x (2).mp4"])));
+        }
     }
 
     #[test]

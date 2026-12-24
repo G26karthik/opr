@@ -16,7 +16,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +31,8 @@ pub(super) struct Shrinking {
     cancel: AtomicBool,
     /// Set while something is recorded: the copy gives up its memory and encoder and starts again afterwards.
     pub(super) recording: AtomicBool,
+    /// What the copy is made from.
+    source: Mutex<PathBuf>,
 }
 
 impl Shrinking {
@@ -182,9 +187,11 @@ impl App {
         may_show(idle, cut_of, shown.as_deref())
     }
 
-    /// Refuses to move or delete files while a copy is read from them.
+    /// Refuses to move or delete the shown files while a copy is read from them.
     fn busy_shrinking(&self) -> bool {
-        let busy = self.shrinking.running.load(Relaxed);
+        let source = self.shrinking.source.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = self.result.borrow().as_ref().is_some_and(|d| d.files.contains(&*source));
+        let busy = shown && self.shrinking.running.load(Relaxed);
         if busy {
             self.toast("Wait for the smaller copy, or cancel it first.", true);
         }
@@ -199,6 +206,7 @@ impl App {
             return;
         }
         job.cancel.store(false, Relaxed);
+        job.source.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&src);
         let length = self.result.borrow().as_ref().and_then(|d| d.duration);
         let folder = src.parent().unwrap_or(Path::new("."));
         let out = files::unused(folder, &format!("{} ({mb} MB)", file_name(&src)), "mp4");
@@ -253,8 +261,14 @@ impl App {
         let Some((files, aux)) = self.result.borrow().as_ref().map(|d| (d.files.clone(), d.aux.clone())) else {
             return;
         };
+        let old: Vec<PathBuf> = files.iter().chain(aux.iter().filter(|a| a.exists())).cloned().collect();
         match files::rename(&files, &aux, name) {
             Ok((files, aux)) => {
+                let new: Vec<PathBuf> = files.iter().chain(&aux).cloned().collect();
+                if !self.settings.borrow().markers().is_empty() {
+                    self.update(|s| s.renamed(&old, &new));
+                    self.flush();
+                }
                 self.state().set_file_name(files.first().map(|p| file_name(p)).unwrap_or_default().into());
                 if let Some(done) = &mut *self.result.borrow_mut() {
                     (done.files, done.aux) = (files, aux);
