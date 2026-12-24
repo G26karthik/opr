@@ -715,8 +715,10 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     assert_eq!(layers.load(Relaxed), 0, "no frozen picture stays behind");
     assert!(!warned("camera"), "a short gap is not worth a warning");
     wait_for(|| warned("The camera stopped; the recording continues without it."));
-    sleep(Duration::from_millis(1200));
-    assert!(warned("The camera stopped"), "the repeating microphone warning does not take its place");
+    for _ in 0..60 {
+        assert!(warned("The camera stopped"), "the repeating microphone warning does not take its place");
+        sleep(Duration::from_millis(20));
+    }
     camera.0.publish(picture());
     wait_for(|| warned("microphone"));
     assert!(warned("microphone"), "the camera is back and its warning gone");
@@ -765,15 +767,18 @@ fn a_camera_hidden_during_the_countdown_is_in_no_picture() {
 fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
     let path = output("camera_file");
     let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
-    camera.0.publish(Arc::new(CameraFrame {
-        at: platform::now(),
-        format: PixelFormat::Bgra,
-        color: Default::default(),
-        w: 16,
-        h: 16,
-        stride: 64,
-        data: vec![200; 16 * 64],
-    }));
+    let picture = || {
+        Arc::new(CameraFrame {
+            at: platform::now(),
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: 16,
+            h: 16,
+            stride: 64,
+            data: vec![200; 16 * 64],
+        })
+    };
+    camera.0.publish(picture());
     let counter = layers.clone();
     let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
     let config = Config { camera: Some(camera.clone()), camera_file: true, ..config(&path, Box::new(video)) };
@@ -782,12 +787,16 @@ fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
     let encodes = platform::camera_encoder((16, 16), 30).is_ok();
     sleep(Duration::from_millis(300));
     if encodes {
-        wait_for(|| camera_file.exists());
+        // A camera goes on delivering. A single picture is gone after 2 s, which opening the encoder can take.
+        wait_for(|| {
+            camera.0.publish(picture());
+            camera_file.exists()
+        });
     }
     assert_eq!(layers.load(Relaxed), 0, "the camera is not drawn into the screen recording");
-    recorder.stop().unwrap();
+    let warning = recorder.stop().unwrap().warning;
     if encodes {
-        assert!(camera_file.exists(), "no camera file");
+        assert!(camera_file.exists(), "no camera file: {warning:?}");
         if let Some(video) = probe(&camera_file, "v") {
             assert!(video.0 > 0.0, "{video:?}");
         }
@@ -1382,23 +1391,30 @@ fn decode(file: &Path, track: usize) -> Option<Vec<f32>> {
     Some(out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
 }
 
-/// The moments, every 5 ms, around which `pcm` holds a tone of `hz`: from a fiftieth of its level on.
+/// The moments, every 5 ms, around which `pcm` holds a tone of `hz`: from a fiftieth of its level on, and more than
+/// beside it. A sound that begins or ends abruptly has a little of every tone.
 fn heard(pcm: &[f32], hz: f64) -> Vec<f64> {
     const WINDOW: usize = RATE as usize / 50;
     let turn = std::f64::consts::TAU / WINDOW as f64;
-    let wave: Vec<(f64, f64)> = (0..WINDOW)
-        .map(|i| {
+    let wave = |hz: f64| -> Vec<(f64, f64)> {
+        let point = |i: usize| {
             let (sin, cos) = (turn * i as f64 * hz / 50.0).sin_cos();
             let hann = 1.0 - (turn * i as f64).cos();
             (hann * sin, hann * cos)
-        })
-        .collect();
-    let level = |part: &[f32]| {
-        let sum = |f: fn(&(f64, f64)) -> f64| part.iter().zip(&wave).map(|(&x, w)| x as f64 * f(w)).sum::<f64>();
+        };
+        (0..WINDOW).map(point).collect()
+    };
+    let level = |part: &[f32], wave: &[(f64, f64)]| {
+        let sum = |f: fn(&(f64, f64)) -> f64| part.iter().zip(wave).map(|(&x, w)| x as f64 * f(w)).sum::<f64>();
         2.0 * sum(|w| w.0).hypot(sum(|w| w.1)) / WINDOW as f64
     };
+    let (tone, below, above) = (wave(hz), wave(hz - 400.0), wave(hz + 400.0));
+    let there = |part: &[f32]| {
+        let level_of = level(part, &tone);
+        level_of > 0.01 && level_of > 1.5 * level(part, &below).max(level(part, &above))
+    };
     let at = pcm.windows(WINDOW).step_by(RATE as usize / 200).enumerate();
-    at.filter(|(_, part)| level(part) > 0.01).map(|(i, _)| i as f64 * 0.005 + 0.01).collect()
+    at.filter(|(_, part)| there(part)).map(|(i, _)| i as f64 * 0.005 + 0.01).collect()
 }
 
 /// The decoded `track` holds nothing of the secret, and all of the speech.

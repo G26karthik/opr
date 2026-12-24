@@ -545,12 +545,12 @@ fn record_audio(
         let separate = separate && microphone.is_some() && system_audio.is_some();
         let opened = (|| {
             if let Some(open) = microphone {
-                sources.push(Source { input: Some(open()?), open, microphone: true, retry_at: 0, muted: false });
+                sources.push(Source::new(Some(open()?), open, true));
             }
             if let Some(open) = system_audio {
                 // Optional in practice: a computer without any output device can still record.
                 let input = open().inspect_err(|e| shared.warn_as(Topic::SystemAudio, e.to_string())).ok();
-                sources.push(Source { input, open, microphone: false, retry_at: 0, muted: false });
+                sources.push(Source::new(input, open, false));
             }
             let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
             for only in wanted {
@@ -652,9 +652,15 @@ struct Source {
     retry_at: i64,
     /// The last block was left out because the microphone was muted.
     muted: bool,
+    /// The user has been told that the device is gone.
+    lost: bool,
 }
 
 impl Source {
+    fn new(input: Option<Box<dyn AudioInput>>, open: OpenAudio, microphone: bool) -> Self {
+        Self { open, input, microphone, retry_at: 0, muted: false, lost: false }
+    }
+
     /// Forwards new samples that fall into recorded time, and reopens the device after a failure.
     /// True if the microphone was muted since the last block that was forwarded.
     fn read(&mut self, shared: &Shared, mut push: impl FnMut(i64, &[f32])) -> bool {
@@ -662,11 +668,13 @@ impl Source {
         let topic = if self.microphone { Topic::Microphone } else { Topic::SystemAudio };
         if self.input.is_none() && now >= self.retry_at {
             self.input = (self.open)().ok();
-            if self.input.is_some() {
-                shared.unwarn(topic);
-            }
             // Opening can take longer than a second, and the other source has to be read in between.
             self.retry_at = platform::now() + SECOND;
+        }
+        // Two seconds after it was opened again: a device that keeps failing would else hide newer warnings.
+        if self.lost && self.input.is_some() && now >= self.retry_at + SECOND {
+            self.lost = false;
+            shared.unwarn(topic);
         }
         let Some(input) = &mut self.input else { return false };
         let (microphone, muted, mut went_silent) = (self.microphone, &mut self.muted, false);
@@ -692,6 +700,7 @@ impl Source {
         });
         if let Err(e) = result {
             shared.warn_as(topic, e.to_string());
+            self.lost = true;
             self.input = None;
             self.retry_at = now + SECOND;
         }
@@ -1555,10 +1564,13 @@ mod tests {
         for microphone in [true, false] {
             let shared = Shared::default();
             let open: OpenAudio = Box::new(|| Ok(Box::new(Plugged)));
-            let mut source = Source { open, input: Some(Box::new(Unplugged)), microphone, retry_at: 0, muted: false };
+            let mut source = Source::new(Some(Box::new(Unplugged)), open, microphone);
             source.read(&shared, |_, _| {});
             assert!(shared.warning().is_some_and(|w| w.contains("unplugged")));
             source.retry_at = 0; // the second has passed
+            source.read(&shared, |_, _| {});
+            assert!(shared.warning().is_some(), "it may be gone again at once");
+            source.retry_at = 0; // it has worked for a while
             source.read(&shared, |_, _| {});
             assert_eq!(shared.warning(), None, "microphone: {microphone}");
         }
