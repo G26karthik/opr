@@ -11,6 +11,8 @@
 //! source_rect(&Source) -> Option<Rect>                      where the source is now, physical pixels; None when minimised, gone or not known
 //! pointer() -> Option<(i32, i32, u8)>                      pointer on the desktop in physical pixels and the buttons held (bit 0 left, bit 1 right); None on Wayland
 //! screenshot(display: &str) -> Result<Image>               opaque, physical pixels; backs the region selector
+//! window_picture(id: u64) -> Result<Image>                 opaque; the window alone, for the picker and the preview
+//! window_icon(id: u64) -> Option<Image>                    premultiplied; None without one, and on macOS
 //! open_video(&VideoRequest) -> Result<Box<dyn VideoPath>>  best working path: GPU first, CPU-only last
 //! open_camera(id: &str) -> Result<Arc<dyn Camera>>         empty id: default camera; reopened when the device returns
 //! Preview::open(camera, layout, area, changed) -> Result<Preview>   floating camera bubble the user drags and resizes;

@@ -16,6 +16,15 @@ Requirements, in priority order when they conflict:
 
 Codec licensing can override 3 on Linux: see PUBLISHING.md.
 
+## Roadmap
+- **V1: the desktop recorder.** Lightweight, reliable, private. Released as 1.0.0.
+- **V1.x: easier to use, and maintained.** 1.1.0 brought the usability improvements. With it the features of V1 are complete: what follows
+  answers people who use it, security problems and defects that can be reproduced.
+- **V2: a browser extension** beside Loom and similar recorders. One journey: pick a tab, window or screen, switch on camera and
+  microphone, record, stop, look at it, then share or download it by an explicit choice. The rules above still hold: no
+  account, cloud storage or upload is taken for granted. It is not another round of desktop optimisation, a video editor or a set of AI features.
+- **V3: Android, or a Mac application of its own.** Which comes first is decided later.
+
 ## Interface
 
 ### Idea: a camera app for your screen
@@ -40,8 +49,12 @@ so there is one layout to learn:
 
 - **Stage.** A still miniature of the chosen display, window or area, taken when the window is activated or the
   choice changes. The camera bubble sits on it at its true place and size: drag it, scroll to resize, click it to
-  open the shape strip (shapes, border, custom, frame) directly below the stage. This replaces size sliders and
-  corner buttons. The bubble shows the live camera.
+  open its choices (shapes, size, border, shadow, mirror) directly below the stage. They take the place of the source and the
+  devices until "Done", so that the window fits a small laptop's screen. The bubble shows the live camera.
+  Clicking a picture is not something people try, so "Customize camera" stands below the stage while the camera is on
+  and opens the same choices, and a hint says once what the bubble can do.
+- **Window picker.** A page of cards in place of a list: a picture of the window, its icon, its title and program; the chosen
+  one is outlined and ticked. A click chooses and leads back to the stage, which shows the window large. Recording starts with Record only.
 - **Chips.** 44 px pills, icon and label. A toggle chip is on when filled bone. Camera and Mic have a separate chevron pill
   for the device menu; Quality is a chip with a chevron that opens its menu. The active microphone chip fills from the
   bottom with the live level.

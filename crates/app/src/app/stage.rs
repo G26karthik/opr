@@ -47,7 +47,7 @@ impl Default for Stage {
 }
 
 /// Averages the `crop` of `image` down to fit `max`; opaque RGBA, never enlarged.
-fn shrink(image: &Image, crop: Rect, max: (u32, u32)) -> SharedPixelBuffer<Rgba8Pixel> {
+pub(super) fn shrink(image: &Image, crop: Rect, max: (u32, u32)) -> SharedPixelBuffer<Rgba8Pixel> {
     let scale = (max.0 as f32 / crop.w as f32).min(max.1 as f32 / crop.h as f32).min(1.0);
     let (w, h) = (((crop.w as f32 * scale) as u32).max(1), ((crop.h as f32 * scale) as u32).max(1));
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
@@ -134,11 +134,14 @@ impl App {
             SourceKind::Window => {
                 let at = d.window_pick;
                 let state = d.window_state();
-                st.set_source_items(strings(match state {
-                    WindowState::Listing => Vec::new(),
-                    WindowState::NoneFound => vec!["No windows found".to_string()],
-                    _ => d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect(),
-                }));
+                st.set_windows_note(
+                    if state == WindowState::Listing {
+                        FINDING_WINDOWS
+                    } else {
+                        "No open window was found. Open one, then look again."
+                    }
+                    .into(),
+                );
                 // -1: none is chosen.
                 st.set_source_current(match state {
                     WindowState::Chosen => at as i32,
@@ -156,7 +159,6 @@ impl App {
                 st.set_source_info(size(rect).into());
             }
             SourceKind::Area => {
-                st.set_source_items(strings(Vec::<String>::new()));
                 let text = area.map(|a| selector::size_text(Rect { x: a.x, y: a.y, w: a.w, h: a.h }));
                 st.set_source_name(text.clone().unwrap_or_else(|| "No area chosen yet".into()).into());
                 st.set_source_info(text.unwrap_or_default().into());
@@ -200,11 +202,16 @@ impl App {
                         .map(|d| (d.clone(), Some(Rect { x: r.x - d.rect.x, y: r.y - d.rect.y, ..r })))
                 }),
             };
+            let desktop = || target.and_then(|(display, crop)| Some((platform::screenshot(&display.id).ok()?, crop)));
             let shot = match &source {
                 // The window alone: a crop of the desktop would show whatever covers it.
-                #[cfg(windows)]
-                Source::Window(id) => platform::window_picture(*id).ok().map(|shot| (shot, None)),
-                _ => target.and_then(|(display, crop)| Some((platform::screenshot(&display.id).ok()?, crop))),
+                Source::Window(id) => {
+                    let alone = platform::window_picture(*id).ok().map(|shot| (shot, None));
+                    // shortcut: X11 without a compositing manager has no such picture, so the preview still shows what
+                    // covers the window there; the recording does not.
+                    if cfg!(target_os = "linux") { alone.or_else(desktop) } else { alone }
+                }
+                _ => desktop(),
             };
             let picture = shot.map(|(shot, crop)| {
                 let crop = inside(crop.unwrap_or(Rect { x: 0, y: 0, w: shot.w, h: shot.h }), shot.w, shot.h);

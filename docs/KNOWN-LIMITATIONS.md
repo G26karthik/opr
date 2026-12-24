@@ -10,6 +10,7 @@
 - X11: a window is recorded alone, without the menus, dialogs and tooltips that are windows of their own. Record the display or an area to have them. It needs the COMPOSITE extension, which every current X server has.
 - After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
 - A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
+- Window picker: on macOS the cards show the first letter of the application in place of its icon. A window that is minimised, does not answer or refuses pictures has no picture, on X11 neither has any window without a compositing manager (current desktops have one). Wayland keeps the desktop's own dialog.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
   With the software encoder, a virtual machine with four processor threads recorded 1080p

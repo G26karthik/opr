@@ -119,6 +119,8 @@ pub struct Settings {
     pub layout: CameraLayout,
     /// Kept while the border is switched off.
     pub border_color: [u8; 3],
+    /// How to change the camera is still to be explained, once.
+    pub camera_hint: bool,
     pub presets: Vec<Preset>,
     pub shortcuts: Shortcuts,
     /// The file being recorded, so that a crash can be repaired at the next start.
@@ -170,6 +172,7 @@ impl Default for Settings {
             countdown: true,
             layout: CameraLayout::default(),
             border_color: [255, 255, 255],
+            camera_hint: true,
             presets: Vec::new(),
             shortcuts: Shortcuts::default(),
             active: None,

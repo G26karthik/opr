@@ -3,6 +3,21 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## 1.1.0 (2026-12-25)
+
+Easier to use; recordings are made as in 1.0.0. If you still use 0.1.0 or 0.1.2, please update: the privacy fixes of 1.0.0 are in this
+version too ([security advisory](https://github.com/G26karthik/opr/security/advisories/GHSA-q3wg-fh2v-hhv8)).
+
+- "Customize camera" under the preview opens the camera's shapes, size, border, shadow and mirroring; a hint shown once says that
+  the camera can be clicked, dragged and scrolled. The same choices are in Settings, Camera.
+- Fixed: the first click or drag on the camera in the preview did nothing, and a shortcut in Settings took two clicks to change.
+- Choosing a window shows a picture, the icon and the name of each open window (Windows, Linux with X11, macOS without
+  icons). The pictures show one window each, are kept in memory only and are gone when the choice is made. A window that is
+  minimised, does not answer or refuses pictures shows its icon. Wayland keeps the desktop's own dialog.
+- Settings in plain words, in groups, with what few people need under "Advanced".
+- Camera: an optional soft shadow, sliders for the size and for which part of the camera picture shows, and the same distance to the
+  edges whether the camera is dragged into a corner or put there in Settings.
+
 ## 1.0.0 (2026-12-24)
 
 Privacy fixes, recommended for everyone who uses the microphone's mute button or records windows on Linux:

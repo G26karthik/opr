@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
 import { Button, IconButton } from "widgets.slint";
-import { Page, State } from "state.slint";
+import { State } from "state.slint";
 
 export component Draw inherits VerticalLayout {
     padding: Theme.margin;
@@ -9,7 +9,7 @@ export component Draw inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        IconButton { glyph: Glyph.back; label: "Back"; size: 40px; clicked => { State.page = Page.home; } }
+        IconButton { glyph: Glyph.back; label: "Back"; size: 40px; clicked => { State.page = State.draw-from; } }
         Text { color: Theme.ink; text: "Draw your shape"; font-size: 20px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
     }
     Text { text: "Press and drag around where the camera should show. Letting go closes the shape."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }

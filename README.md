@@ -26,14 +26,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/ui/after-home-screen.png" width="360" alt="OPR main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
+  <img src="docs/media/ui/1.1-home.png" width="260" alt="OPR main window: Screen, Window and Area tabs, a preview with the camera in a corner, the camera's shapes, size, border, shadow and mirror, the Camera, Mic, Sound and Quality buttons, and the red Record bar">
   &nbsp;
-  <img src="docs/media/ui/after-saved.png" width="360" alt="OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
+  <img src="docs/media/ui/1.1-windows.png" width="260" alt="Choosing a window to record: a card for each open window with its picture, icon, title and program">
+  &nbsp;
+  <img src="docs/media/ui/1.1-saved.png" width="260" alt="OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
 </p>
 
-<p align="center"><sub>The two windows above are from a build shortly before 1.0.0, on Windows 11. In 1.0.0 the Camera, Mic and Sound buttons also say "on" or "off".</sub></p>
+<p align="center"><sub>The three pages of version 1.1.0, drawn by OPR's own interface test with made-up content.</sub></p>
 
-This page describes version **1.0.0**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+This page describes version **1.1.0**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
@@ -44,7 +46,7 @@ This page describes version **1.0.0**. The builds are not code-signed, so Window
 
 ## Download
 
-Get the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest) and check it against SHA256SUMS. This page describes version 1.0.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest) and check it against SHA256SUMS. This page describes version 1.1.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -60,7 +62,7 @@ Then choose what to record, press the red button, and press it again to stop. Th
 
 **Linux.** Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer), PipeWire, ALSA and fontconfig.
 
-**Coming from 0.1.x?** Please update: 1.0.0 has three privacy fixes ([CHANGELOG.md](CHANGELOG.md)). Replace the old file with the new one; your settings and recordings stay.
+**Coming from 0.1.x?** Please update: versions from 1.0.0 on have three privacy fixes ([CHANGELOG.md](CHANGELOG.md)). Replace the old file with the new one; your settings and recordings stay.
 
 More detail, including checksums, updating and the Linux libraries: [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -89,21 +91,24 @@ Details of what was run: [docs/FEATURES.md](docs/FEATURES.md). What is missing o
 
 ## Features
 
-In 1.0.0:
+In 1.1.0:
 
 - Record a display, a window or an area. On Wayland the desktop's share dialog picks the source (OPR keeps that choice for later runs) and the Window and Area tabs are not offered.
-- Camera picture in a round or other shape. Microphone (off until you turn it on) and system sound (on until you turn it off).
+- Choose a window from pictures of the open ones, with their icons and names.
+- Camera picture in a round or other shape, with an optional border and shadow: click it in the preview, or press "Customize camera". Microphone (off until you turn it on) and system sound (on until you turn it off).
 - Pause and resume. Global keyboard shortcuts, changeable in Settings: Ctrl+Alt+R record and stop, Ctrl+Alt+P pause,
   Ctrl+Alt+C camera, Ctrl+Alt+S save replay (Control+Option on a Mac; on Wayland only after you turn them on in Settings).
 - MP4 with H.264 video and AAC audio (Opus on Linux).
 - Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
 
-New since 0.1.2, the version published before this one: instant replay of the last 30 seconds, a Cut button on the result screen,
+New in 1.1.0: the window picker with pictures, "Customize camera", a camera shadow, and settings in plain words.
+
+New in 1.0.0: instant replay of the last 30 seconds, a Cut button on the result screen,
 an optional separate camera file, click zoom and a pointer log, optional AV1 (Windows), separate microphone and system tracks,
 less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
 Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
 
-Also new: three privacy fixes (muted microphone, camera hidden during the countdown, windows on Linux with X11), a
+Also since 1.0.0: three privacy fixes (muted microphone, camera hidden during the countdown, windows on Linux with X11), a
 smaller copy of 10, 25 or 50 MB for sharing (Windows), sound and camera that line up by themselves, steadier motion,
 smaller downloads, a faster start and less memory on Windows, and a safer start: OPR never records another window, display
 or camera than the one it shows, and renames, deletes or repairs only files a recording created. The full list is in

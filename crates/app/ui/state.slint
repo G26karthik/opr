@@ -1,7 +1,10 @@
-export enum Page { home, settings, result, draw }
+export enum Page { home, settings, result, draw, windows }
+
+// An open window in the picker. The pictures are empty until they are there, and stay empty where there are none.
+export struct WindowCard { title: string, app: string, initial: string, icon: image, picture: image }
 
 // Names the control that changed; the application reads its value from State.
-export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, codec, strength, resolution, audio, fps, cursor, countdown, separate-audio, reduce-echo, pointer, click-zoom, camera-file, desktop-shortcuts, replay, mirror, border, border-color, zoom, corner }
+export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, codec, strength, resolution, audio, fps, cursor, countdown, separate-audio, reduce-echo, pointer, click-zoom, camera-file, desktop-shortcuts, replay, mirror, border, border-color, shadow, zoom, framing, camera-size, corner, camera-hint }
 
 // Which device list the user is about to look at, so that it can be refreshed.
 export enum List { displays, windows, cameras, microphones }
@@ -29,11 +32,11 @@ export global State {
     in-out property <int> source-current;
     in property <string> source-name;
     in property <string> source-info;
-    /// The window list is not here yet: Record waits.
     /// What Record waits for (the window list, the camera); empty when it can be pressed.
     in property <string> record-wait;
-    /// The window picker is to open (Record was pressed with no window chosen); Home resets it when it opens it.
-    in-out property <bool> picker-wanted;
+    in property <[WindowCard]> windows;
+    /// What the window picker says while it has no window to offer.
+    in property <string> windows-note;
     in property <image> stage;
     in property <string> stage-note;
     in property <length> pic-x;
@@ -48,6 +51,10 @@ export global State {
     in property <length> bubble-h;
     in-out property <bool> strip-open;
     in-out property <int> shape: -1;
+    /// Until the camera picture was clicked, dragged or resized once: how to do that.
+    in-out property <bool> camera-hint;
+    /// The page that opened the drawing of a shape.
+    in-out property <Page> draw-from: Page.home;
 
     // Dock
     in-out property <bool> camera-on;
@@ -63,6 +70,10 @@ export global State {
 
     // Settings
     in-out property <length> settings-scroll;
+    /// Settings opens at its Camera part; it resets this.
+    in-out property <bool> settings-at-camera;
+    /// The options few people need are on show.
+    in-out property <bool> advanced;
     in-out property <int> corner;
     in-out property <float> strength: 50;
     in-out property <int> resolution;
@@ -86,7 +97,13 @@ export global State {
     in-out property <bool> mirror: true;
     in-out property <bool> border;
     in-out property <int> border-color;
+    in-out property <bool> shadow;
     in-out property <float> zoom: 1;
+    /// Which part of the camera picture shows, -1 to 1.
+    in-out property <float> pan-x;
+    in-out property <float> pan-y;
+    /// Height of the camera, as a fraction of the picture's.
+    in-out property <float> camera-size: 0.28;
     in property <[string]> presets;
     in-out property <[string]> shortcuts: ["", "", "", ""];
     in property <[string]> shortcut-problems: ["", "", "", ""];
@@ -108,10 +125,13 @@ export global State {
     callback edited(Field);
     callback list-opened(List);
     callback record();
+    callback open-windows();
+    callback pick-window(int);
+    callback windows-closed();
     callback change-area();
     callback open-folder();
     callback choose-folder();
-callback restore-defaults();
+    callback restore-defaults();
     callback pick-shape(int);
     callback bubble-moved(float, float);
     callback bubble-scrolled(float);

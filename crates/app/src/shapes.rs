@@ -1,6 +1,9 @@
 //! The camera bubble choices of the main window, expressed as edits of a `CameraLayout`.
 
-use opr_engine::camera::{CameraLayout, Shape};
+use opr_engine::{
+    camera::{CameraLayout, Shape},
+    preview::MARGIN,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -129,8 +132,6 @@ pub enum Corner {
 
 pub const CORNERS: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
 
-/// Space between the bubble and the edge of the picture, as a fraction of the picture height.
-const MARGIN: f32 = 0.03;
 /// Corner placement assumes a widescreen picture; in a narrower one the renderer moves the bubble inside.
 const PICTURE_ASPECT: f32 = 16.0 / 9.0;
 

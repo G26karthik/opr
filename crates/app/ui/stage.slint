@@ -1,14 +1,26 @@
 import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
 import { Icon, FocusRing, Pressable } from "widgets.slint";
-import { State } from "state.slint";
+import { Field, State } from "state.slint";
 
 // A still miniature of the source with the camera bubble where it will be in the recording.
 export component Stage inherits Rectangle {
     in property <bool> editable;
     in property <bool> playable;
     callback play();
+    function toggle-strip() {
+        root.known();
+        State.strip-open = !State.strip-open;
+    }
+    // Whoever moves or resizes the camera needs no hint about it any more.
+    function known() {
+        if (State.camera-hint) {
+            State.camera-hint = false;
+            State.edited(Field.camera-hint);
+        }
+    }
     function nudge(dx: int, dy: int, far: bool) {
+        root.known();
         State.bubble-moved((State.bubble-x + State.bubble-w / 2 + dx * (far ? 24px : 8px)) / 1px,
             (State.bubble-y + State.bubble-h / 2 + dy * (far ? 24px : 8px)) / 1px);
     }
@@ -35,8 +47,8 @@ export component Stage inherits Rectangle {
         height: State.bubble-h;
         forward-focus: keys;
         accessible-role: button;
-        accessible-label: "Camera. Drag to move, scroll or press plus and minus to resize, Enter for shapes.";
-        accessible-action-default => { State.strip-open = !State.strip-open; }
+        accessible-label: "Camera. Press the arrow keys to move it, plus and minus to resize it, Enter to customize it.";
+        accessible-action-default => { root.toggle-strip(); }
         Image { width: parent.width; height: parent.height; source: State.bubble; accessible-role: none; }
         FocusRing { show: keys.has-focus; radius: parent.width / 2; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
         grab := TouchArea {
@@ -46,6 +58,7 @@ export component Stage inherits Rectangle {
             mouse-cursor: MouseCursor.move;
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down) {
+                    keys.focus();
                     self.offset-x = self.mouse-x - self.width / 2;
                     self.offset-y = self.mouse-y - self.height / 2;
                     self.travelled = 0;
@@ -54,25 +67,29 @@ export component Stage inherits Rectangle {
             moved => {
                 if (self.pressed) {
                     self.travelled += 1px;
+                    if (self.travelled >= 4px) { root.known(); }
                     State.bubble-moved((self.absolute-position.x + self.mouse-x - self.offset-x - root.absolute-position.x) / 1px,
                         (self.absolute-position.y + self.mouse-y - self.offset-y - root.absolute-position.y) / 1px);
                 }
             }
             scroll-event(e) => {
+                root.known();
                 State.bubble-scrolled(e.delta-y / 120px);
                 return accept;
             }
-            clicked => { if (self.travelled < 4px) { State.strip-open = !State.strip-open; } }
+            clicked => { if (self.travelled < 4px) { root.toggle-strip(); } }
         }
         keys := FocusScope {
+            // It lies over the camera and would keep the first click, or the start of the first drag, for itself.
+            focus-on-click: false;
             key-pressed(e) => {
                 if (e.text == Key.LeftArrow) { root.nudge(-1, 0, e.modifiers.shift); return accept; }
                 if (e.text == Key.RightArrow) { root.nudge(1, 0, e.modifiers.shift); return accept; }
                 if (e.text == Key.UpArrow) { root.nudge(0, -1, e.modifiers.shift); return accept; }
                 if (e.text == Key.DownArrow) { root.nudge(0, 1, e.modifiers.shift); return accept; }
-                if (e.text == "+" || e.text == "=") { State.bubble-scrolled(1); return accept; }
-                if (e.text == "-") { State.bubble-scrolled(-1); return accept; }
-                if (e.text == " " || e.text == Key.Return) { State.strip-open = !State.strip-open; return accept; }
+                if (e.text == "+" || e.text == "=") { root.known(); State.bubble-scrolled(1); return accept; }
+                if (e.text == "-") { root.known(); State.bubble-scrolled(-1); return accept; }
+                if (e.text == " " || e.text == Key.Return) { root.toggle-strip(); return accept; }
                 return reject;
             }
         }

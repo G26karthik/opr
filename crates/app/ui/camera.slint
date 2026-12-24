@@ -1,0 +1,120 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Button, Icon, IconButton, Pressable, Slider } from "widgets.slint";
+import { Field, Page, State } from "state.slint";
+
+// The shapes of the camera picture, on the main page and in Settings.
+export component Shapes inherits HorizontalLayout {
+    alignment: center;
+    spacing: 4px;
+    for glyph[i] in [Glyph.circle, Glyph.rounded, Glyph.square, Glyph.rectangle, Glyph.oval]: IconButton {
+        glyph: glyph;
+        label: ["Circle", "Rounded square", "Square", "Rectangle", "Oval"][i];
+        on: State.shape == i;
+        clicked => { State.pick-shape(i); }
+    }
+    Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
+    // Shapes of your own: drawn, or taken from a file.
+    for glyph[j] in [Glyph.draw, Glyph.svg, Glyph.frame]: IconButton {
+        glyph: glyph;
+        label: ["Draw your own shape", "Import an SVG shape from a file", "Import a PNG frame from a file"][j];
+        on: State.shape == j + 5;
+        clicked => { State.pick-shape(j + 5); }
+    }
+}
+
+export component SizeSlider inherits Slider {
+    label: "Camera size";
+    minimum: 0.1;
+    maximum: 0.6;
+    step: 0.02;
+    value: State.camera-size;
+    changed(size) => {
+        State.camera-size = size;
+        State.edited(Field.camera-size);
+    }
+}
+
+component Choice inherits Button {
+    in property <bool> on;
+    kind: on ? 1 : 0;
+    accessible-checkable: true;
+    accessible-checked: on;
+}
+
+// Under the stage while the camera is on: the way in, and what it opens in place of the rows below it.
+export component Customize inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        height: 32px;
+        spacing: 8px;
+        Pressable {
+            height: 32px;
+            horizontal-stretch: 0;
+            radius: 16px;
+            background: self.pressed || self.hovered ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Customize camera";
+            accessible-expandable: true;
+            accessible-expanded: State.strip-open;
+            clicked => { State.strip-open = !State.strip-open; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 6px;
+                Icon { glyph: Glyph.pencil; size: 16px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
+                Text { text: "Customize camera"; color: Theme.ink; font-size: 13px; vertical-alignment: center; accessible-role: none; }
+                Icon { glyph: State.strip-open ? Glyph.chevron-up : Glyph.chevron; size: 12px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
+            }
+        }
+        // Once, until it was done or dismissed. Beside the button, so that the window is no taller for it.
+        if State.camera-hint && State.bubble-visible && !State.strip-open: Text {
+            text: "Or click it in the preview. Drag to move it, scroll to resize it.";
+            color: Theme.ink-soft;
+            font-size: 12px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        if State.camera-hint && State.bubble-visible && !State.strip-open: IconButton {
+            glyph: Glyph.close;
+            label: "Dismiss the hint";
+            size: 28px;
+            cross-axis-self-alignment: center;
+            clicked => {
+                State.camera-hint = false;
+                State.edited(Field.camera-hint);
+            }
+        }
+        if State.strip-open || !State.camera-hint || !State.bubble-visible: Rectangle { horizontal-stretch: 1; }
+        if State.strip-open: Button { text: "Done"; accessible-label: "Done customizing the camera"; height: 32px; radius: 16px; clicked => { State.strip-open = false; } }
+    }
+    if State.strip-open: VerticalLayout {
+        spacing: 12px;
+        Shapes { }
+        HorizontalLayout {
+            spacing: 12px;
+            padding-left: 12px;
+            padding-right: 12px;
+            Text { text: "Size"; color: Theme.ink; vertical-alignment: center; accessible-role: none; }
+            SizeSlider { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Choice { horizontal-stretch: 1; text: "Border"; on: State.border; clicked => { State.border = !State.border; State.edited(Field.border); } }
+            Choice { horizontal-stretch: 1; text: "Shadow"; on: State.shadow; clicked => { State.shadow = !State.shadow; State.edited(Field.shadow); } }
+            Choice { horizontal-stretch: 1; text: "Mirror"; on: State.mirror; clicked => { State.mirror = !State.mirror; State.edited(Field.mirror); } }
+            Button {
+                horizontal-stretch: 1;
+                text: "More";
+                accessible-label: "More camera settings";
+                clicked => {
+                    State.settings-from = Page.home;
+                    State.settings-at-camera = true;
+                    State.page = Page.settings;
+                }
+            }
+        }
+    }
+}

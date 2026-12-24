@@ -366,11 +366,18 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
 
+## Session 2026-12-25 (1.1.0)
+- Usability after the owner's own use of 1.0.0: "Customize camera", a window picker with pictures, a camera shadow, settings in plain words.
+- The first click or drag on the camera in the preview was lost: a Slint FocusScope over a TouchArea keeps the first press for itself. The
+  same held for the shortcut buttons in Settings. `focus-on-click: false` and an explicit `focus()` fix it; the interface test clicks once.
+- On X11 the window manager's frame has the picture of a window, not the window itself, once the desktop is composited.
+- Checked in the real app without anybody's screen: Xvfb with openbox, and a Windows desktop made with CreateDesktop.
+
 ## Session 2026-12-24 (1.0.0)
 - Scope frozen by the owner; 1.0.0 prepared on branch `v1`, merged into dev (PR #9) and main (PR #7), tag `v1.0.0`.
 - Privacy fixes: muted sound is dropped by the time it was captured, a camera hidden during the countdown stays out, and a
   window on X11 is recorded from its own picture. CHANGELOG.md has the user's view, the security advisory the affected versions.
-- Results against v0.1.3 and the 0.1.4 candidate: research/v1-comparison.md. Later work: BACKLOG.md, "After 1.0.0".
+- Results against v0.1.3 and the 0.1.4 candidate: research/v1-comparison.md. Later work: BACKLOG.md, "Left open".
 
 ## Session 2026-12-23 (recording memory, on dev)
 - The camera's YUY2 picture was copied to full-size planes before scaling (1.8 MB at 720p). It is now resampled straight
