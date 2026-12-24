@@ -84,6 +84,7 @@ pub struct App {
     result: RefCell<Option<Done>>,
     /// Threads that are writing a file.
     saves: RefCell<Vec<std::thread::JoinHandle<()>>>,
+    shrinking: std::sync::Arc<result::Shrinking>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
     meter: RefCell<Option<meter::Meter>>,
@@ -139,6 +140,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         area: RefCell::default(),
         result: RefCell::default(),
         saves: RefCell::default(),
+        shrinking: Default::default(),
         sketch: RefCell::default(),
         stage: RefCell::default(),
         meter: RefCell::new(None),
@@ -481,7 +483,7 @@ impl App {
 
     fn restyled(&self) {
         let layout = self.settings.borrow().layout.clone();
-        self.recording.borrow().layout(&layout);
+        self.recording.borrow().layout.set(layout.clone());
         self.devices.borrow().preview_layout(&layout);
         self.push_look();
         self.mark_stage_dirty();

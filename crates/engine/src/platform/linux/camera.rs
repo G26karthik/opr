@@ -4,8 +4,8 @@
 use crate::{
     Error, Result,
     frame::{PixelFormat, Yuv},
-    platform::Device,
-    video::{Camera, CameraFrame, Latest, free_frame},
+    platform::{Device, now},
+    video::{Camera, CameraFrame, Latest, capture_time, free_frame},
 };
 use std::{
     cmp::Reverse,
@@ -20,7 +20,7 @@ use std::{
 };
 use v4l::{
     Device as V4l, FourCC,
-    buffer::Type,
+    buffer::{Flags, Type},
     framesize::FrameSizeEnum,
     io::{mmap::Stream, traits::CaptureStream},
     video::Capture,
@@ -155,6 +155,9 @@ impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
         self.latest.get()
     }
+    fn delay(&self) -> Option<i64> {
+        self.latest.delay()
+    }
 }
 
 impl Drop for Webcam {
@@ -182,14 +185,19 @@ fn run(path: &str, latest: &Latest, stop: &AtomicBool, ready: &mpsc::Sender<Resu
         Err(e) => return drop(ready.send(Err(e))),
     };
     let _ = ready.send(Ok(()));
-    let mut pool = Vec::new();
+    let (mut pool, mut last) = (Vec::new(), 0);
     while !stop.load(Relaxed) {
         let lost = match stream.next() {
             Ok((data, meta)) => {
+                // CLOCK_MONOTONIC is `now()`; a driver that stamps with another clock, or none, is not believed.
+                let t = meta.timestamp;
+                let device =
+                    meta.flags.contains(Flags::TIMESTAMP_MONOTONIC).then(|| t.sec * 1_000_000_000 + t.usec * 1000);
+                let at = capture_time(device, now(), &mut last);
                 let data = &data[..(meta.bytesused as usize).min(data.len())];
                 // A corrupt picture is skipped; the next one follows within a frame time.
                 let (w, h, stride) = (format.width, format.height, format.stride as usize);
-                if let Some(frame) = picture(&mut pool, kind, color(&format), data, w, h, stride) {
+                if let Some(frame) = picture(&mut pool, kind, (color(&format), at), data, w, h, stride) {
                     latest.publish(frame);
                 }
                 false
@@ -246,7 +254,7 @@ fn color(format: &v4l::Format) -> Yuv {
 fn picture(
     pool: &mut Vec<Arc<CameraFrame>>,
     kind: Kind,
-    color: Yuv,
+    (color, at): (Yuv, i64),
     data: &[u8],
     w: u32,
     h: u32,
@@ -264,12 +272,13 @@ fn picture(
             let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
             frame.data.resize(decoder.output_buffer_size()?, 0);
             decoder.decode_into(&mut frame.data).ok()?;
+            frame.at = at;
             return Some(slot.clone());
         }
     };
     let slot = free_frame(pool, format, w, h, stride);
     let frame = Arc::get_mut(slot).expect("free_frame returns a frame nobody else holds");
-    frame.color = color;
+    (frame.at, frame.color) = (at, color);
     frame.data.clear();
     frame.data.extend_from_slice(data);
     Some(slot.clone())
@@ -348,15 +357,15 @@ mod tests {
             .unwrap()
             .stdout;
         let mut pool = Vec::new();
-        let frame = picture(&mut pool, Kind::Mjpeg, Yuv::default(), &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
+        let frame = picture(&mut pool, Kind::Mjpeg, (Yuv::default(), 0), &jpeg, 0, 0, 0).expect("a valid JPEG decodes");
         assert_eq!((frame.format, frame.w, frame.h, frame.stride), (PixelFormat::Bgra, 64, 48, 256));
         let pixel = &frame.data[(24 * 64 + 32) * 4..][..4];
         assert!(pixel[0].abs_diff(0xe0) < 8 && pixel[1].abs_diff(0x60) < 8 && pixel[2].abs_diff(0x20) < 8, "{pixel:?}");
-        assert!(picture(&mut pool, Kind::Mjpeg, Yuv::default(), b"not a jpeg", 0, 0, 0).is_none());
+        assert!(picture(&mut pool, Kind::Mjpeg, (Yuv::default(), 0), b"not a jpeg", 0, 0, 0).is_none());
         // A second picture lands in the frame the first one left behind.
         let first = frame.data.as_ptr();
         drop(frame);
-        let again = picture(&mut pool, Kind::Mjpeg, Yuv::default(), &jpeg, 0, 0, 0).unwrap();
+        let again = picture(&mut pool, Kind::Mjpeg, (Yuv::default(), 0), &jpeg, 0, 0, 0).unwrap();
         assert_eq!((again.data.as_ptr(), pool.len()), (first, 1));
     }
 
@@ -364,17 +373,17 @@ mod tests {
     fn raw_pictures_reuse_frames_that_nobody_holds() {
         let mut pool = Vec::new();
         let (a, b) = ([1u8; 8], [2u8; 8]);
-        let first = picture(&mut pool, Kind::Yuyv, Yuv::default(), &a, 2, 2, 4).unwrap();
+        let first = picture(&mut pool, Kind::Yuyv, (Yuv::default(), 0), &a, 2, 2, 4).unwrap();
         let kept = first.data.as_ptr();
         // A frame a reader still holds is not overwritten.
-        let second = picture(&mut pool, Kind::Yuyv, Yuv::default(), &b, 2, 2, 4).unwrap();
+        let second = picture(&mut pool, Kind::Yuyv, (Yuv::default(), 0), &b, 2, 2, 4).unwrap();
         assert_eq!((first.data.as_slice(), second.data.as_slice(), pool.len()), (&a[..], &b[..], 2));
         drop((first, second));
-        let third = picture(&mut pool, Kind::Yuyv, Yuv::default(), &b[..6], 2, 2, 4).unwrap();
+        let third = picture(&mut pool, Kind::Yuyv, (Yuv::default(), 0), &b[..6], 2, 2, 4).unwrap();
         assert_eq!((third.data.as_slice(), pool.len()), (&b[..6], 2));
         assert_eq!(third.data.as_ptr(), kept);
         // A new shape starts a new pool.
-        picture(&mut pool, Kind::Nv12, Yuv::default(), &a, 4, 1, 4).unwrap();
+        picture(&mut pool, Kind::Nv12, (Yuv::default(), 0), &a, 4, 1, 4).unwrap();
         assert_eq!(pool.len(), 1);
     }
 }

@@ -10,7 +10,7 @@ resolver = "3"
 parley = { path = "vendor/parley" }
 
 [workspace.package]
-version = "0.1.4"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -79,3 +79,58 @@ opt-level = 3
 
 [profile.release.package.crc32fast]
 opt-level = 3
+
+# The Linux release is built with CARGO_PROFILE_RELEASE_OPT_LEVEL=z (.github/workflows/release.yml); these keep
+# the crates that draw the interface at "s" there, the default everywhere else. image is here because it
+# also instantiates zune-jpeg's generic decoder: with image at "z" the decoder of MJPEG webcams was built differently.
+# docs/research/appimage-size.md.
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.i-slint-renderer-software]
+opt-level = "s"
+
+[profile.release.package."tiny-skia@0.11.4"]
+opt-level = "s"
+
+[profile.release.package."tiny-skia-path@0.11.4"]
+opt-level = "s"
+
+[profile.release.package."tiny-skia-path@0.12.0"]
+opt-level = "s"
+
+[profile.release.package.zeno]
+opt-level = "s"
+
+[profile.release.package.swash]
+opt-level = "s"
+
+[profile.release.package.skrifa]
+opt-level = "s"
+
+[profile.release.package.read-fonts]
+opt-level = "s"
+
+[profile.release.package.harfrust]
+opt-level = "s"
+
+[profile.release.package.parley]
+opt-level = "s"
+
+[profile.release.package.parley_engine]
+opt-level = "s"
+
+[profile.release.package.softbuffer]
+opt-level = "s"
+
+[profile.release.package.lyon_path]
+opt-level = "s"
+
+[profile.release.package.lyon_geom]
+opt-level = "s"
+
+[profile.release.package.lyon_algorithms]
+opt-level = "s"
+
+[profile.release.package.resvg]
+opt-level = "s"

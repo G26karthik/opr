@@ -10,6 +10,8 @@ pub struct Timeline {
     ends: Vec<i64>,
     /// Latest host time passed to `advance`.
     seen: i64,
+    /// Latest time of the clock that counts sleep.
+    seen_uptime: i64,
 }
 
 /// Host and media times are nanoseconds.
@@ -17,8 +19,9 @@ pub const SECOND: i64 = 1_000_000_000;
 const MAX_JUMP: i64 = 5 * SECOND;
 
 impl Timeline {
-    pub fn start(host: i64) -> Self {
-        Self { spans: vec![(host, 0)], ends: Vec::new(), seen: host }
+    /// `uptime` is `platform::uptime()` at `host`.
+    pub fn start(host: i64, uptime: i64) -> Self {
+        Self { spans: vec![(host, 0)], ends: Vec::new(), seen: host, seen_uptime: uptime }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -39,15 +42,17 @@ impl Timeline {
         }
     }
 
-    /// Every thread calls this with the current time before using the timeline. A jump means the
+    /// Every thread calls this with the current time, on both clocks, before using the timeline. A jump of
+    /// `uptime` means the
     /// computer slept (or the process was frozen); the recording is then paused from before the gap, until it is
     /// resumed. True if this call did that.
-    pub fn advance(&mut self, now: i64) -> bool {
-        let slept = now - self.seen > MAX_JUMP && !self.is_paused();
+    pub fn advance(&mut self, now: i64, uptime: i64) -> bool {
+        let slept = uptime - self.seen_uptime > MAX_JUMP && !self.is_paused();
         if slept {
             self.pause(self.seen);
         }
         self.seen = self.seen.max(now);
+        self.seen_uptime = self.seen_uptime.max(uptime);
         slept
     }
 
@@ -75,10 +80,10 @@ mod tests {
     #[test]
     fn system_sleep_becomes_a_pause() {
         let s = 1_000_000_000;
-        let mut t = Timeline::start(0);
-        t.advance(4 * s);
-        t.advance(3000 * s);
-        t.advance(3001 * s);
+        let mut t = Timeline::start(0, 0);
+        t.advance(4 * s, 4 * s);
+        t.advance(3000 * s, 3000 * s);
+        t.advance(3001 * s, 3001 * s);
         assert!(t.is_paused(), "waking up does not resume by itself");
         assert_eq!(t.duration(3001 * s), 4 * s);
         assert_eq!(t.media_time(1000 * s), None);
@@ -87,9 +92,22 @@ mod tests {
         assert_eq!(t.duration(3002 * s), 5 * s);
     }
 
+    /// Linux and macOS: the host clock stands still while the computer sleeps.
+    #[test]
+    fn a_sleep_that_the_host_clock_does_not_count_becomes_a_pause() {
+        let s = SECOND;
+        let mut t = Timeline::start(0, 100 * s);
+        assert!(!t.advance(4 * s, 104 * s), "a clock that began earlier is no sleep");
+        assert!(t.advance(4 * s + 1, 3000 * s));
+        assert!(t.is_paused());
+        assert_eq!(t.duration(5 * s), 4 * s);
+        t.resume(5 * s);
+        assert!(!t.advance(6 * s, 3002 * s));
+    }
+
     #[test]
     fn pauses_are_cut_out_even_for_late_samples() {
-        let mut t = Timeline::start(100);
+        let mut t = Timeline::start(100, 100);
         assert_eq!(t.media_time(99), None);
         assert_eq!(t.media_time(150), Some(50));
         t.pause(200);

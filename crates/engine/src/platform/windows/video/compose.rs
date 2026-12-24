@@ -73,11 +73,10 @@ fn view(dev: &ID3D11Device, tex: &ID3D11Texture2D, format: DXGI_FORMAT) -> Resul
 
 impl Target {
     /// `init` is an NV12 picture to start with.
-    pub fn new(gpu: &Gpu, size: (u32, u32), init: Option<&[u8]>) -> Result<Self> {
-        let tex = texture(&gpu.dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, init)?;
+    pub fn new(dev: &ID3D11Device, size: (u32, u32), init: Option<&[u8]>) -> Result<Self> {
+        let tex = texture(dev, size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, init)?;
         // Y and UV are separate planes of one texture, rendered as R8 and R8G8.
-        let (luma, chroma) =
-            (view(&gpu.dev, &tex, DXGI_FORMAT_R8_UNORM)?, view(&gpu.dev, &tex, DXGI_FORMAT_R8G8_UNORM)?);
+        let (luma, chroma) = (view(dev, &tex, DXGI_FORMAT_R8_UNORM)?, view(dev, &tex, DXGI_FORMAT_R8G8_UNORM)?);
         Ok(Self { tex, luma, chroma })
     }
 }
@@ -556,7 +555,7 @@ mod tests {
     ) -> (Vec<u8>, Vec<u8>) {
         let gpu = Gpu::warp().expect("WARP exists on every Windows");
         let screen = screen(&gpu, size, pixels, origin, part);
-        let target = Target::new(&gpu, out, None).expect("WARP renders to NV12");
+        let target = Target::new(&gpu.dev, out, None).expect("WARP renders to NV12");
         let mut composer = Composer::new(&gpu, out).unwrap();
         composer.set_view(view);
         composer.render(&screen, true, layers, &target).unwrap();
@@ -605,7 +604,7 @@ mod tests {
         // The scene is a full size texture; a recording that never scales or shows a layer never needs it.
         let (gpu, out) = (Gpu::warp().unwrap(), (64, 36));
         let blank = screen(&gpu, Screen::BLANK, &solid(1, 1, [0, 0, 0]), (0, 0), Screen::BLANK);
-        let target = Target::new(&gpu, out, None).unwrap();
+        let target = Target::new(&gpu.dev, out, None).unwrap();
         let mut composer = Composer::new(&gpu, out).unwrap();
         composer.render(&blank, true, &[], &target).unwrap();
         assert!(composer.scene.is_none());
@@ -629,7 +628,7 @@ mod tests {
         let orange = [0u8, 64, 128, 128];
         let image = Image { w: lw, h: lh, data: orange.repeat((lw * lh) as usize) };
         let layer = Layer { image: Arc::new(image), x: lx, y: ly };
-        let target = Target::new(&gpu, out, None).unwrap();
+        let target = Target::new(&gpu.dev, out, None).unwrap();
         let mut composer = Composer::new(&gpu, out).unwrap();
         composer.render(&screen(&gpu, out, &pixels, (0, 0), out), true, &[layer], &target).unwrap();
         assert!(composer.scene.is_none());

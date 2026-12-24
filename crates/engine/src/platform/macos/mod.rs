@@ -33,6 +33,14 @@ unsafe impl<T> Send for Unchecked<T> {}
 // SAFETY: see the type's documentation.
 unsafe impl<T> Sync for Unchecked<T> {}
 
+/// Like [now], but counting the time the computer slept (mach_continuous_time). The host clock does not.
+pub fn uptime() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: fills the timespec passed; this clock always exists.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut t) };
+    t.tv_sec * 1_000_000_000 + t.tv_nsec
+}
+
 /// The host clock in nanoseconds: the clock that Core Media stamps ScreenCaptureKit and AVFoundation samples with.
 pub fn now() -> i64 {
     // SAFETY: plain Core Media calls on the singleton host clock.

@@ -74,6 +74,9 @@ pub struct Scheduler {
     easy_steps: f64,
     now: i64,
     last_change: i64,
+    /// Whether the last two screen changes followed each other within a frame and a half: a video at the recording's
+    /// rate, or close to it.
+    moving: bool,
     /// Whether the newest frame's bits count toward the debts.
     counted: bool,
     last_frame: Option<i64>,
@@ -110,6 +113,7 @@ impl Scheduler {
             easy_steps,
             now: 0,
             last_change: 0,
+            moving: false,
             counted: true,
             last_frame: None,
             last_key: 0,
@@ -152,8 +156,13 @@ impl Scheduler {
         self.camera_debt = (self.camera_debt - self.cap * seconds).max(0.0);
         self.now = now;
         if screen.is_some() {
+            self.moving = self.last_frame.is_some() && now - self.last_change < self.step * 3 / 2;
             self.last_change = now;
         }
+        // Encoded alone, a camera picture would take the frame of the screen picture that is on its way, and that
+        // one would then share the next frame with its successor. It goes along instead, unless the screen has
+        // missed two frames.
+        let camera = camera && !(screen.is_none() && self.moving && now - self.last_change < 2 * self.step);
         let small = screen.is_some_and(|c| c.area < SMALL);
         let key = self.last_frame.is_none() || self.gop >= self.max_gop || now - self.last_key >= MAX_GOP;
         let settled = now - self.last_change >= SETTLE;
@@ -403,6 +412,31 @@ mod tests {
             assert!((part - share).abs() < 0.01, "{distance}: {part}");
             let gaps: Vec<_> = recorded.windows(2).map(|w| w[1] - w[0]).collect();
             assert!(gaps.iter().all(|g| (15_000..50_000).contains(g)), "{distance}: {:?}", gaps.iter().max());
+        }
+    }
+
+    #[test]
+    fn a_camera_picture_does_not_take_the_frame_of_a_screen_picture_on_its_way() {
+        // A 60 fps video in a 60 fps recording. Its next picture is a few ms late and the camera's arrives first:
+        // encoded alone, it would take that frame, and the next two screen pictures would share one.
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 60);
+        for i in 0..3 {
+            assert!(s.tick(i * 16_666_667, Some(Change::WHOLE), false).is_some());
+        }
+        assert!(s.tick(52 * MS, None, true).is_none(), "the screen is in motion: its picture is waited for");
+        assert!(s.tick(55 * MS, Some(Change::WHOLE), true).is_some(), "both go together");
+        // The video stops: the camera goes on alone two frames later.
+        assert!(s.tick(89 * MS, None, true).is_some());
+        assert!(s.tick(106 * MS, None, true).is_some());
+    }
+
+    #[test]
+    fn a_camera_still_gets_its_frames_between_those_of_a_slower_screen() {
+        // A 30 fps video and a camera half a picture apart on a 60 fps output: both at every picture.
+        let mut s = Scheduler::new(Quality::Automatic, (1920, 1080), 60);
+        for i in 0..60 {
+            let screen = (i % 2 == 0).then_some(Change::WHOLE);
+            assert!(s.tick(i * 16_666_667, screen, i % 2 == 1).is_some(), "{i}");
         }
     }
 

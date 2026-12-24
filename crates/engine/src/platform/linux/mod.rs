@@ -16,18 +16,26 @@ pub use opus::aac_encoder;
 pub use portal::{bind_shortcuts, keep_portal_choice};
 pub use x11::copy_file;
 
-use super::{Display, Source, VideoRequest, Window, openh264::OpenH264};
+#[cfg(test)]
+pub(super) use super::nal_types;
+use super::{Display, Source, VideoRequest, Window, blank_key_frame_is_valid, openh264::OpenH264};
 use crate::{
     Error, Result,
-    frame::{FrameView, Image, Nv12, Rect},
+    frame::{FrameView, Image, Rect},
     soft::SoftwarePath,
-    video::{CpuCapture, FrameHint, Nv12Encoder, VideoPath, output_size, seen_scale},
+    video::{CpuCapture, Nv12Encoder, VideoPath, output_size, seen_scale},
 };
 use ashpd::zbus;
 use std::{
     sync::mpsc::{Sender, channel},
     thread,
 };
+
+/// Like [now], but counting the time the computer slept: CLOCK_BOOTTIME in nanoseconds.
+pub fn uptime() -> i64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    t.tv_sec * 1_000_000_000 + t.tv_nsec as i64
+}
 
 /// CLOCK_MONOTONIC in nanoseconds, the clock behind `std::time::Instant` and PulseAudio stream times.
 pub fn now() -> i64 {
@@ -138,25 +146,6 @@ impl CpuCapture for Screen {
     }
 }
 
-/// The NAL unit types of an Annex B stream, in order.
-pub(super) fn nal_types(data: &[u8]) -> Vec<u8> {
-    data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect()
-}
-
-/// Encodes one blank key frame and says whether it came out as the one packet the MP4 writer needs
-/// (SPS, PPS, IDR slice), so a driver that opens but emits something else falls back instead of
-/// corrupting a recording. The caller resets the encoder's own state.
-fn blank_key_frame_is_valid(encoder: &mut impl Nv12Encoder, w: u32, h: u32) -> Result<bool> {
-    let mut packets = Vec::new();
-    encoder.encode(&Nv12::new(w, h), -1, FrameHint { key: true, qp: 26, camera: 0 }, &mut |p| {
-        packets.push(p);
-        Ok(())
-    })?;
-    Ok(packets.len() == 1
-        && packets[0].key
-        && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3)
-}
-
 /// Capture and conversion on the video thread; encoding on the hardware through VA-API, then NVENC,
 /// when one proves itself in its `new`, OpenH264 otherwise (and always for a software request).
 pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
@@ -221,6 +210,7 @@ mod tests {
         mp4::{Mp4Writer, VideoTrack},
         platform::{Quality, Source},
         testing::tool,
+        video::FrameHint,
     };
     use std::{process::Command, thread::sleep, time::Duration};
 

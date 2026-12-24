@@ -40,7 +40,7 @@ bzip2-rs = { version = "0.1", default-features = false }
 # VA-API, NVENC and Opus through system libraries loaded at run time (no linked codec).
 libloading = "0.8"
 # X11 capture without unsafe code: memfd + XShm, XDamage dirty rectangles, XFixes cursor.
-x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr"] }
+x11rb = { version = "0.13", features = ["shm", "composite", "damage", "xfixes", "randr"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
@@ -77,6 +77,8 @@ objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# NVENC on a second graphics adapter, loaded at run time (platform/linux/nvenc.rs).
+libloading = "0.8"
 windows = { version = "0.101", features = [
     "Foundation_Metadata",
     "Graphics_Capture",

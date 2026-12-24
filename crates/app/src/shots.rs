@@ -283,7 +283,11 @@ fn every_view_renders() {
         st.set_settings_scroll(0.0);
 
         st.set_page(Page::Result);
+        st.set_smaller(Rc::new(slint::VecModel::from(vec![10, 25, 50])).into());
         shoot("saved", 1.0);
+        st.set_shrinking("Making a 25 MB copy\u{2026} 40 %".into());
+        shoot("saved-shrinking", 1.0);
+        st.set_shrinking("".into());
         st.set_copied(true);
         shoot("saved-copied", 1.0);
         st.set_copied(false);

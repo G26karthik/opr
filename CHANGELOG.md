@@ -1,8 +1,44 @@
 # Changelog
 
-Notable changes per release. Releases are betas and the builds are not code-signed.
+Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
+so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## Unreleased
+## 1.0.0 (2026-12-24)
+
+Privacy fixes, recommended for everyone who uses the microphone's mute button or records windows on Linux:
+
+- Nothing said while the microphone is muted is recorded any more. In all earlier versions about the last fifth of a second
+  before it was switched on again came along. For a tenth of a second after switching it on (a fifth on Linux) sound
+  is still left out, because some devices report it late.
+- A camera hidden during the countdown is in no picture of the recording. Until now it was recorded although OPR showed it as
+  hidden.
+- Linux, X11: recording a window records that window alone. Until now everything that lay over it was in the recording too.
+  Menus and dialogs that are windows of their own are therefore no longer in it either.
+
+These affect 0.1.0 and 0.1.2, the two versions published before this one (the Linux one 0.1.2, the first with Linux files). Nothing
+was sent anywhere: the sound and pictures are only in the recordings on your computer, and wherever you shared them. What to check in older recordings is in the
+[security advisory](https://github.com/G26karthik/opr/security/advisories).
+
+New and better:
+
+- Windows: a video with 60 pictures a second recorded at 30 frames moves evenly; every second picture is taken.
+- Windows: the result page can save a smaller copy of at most 10, 25 or 50 MB for sharing. The recording stays as
+  it is (docs/research/smaller-copy.md). Making one takes about 200 MB of memory; fast video at 10 MB is small and coarse.
+- 60 frames a second: a camera picture no longer takes the place of a screen picture, pictures that Windows delivers in pairs
+  are both kept, and the software encoder has a thread of its own (up to 12 MB more memory there).
+- Sound and picture: camera pictures carry the time they were taken, and all sound is written later by one value per
+  recording that evens out the lag of screen and camera. With a slow camera, clicks can trail the screen by up to about 90 ms.
+- A separate camera file needs far less memory on AMD graphics (278 -> 155 MB peak, 135 -> 35 MB after Stop).
+- Every recording that still needs repair is remembered, also after a second crash, a new recording or a new name; repair no
+  longer cuts off footage after a damaged part; a failed final write still shows the files.
+- A graphics driver that hangs no longer ends the video: it goes on in a new file.
+- Windows: when the display's graphics chip cannot encode, or fails twice in quick succession, another chip's hardware
+  encoder takes over before the processor does (on a laptop with an NVIDIA chip beside the display's chip: NVENC).
+- Linux and macOS: a recording pauses when the computer sleeps, and a second copy of OPR does not start.
+- A still screen wakes the processor about 40 to 50 % less often on Windows.
+- Linux AppImage: about 0.2 MB smaller (the interface is compiled for size, recording is not).
+
+Planned for 0.1.4 and part of this release:
 
 - Window recording no longer fails on the first press: the Record button says "Finding windows..." until the list
   is there, no window is chosen for you, and Record opens the picker while none is chosen. The window you picked is

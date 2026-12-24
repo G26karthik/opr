@@ -392,6 +392,9 @@ mod tests {
 
     #[test]
     fn screenshot_is_the_size_of_the_display_and_opaque() {
+        if !crate::platform::real_devices() {
+            return eprintln!("skipped: a picture of this display needs OPR_TEST_DEVICES=1");
+        }
         let display = &displays().unwrap()[0];
         let image = screenshot(&display.id).unwrap();
         assert_eq!((image.w, image.h), (display.rect.w, display.rect.h));

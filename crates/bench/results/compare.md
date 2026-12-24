@@ -11,6 +11,9 @@ Medians of 3 runs of 20 s. Motion scrolls at 60 paints/s for 15 s, then plays 30
 'harness alone' draws, makes the camera pictures and reads the fake audio with no Recorder.
 Build f9ca8c232c92d95961928c35c06a3f0b712debaf, binary 424ba1e2e900189c.
 
+**The motion rows below are superseded** (both rates): their GDI source did not deliver 60 pictures a second, and
+their lost counts at 30 fps predate a classifier fix. See docs/research/frame-delivery.md.
+
 | scene | requested_fps | side | encoder | output_size | quality | runs | source_fps | effective_fps | stream_frames | kbit_s | dropped | lost_pressure | lost_unexplained | missed_cadence | stale_repeats | judder | pts_err_median_ms | pts_err_p95_ms | cpu_percent_of_one_core | cpu_total_percent | private_median_mb | ws_median_mb | dxgi_peak_mb |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | code | 30 | harness alone | - | - | - | 3 | - | - | - | - | - | - | - | - | - | - | - | - | - | 15.8 | 30.0 | 41.0 | 0.0 |

@@ -1,6 +1,11 @@
 //! Direct3D 11 devices, and which adapter and monitor show a display or a window.
 
+use super::routes::Adapter;
 use crate::{Error, Result};
+use std::sync::{
+    Arc, Mutex, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, LUID},
@@ -31,9 +36,36 @@ pub(super) struct Gpu {
     pub vendor: u32,
     /// `None` for WARP, the CPU renderer.
     pub luid: Option<LUID>,
+    /// An encoder on this device stopped responding: whoever opens next needs another device.
+    pub stalled: Arc<AtomicBool>,
 }
 
+// SAFETY: a Direct3D 11 device is free-threaded, and `create` turns on the lock that serializes the calls on its
+// immediate context. Threads that share one may only copy and upload on it; the pipeline state is the screen's.
+unsafe impl Send for Gpu {}
+unsafe impl Sync for Gpu {}
+
 impl Gpu {
+    /// The device on `adapter` that is in use, else a new one. The screen and the camera's own file encode on one
+    /// device: a second one cost about 25 MB while recording (docs/research/memory-camera-audio.md).
+    pub fn shared(adapter: &IDXGIAdapter1) -> Result<Arc<Self>> {
+        static SHARED: Mutex<Vec<(LUID, Weak<Gpu>)>> = Mutex::new(Vec::new());
+        let desc = unsafe { adapter.GetDesc1() }.map_err(fail("Reading the graphics adapter"))?;
+        // Held while the device is made, so that two threads opening at once get the same one.
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.retain(|(_, gpu)| gpu.strong_count() > 0);
+        let found = shared.iter().find(|(luid, _)| *luid == desc.AdapterLuid).and_then(|(_, gpu)| gpu.upgrade());
+        // A removed device (driver update or reset) stays removed, and a stalled one stalled: make a new one.
+        let works = |g: &Arc<Self>| !g.stalled.load(Relaxed) && unsafe { g.dev.GetDeviceRemovedReason() }.is_ok();
+        if let Some(gpu) = found.filter(works) {
+            return Ok(gpu);
+        }
+        let gpu = Arc::new(Self::on(adapter)?);
+        shared.retain(|(luid, _)| *luid != desc.AdapterLuid);
+        shared.push((desc.AdapterLuid, Arc::downgrade(&gpu)));
+        Ok(gpu)
+    }
+
     pub fn on(adapter: &IDXGIAdapter1) -> Result<Self> {
         let err = fail("Reading the graphics adapter");
         let desc = unsafe { adapter.GetDesc1() }.map_err(&err)?;
@@ -41,13 +73,20 @@ impl Gpu {
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let adapter = adapter.cast::<IDXGIAdapter>().map_err(err)?;
         let (dev, ctx) = create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN, flags)?;
-        Ok(Self { dev, ctx, name: wide(&desc.Description), vendor: desc.VendorId, luid: Some(desc.AdapterLuid) })
+        Ok(Self {
+            dev,
+            ctx,
+            name: wide(&desc.Description),
+            vendor: desc.VendorId,
+            luid: Some(desc.AdapterLuid),
+            stalled: Arc::default(),
+        })
     }
 
     /// WARP has no video support, so the device gets none.
     pub fn warp() -> Result<Self> {
         let (dev, ctx) = create(None, D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
-        Ok(Self { dev, ctx, name: "WARP".into(), vendor: 0, luid: None })
+        Ok(Self { dev, ctx, name: "WARP".into(), vendor: 0, luid: None, stalled: Arc::default() })
     }
 }
 
@@ -91,6 +130,32 @@ fn create(
     Ok((dev, ctx))
 }
 
+/// An adapter's LUID as one number.
+pub(super) fn id(luid: LUID) -> u64 {
+    u64::from(luid.HighPart as u32) << 32 | u64::from(luid.LowPart)
+}
+
+fn listed(factory: &IDXGIFactory1) -> impl Iterator<Item = IDXGIAdapter1> + '_ {
+    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+}
+
+fn factory() -> Result<IDXGIFactory1> {
+    // A new one each time: an old one does not learn of adapters that came or went.
+    unsafe { CreateDXGIFactory1() }.map_err(fail("Listing the graphics adapters"))
+}
+
+/// Every adapter there is, with a display or without one.
+pub(super) fn adapters() -> Result<Vec<(Adapter, IDXGIAdapter1)>> {
+    let factory = factory()?;
+    let described = listed(&factory).filter_map(|adapter| {
+        let d = unsafe { adapter.GetDesc1() }.ok()?;
+        let software = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+        let (luid, name) = (id(d.AdapterLuid), wide(&d.Description));
+        Some((Adapter { luid, vendor: d.VendorId, model: d.DeviceId, software, name }, adapter))
+    });
+    Ok(described.collect())
+}
+
 /// A monitor and the adapter that drives it.
 pub(super) struct Output {
     pub adapter: IDXGIAdapter1,
@@ -101,9 +166,9 @@ pub(super) struct Output {
 
 pub(super) fn outputs() -> Result<Vec<Output>> {
     let fail = fail("Listing the displays");
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(&fail)?;
+    let factory = factory()?;
     let mut found = Vec::new();
-    for adapter in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
+    for adapter in listed(&factory) {
         for output in (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()) {
             let desc = unsafe { output.GetDesc() }.map_err(&fail)?;
             found.push(Output { adapter: adapter.clone(), monitor: desc.Monitor, name: wide(&desc.DeviceName) });

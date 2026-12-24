@@ -160,14 +160,13 @@ const MIN_STRETCH: usize = 64;
 const MAX_BUFFER: i64 = 5 * RATE as i64;
 /// Where the soft limiter starts to act.
 const KNEE: f32 = 0.8;
+/// Frames (5 ms) over which a microphone fades when it is switched off or on.
+const FADE: usize = RATE as usize / 200;
 
 struct Source {
     /// Interleaved samples, starting at frame `start`.
     buf: VecDeque<f32>,
     start: i64,
-    /// Gain at the start of the next pull, and the gain that pull ramps to.
-    from: f32,
-    to: f32,
 }
 
 impl Source {
@@ -218,7 +217,7 @@ impl Source {
 
 impl Mixer {
     pub fn new(sources: usize) -> Self {
-        let source = || Source { buf: VecDeque::new(), start: 0, from: 1.0, to: 1.0 };
+        let source = || Source { buf: VecDeque::new(), start: 0 };
         Self { sources: (0..sources).map(|_| source()).collect(), next: 0 }
     }
 
@@ -235,9 +234,11 @@ impl Mixer {
         self.sources[source].append(pos + late as i64, &samples);
     }
 
-    /// Linear gain per source; 0.0 mutes.
-    pub fn set_gain(&mut self, source: usize, gain: f32) {
-        self.sources[source].to = gain;
+    /// Fades out what a source has buffered last, so that it goes silent without a click.
+    pub fn fade_out(&mut self, source: usize) {
+        for (i, x) in self.sources[source].buf.iter_mut().rev().take(FADE * CHANNELS).enumerate() {
+            *x *= (i / CHANNELS) as f32 / FADE as f32;
+        }
     }
 
     /// Fills `out` with the next samples if they all lie before `until` (nanoseconds of media
@@ -256,14 +257,12 @@ impl Mixer {
             for (i, frame) in out_frames.iter_mut().enumerate() {
                 let idx = next + i as i64 - s.start;
                 if (0..s.frames()).contains(&idx) {
-                    let g = s.from + (s.to - s.from) * (i + 1) as f32 / frames as f32;
                     let k = idx as usize * CHANNELS;
                     for (c, y) in frame.iter_mut().enumerate() {
-                        *y += g * s.buf[k + c];
+                        *y += s.buf[k + c];
                     }
                 }
             }
-            s.from = s.to;
             s.drop_before(end);
         }
         for x in out.iter_mut() {
@@ -313,6 +312,11 @@ pub fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 
     };
     *next = Some(start + frames as i64 * SECOND / i64::from(RATE));
     start
+}
+
+/// `block` with its first frames faded in, for a microphone that was switched on.
+pub fn fade_in(block: &[f32]) -> Vec<f32> {
+    block.iter().enumerate().map(|(i, x)| x * ((i / CHANNELS) as f32 / FADE as f32).min(1.0)).collect()
 }
 
 /// Identity up to `KNEE`; above it the magnitude approaches 1.0 with a matching slope.
@@ -600,21 +604,23 @@ pub mod tests {
     }
 
     #[test]
-    fn mute_ramps_linearly_over_one_pull() {
+    fn switching_a_microphone_fades_over_5_ms() {
         let mut m = Mixer::new(1);
-        m.push(0, ns(0), &[0.5; 2000 * CHANNELS]);
-        let mut out = [0.0_f32; 480 * CHANNELS];
-        assert!(!m.pull(ns(479), &mut out));
-        assert!(m.pull(ns(480), &mut out));
-        m.set_gain(0, 0.0);
-        assert!(m.pull(ns(960), &mut out));
+        m.push(0, ns(0), &[0.5; 480 * CHANNELS]);
+        m.fade_out(0);
+        m.push(0, ns(1200), &fade_in(&[0.5; 480 * CHANNELS]));
+        let mut out = [0.0_f32; 1680 * CHANNELS];
+        assert!(m.pull(ns(1680), &mut out));
+        let want = |i: usize| match i {
+            0..240 => 0.5,
+            240..480 => 0.5 * (479 - i) as f32 / 240.0,
+            480..1200 => 0.0,
+            1200..1440 => 0.5 * (i - 1200) as f32 / 240.0,
+            _ => 0.5,
+        };
         for (i, f) in out.chunks(CHANNELS).enumerate() {
-            let want = 0.5 * (1.0 - (i as f32 + 1.0) / 480.0);
-            assert!((f[0] - want).abs() < 1e-6, "frame {i}: {} vs {want}", f[0]);
+            assert!((f[0] - want(i)).abs() < 1e-6 && f[0] == f[1], "frame {i}: {f:?} vs {}", want(i));
         }
-        assert_eq!(out[out.len() - 1], 0.0);
-        assert!(m.pull(ns(1440), &mut out));
-        assert!(out.iter().all(|&x| x == 0.0));
     }
 
     #[test]

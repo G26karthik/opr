@@ -17,12 +17,15 @@ pub use shell::{
     single_instance,
 };
 pub use sources::{displays, pointer, screenshot, source_rect, window_picture, windows};
-pub use video::{av1_available, camera_encoder, open_video};
+pub(crate) use video::software_encoder;
+pub use video::{Frames, Sound, av1_available, camera_encoder, open_video};
 
 use std::{
     cell::RefCell,
     path::Path,
-    sync::{Once, OnceLock},
+    sync::{Once, OnceLock, mpsc},
+    thread,
+    time::Duration,
 };
 use windows::{
     Win32::{
@@ -38,6 +41,11 @@ use windows::{
     },
     core::{HSTRING, w},
 };
+
+/// Like [now], but counting the time the computer slept, which QueryPerformanceCounter already does.
+pub fn uptime() -> i64 {
+    now()
+}
 
 /// QueryPerformanceCounter in nanoseconds, the clock WASAPI stamps its blocks with.
 pub fn now() -> i64 {
@@ -58,6 +66,23 @@ pub fn now() -> i64 {
 fn init_com() {
     static APARTMENT: Once = Once::new();
     APARTMENT.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
+}
+
+/// Drops what may hang in a graphics driver, on a thread of its own, and waits for that a moment: AMD's encoder, once
+/// it had stopped responding, did not come back from its release either. What hangs stays behind until the process ends.
+pub(crate) fn let_go<T: 'static>(held: T) {
+    struct Held<T>(T);
+    // SAFETY: `held` is a video path or an encoder that is owned whole. Every thread belongs to the multithreaded
+    // apartment, where their objects are free-threaded.
+    unsafe impl<T> Send for Held<T> {}
+    let held = Held(held);
+    let (done, released) = mpsc::channel();
+    let _ = thread::Builder::new().name("release".into()).spawn(move || {
+        let held = held;
+        drop(held);
+        let _ = done.send(());
+    });
+    let _ = released.recv_timeout(Duration::from_secs(2));
 }
 
 /// Loads the libraries the Media Foundation functions are delay-loaded from. Windows N editions lack them

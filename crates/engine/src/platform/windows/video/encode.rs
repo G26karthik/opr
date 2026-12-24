@@ -4,7 +4,7 @@
 use super::{
     capture::Screen,
     compose::Target,
-    device::{Gpu, fail},
+    device::{Gpu, fail, id},
     thumb::Reader,
 };
 use crate::{
@@ -20,13 +20,17 @@ use crate::{
 use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Foundation::{RECT, S_FALSE, S_OK},
-        Graphics::Direct3D11::ID3D11Texture2D,
+        Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D},
         Media::MediaFoundation::*,
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
@@ -36,8 +40,28 @@ use windows::{
     core::{GUID, HRESULT, Interface},
 };
 
-/// Textures that can be at the encoder at once, plus the one being drawn.
+/// Textures that can be at the encoder at once, plus the one being drawn. Three on AMD H.264 saves an NV12 picture
+/// (about 4 MB at 1080p, 14 MB at 4K) with no more dropped frames (docs/research/memory-camera-audio.md); an
+/// encoder that wants more inputs before its first output would stall, so unmeasured ones keep four.
+fn slots(vendor: u32, format: VideoCodec) -> usize {
+    if vendor == AMD && format == VideoCodec::H264 { 3 } else { SLOTS }
+}
 const SLOTS: usize = 4;
+/// An encoder that holds all of fewer than `SLOTS` textures for this long gets another.
+const HOLDING: Duration = Duration::from_millis(150);
+
+/// A texture to draw into, and the sample around it that goes to the encoder.
+fn slot(dev: &ID3D11Device, size: (u32, u32)) -> Result<(Target, IMFSample)> {
+    let err = fail("Starting the video encoder");
+    let target = Target::new(dev, size, None)?;
+    unsafe {
+        let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false).map_err(&err)?;
+        buffer.SetCurrentLength(size.0 * size.1 * 3 / 2).map_err(&err)?;
+        let sample = MFCreateSample().map_err(&err)?;
+        sample.AddBuffer(&buffer).map_err(&err)?;
+        Ok((target, sample))
+    }
+}
 /// The quantisers of the self-check in `test`: the scheduler's finest, and one well into its range under load.
 const FINE_QP: u8 = 16;
 const COARSE_QP: u8 = 40;
@@ -79,6 +103,10 @@ pub(super) struct Encoder {
     flight: VecDeque<(i64, Option<usize>)>,
     credits: u32,
     drained: bool,
+    /// It stopped responding: no call may wait for it again.
+    stalled: bool,
+    /// The same for everyone on its device (`Gpu::stalled`).
+    device_stalled: Option<Arc<AtomicBool>>,
     /// The encoder takes the quantiser per frame; otherwise a quality level stands in for it.
     cqp: bool,
     pub format: VideoCodec,
@@ -121,8 +149,7 @@ fn candidates(gpu: Option<&Gpu>, format: VideoCodec) -> Result<Vec<IMFActivate>>
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 1).map_err(&err)?;
             let attributes = attributes.expect("set on success");
-            let bytes = u64::from(luid.HighPart as u32) << 32 | u64::from(luid.LowPart);
-            attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &bytes.to_le_bytes()).map_err(&err)?;
+            attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &id(luid).to_le_bytes()).map_err(&err)?;
             let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
             MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&h264), &attributes, &mut found, &mut count)
         } else {
@@ -376,15 +403,10 @@ impl Encoder {
             // The pictures of `test`, which compares the sizes of two quantisers on them.
             // Copied from one texture that is then dropped: each texture created with initial data kept
             // about 1.2 MB of driver memory at 1080p (measured, 5 MB in all).
-            let seed = Target::new(gpu, size, Some(&busy(size).data))?;
-            for _ in 0..SLOTS {
-                let target = Target::new(gpu, size, None)?;
+            let seed = Target::new(&gpu.dev, size, Some(&busy(size).data))?;
+            for _ in 0..slots(gpu.vendor, format) {
+                let (target, sample) = slot(&gpu.dev, size)?;
                 unsafe { gpu.ctx.CopyResource(&target.tex, &seed.tex) };
-                let buffer =
-                    unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &target.tex, 0, false) }.map_err(&err)?;
-                unsafe { buffer.SetCurrentLength(size.0 * size.1 * 3 / 2) }.map_err(&err)?;
-                let sample = unsafe { MFCreateSample() }.map_err(&err)?;
-                unsafe { sample.AddBuffer(&buffer) }.map_err(&err)?;
                 targets.push(target);
                 samples.push(sample);
             }
@@ -401,6 +423,8 @@ impl Encoder {
             flight: VecDeque::new(),
             credits: 0,
             drained: false,
+            stalled: false,
+            device_stalled: gpu.map(|g| g.stalled.clone()),
             cqp,
             format,
             size,
@@ -419,17 +443,32 @@ impl Encoder {
         self.camera = camera;
     }
 
-    #[cfg(test)]
-    pub(super) fn codec(&self) -> &ICodecAPI {
-        &self.codec
-    }
-
     fn is_hardware(&self) -> bool {
         !self.targets.is_empty()
     }
 
+    /// Hands over the packets that are finished. A software encoder has none left between two pictures.
+    pub fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        if self.stalled { Ok(()) } else { self.pump(sink) }
+    }
+
     /// The texture to draw the next frame into. Waits while the encoder still holds all of them.
     pub fn acquire(&mut self, sink: PacketSink) -> Result<&Target> {
+        // One that wants a fourth picture before it returns the first would wait for ever: it gets one.
+        if self.free.is_empty() && self.targets.len() < SLOTS {
+            let begin = Instant::now();
+            while self.free.is_empty() && begin.elapsed() < HOLDING {
+                self.pump(&mut *sink)?;
+                thread::sleep(POLL);
+            }
+            if self.free.is_empty() {
+                let dev = unsafe { self.targets[0].tex.GetDevice() }.map_err(fail("Encoding video"))?;
+                let (target, sample) = slot(&dev, self.size)?;
+                self.free.push(self.targets.len());
+                self.targets.push(target);
+                self.samples.push(sample);
+            }
+        }
         self.wait_until(sink, |e| !e.free.is_empty())?;
         let slot = self.free.pop().expect("waited for a free slot");
         self.slot = Some(slot);
@@ -513,6 +552,9 @@ impl Encoder {
     }
 
     pub fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        if self.stalled {
+            return Ok(()); // reported when it happened
+        }
         unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }.map_err(fail("Finishing the video"))?;
         if self.events.is_some() {
             self.wait_until(sink, |e| e.drained)
@@ -530,6 +572,10 @@ impl Encoder {
                 return Ok(());
             }
             if start.elapsed() > STALL {
+                self.stalled = true;
+                if let Some(device) = &self.device_stalled {
+                    device.store(true, Relaxed);
+                }
                 return Err(Error::platform("Encoding video", "the encoder stopped responding"));
             }
             thread::sleep(POLL);
@@ -615,8 +661,8 @@ impl Encoder {
             camera: 0,
         };
         if self.is_hardware() {
-            // As many as are ever in flight: an encoder that wants more before it answers would stall.
-            for i in 0..SLOTS as i64 {
+            // As many as there are at first; `acquire` adds to them for an encoder that keeps them all.
+            for i in 0..self.targets.len() as i64 {
                 self.acquire(&mut sink)?;
                 self.submit(i * self.duration * UNIT, hint(i), &mut sink)?;
             }
@@ -678,6 +724,14 @@ mod tests {
         // S_FALSE and E_NOTIMPL both mean "not supported", and the crate folds S_FALSE into Ok.
         assert!(!quantiser_usable(no, yes));
         assert!(!quantiser_usable(unknown, yes));
+    }
+
+    #[test]
+    fn only_the_measured_amd_h264_encoder_gets_three_textures() {
+        assert_eq!(slots(AMD, VideoCodec::H264), 3);
+        assert_eq!(slots(AMD, VideoCodec::Av1), 4);
+        assert_eq!(slots(NVIDIA, VideoCodec::H264), 4);
+        assert_eq!(slots(0x8086, VideoCodec::H264), 4);
     }
 
     #[test]

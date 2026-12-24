@@ -38,8 +38,8 @@ chmod +x "$appdir/AppRun"
 
 mkdir -p "$out"
 # --appimage-extract-and-run: appimagetool itself runs without FUSE, which CI runners lack.
-# zstd level 19 instead of mksquashfs's 15: 40,960 B smaller for x86_64, no measured start-time change with
-# appimagetool's 128K blocks (bigger blocks shrink more but cost start time).
+# zstd level 19, 128K blocks (the default). 512K blocks save 0.26 MB of download but cost 4.4 MB of memory while OPR
+# runs and about 20 ms at every start; the runtime mounts only zlib and zstd, not xz. docs/research/appimage-size.md.
 ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run --mksquashfs-opt=-Xcompression-level --mksquashfs-opt=19 \
   "$appdir" "$out/OPR-$version-linux-$arch.AppImage"
 rm -rf "$work"

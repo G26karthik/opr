@@ -10,10 +10,9 @@ use crate::{
 };
 use opr_engine::{
     Result as EngineResult,
-    camera::CameraLayout,
     frame::Rect,
     platform::{self, Source, VideoRequest, h264lib},
-    session::{Config, PointerUse, Recorder, Recording},
+    session::{Config, LiveLayout, PointerUse, Recorder, Recording},
     video::{Camera, VideoCodec},
 };
 use slint::{
@@ -94,7 +93,7 @@ fn config(
         countdown: if countdown { Duration::from_secs(u64::from(COUNTDOWN)) } else { Duration::ZERO },
         video: Box::new(move || platform::open_video(&request)),
         camera,
-        layout: s.layout,
+        layout: s.layout.into(),
         microphone: s.microphone_on.then(|| {
             Box::new(move || platform::open_microphone(&microphone, reduce_echo)) as opr_engine::session::OpenAudio
         }),
@@ -128,20 +127,14 @@ pub struct Live {
     start_id: u64,
     /// Ends that opening, however long a device takes to answer.
     cancel: Arc<AtomicBool>,
+    /// The camera in that recording, from before it begins.
+    pub layout: LiveLayout,
     /// The recorder's warning at the last poll.
     warning: Option<String>,
     /// The warning the user closed, so that the same text does not return.
     dismissed: Option<String>,
     poll: Timer,
     countdown: Timer,
-}
-
-impl Live {
-    pub fn layout(&self, layout: &CameraLayout) {
-        if let Some(recorder) = &self.recorder {
-            recorder.set_layout(layout.clone());
-        }
-    }
 }
 
 impl App {
@@ -292,6 +285,7 @@ impl App {
         for effect in effects {
             self.perform(effect);
         }
+        self.shrinking.recording.store(self.flow.borrow().phase() != Phase::Idle, Relaxed);
         self.sync_preview();
         self.sync_bubble();
         self.sync_meter();
@@ -438,20 +432,19 @@ impl App {
         };
         // Written before the recording starts, so that even a crash leaves a way to repair the file. It lists
         // no file yet: each is added once the engine has created it (`mark`).
-        self.update(|s| {
-            (s.active, s.active_aux, s.active_files) = (Some(output.clone()), Vec::new(), Some(Vec::new()))
-        });
+        self.update(|s| s.begin_marker(output.clone()));
         self.flush();
         self.toolbar.set_muted(false);
         self.toolbar.set_level(0.0);
         self.toolbar.set_has_microphone(s.microphone_on);
         self.toolbar.set_has_camera(camera.is_some());
         self.toolbar.set_camera_shown(true);
-        let (id, cancel) = {
+        let (id, cancel, layout) = {
             let mut live = self.recording.borrow_mut();
             live.start_id += 1;
             live.cancel = Arc::default();
-            (live.start_id, live.cancel.clone())
+            live.layout = s.layout.clone().into();
+            (live.start_id, live.cancel.clone(), live.layout.clone())
         };
         let marker = output.clone();
         thread::spawn(move || {
@@ -459,7 +452,7 @@ impl App {
             let microphone = present(&s.microphone).to_owned();
             let replaced = s.microphone_on && microphone != s.microphone;
             let request = video_request(&s, source);
-            let config = config(s, request, output, camera, countdown, microphone, cancel);
+            let config = Config { layout, ..config(s, request, output, camera, countdown, microphone, cancel) };
             let started = Recorder::start(config);
             on_ui(move |app| app.started(id, &marker, replaced, started));
         });
@@ -502,10 +495,8 @@ impl App {
     /// The user gave up while the recorder was opening: finish what the engine began and delete it.
     fn discard(&self, output: &Path, started: EngineResult<Recorder>) {
         // A newer recording may have registered its own file by now.
-        if self.settings.borrow().active.as_deref() == Some(output) {
-            self.clear_marker();
-            self.flush();
-        }
+        self.update(|s| s.clear_marker(output));
+        self.flush();
         if let Ok(recorder) = started {
             thread::spawn(move || {
                 if let Ok(Recording { files, aux, .. }) = recorder.stop() {
@@ -525,9 +516,13 @@ impl App {
         }
     }
 
-    /// There is no unfinished recording to repair.
-    pub(super) fn clear_marker(&self) {
-        self.update(|s| (s.active, s.active_aux, s.active_files) = (None, Vec::new(), None));
+    /// The recording under way leaves nothing to repair; earlier ones keep their markers.
+    fn clear_marker(&self) {
+        self.update(|s| {
+            if let Some(path) = s.active.clone() {
+                s.clear_marker(&path);
+            }
+        });
     }
 
     fn poll(self: &Rc<Self>) {
@@ -586,17 +581,17 @@ impl App {
 
     fn stopped(self: &Rc<Self>, stopped: EngineResult<Recording>, duration: Duration) {
         // After a failure the file stays registered, so the next start repairs it.
-        if stopped.is_ok() {
+        if stopped.as_ref().is_ok_and(|r| !r.unfinished) {
             self.clear_marker();
             self.flush();
         }
         let result = match stopped {
-            Ok(Recording { files, aux, warning }) if files.is_empty() => {
+            Ok(Recording { files, aux, warning, .. }) if files.is_empty() => {
                 // A pointer log without a video is of no use to anyone.
                 drop(files::delete(&[], &aux));
                 Err(nothing_recorded(warning))
             }
-            Ok(Recording { files, aux, warning }) => {
+            Ok(Recording { files, aux, warning, .. }) => {
                 Ok(Done { files, aux, duration: Some(duration), notice: warning, recovered: false })
             }
             Err(e) => Err(format!(
@@ -610,10 +605,12 @@ impl App {
     pub(super) fn wrap_up(&self) {
         let recorder = self.recording.borrow_mut().recorder.take();
         if let Some(recorder) = recorder
-            && recorder.stop().is_ok()
+            && recorder.stop().is_ok_and(|r| !r.unfinished)
         {
             self.clear_marker();
         }
+        // A smaller copy can take minutes and can be made again: it is given up, without leaving a part of it.
+        self.shrinking.stop(Duration::from_secs(5));
         // A cut, a replay or a stop that is still being written.
         finish_saves(self.saves.take(), SAVE_LIMIT);
         self.flush();

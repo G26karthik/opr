@@ -1,4 +1,5 @@
-//! Hardware H.264 through NVIDIA's NVENC, loaded at run time (libnvidia-encode.so.1 and libcuda.so.1):
+//! Hardware H.264 through NVIDIA's NVENC, loaded at run time (libnvidia-encode.so.1 and libcuda.so.1; on
+//! Windows nvEncodeAPI64.dll and nvcuda.dll, where it reaches an NVIDIA chip that Media Foundation does not):
 //! the binary links no codec, so the encoder terms are the driver's, as on Windows and macOS.
 //! `Nvenc::new` opens a CUDA-device session and validates itself with one blank frame; every failure
 //! is `Error::Unsupported`, and the caller falls back to OpenH264.
@@ -423,10 +424,25 @@ unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &'static [u8]) -> Result
         .map_err(|_| unsupported(format!("no {}", String::from_utf8_lossy(&name[..name.len() - 1]))))
 }
 
+#[cfg(not(windows))]
+const LIBRARIES: [&str; 2] = ["libnvidia-encode.so.1", "libcuda.so.1"];
+#[cfg(windows)]
+const LIBRARIES: [&str; 2] = ["nvEncodeAPI64.dll", "nvcuda.dll"];
+
+fn library(name: &str) -> Result<libloading::Library> {
+    // SAFETY: the driver's libraries, whose initialisers have no preconditions.
+    #[cfg(not(windows))]
+    let library = unsafe { libloading::Library::new(name) };
+    // From System32 only, so that a file planted beside the program is not loaded.
+    #[cfg(windows)]
+    let library =
+        unsafe { libloading::os::windows::Library::load_with_flags(name, 0x800) }.map(libloading::Library::from);
+    library.map_err(|_| unsupported(format!("no {name}")))
+}
+
 fn load() -> Result<Api> {
-    let encode = unsafe { libloading::Library::new("libnvidia-encode.so.1") }
-        .map_err(|_| unsupported("no libnvidia-encode.so.1"))?;
-    let cuda = unsafe { libloading::Library::new("libcuda.so.1") }.map_err(|_| unsupported("no libcuda.so.1"))?;
+    let [encode, cuda] = LIBRARIES;
+    let (encode, cuda) = (library(encode)?, library(cuda)?);
     // SAFETY: each symbol is declared with the signature of the C header of the same name; the
     // libraries outlive the table (kept in the struct).
     unsafe {

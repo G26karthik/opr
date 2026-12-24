@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! now() -> i64                                             monotonic host clock, nanoseconds; stamps audio blocks too
+//! uptime() -> i64                                          the same, counting the time the computer slept
 //! displays() -> Result<Vec<Display>>                       primary first
 //! windows() -> Result<Vec<Window>>                         visible, titled, not our own
 //! cameras() -> Result<Vec<Device>>
@@ -58,6 +59,10 @@ pub use portable::*;
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/logic.rs"]
 mod macos_logic;
+/// NVENC, which Linux uses as one of its encoders and Windows for an NVIDIA chip without the display.
+#[cfg(windows)]
+#[path = "linux/nvenc.rs"]
+mod nvenc;
 
 /// Linux loads its H.264 encoder (Cisco's OpenH264) at run time and downloads it when the user agrees; the
 /// other systems have an encoder of their own, and nothing is asked.
@@ -193,6 +198,28 @@ pub struct VideoRequest {
     pub codec: VideoCodec,
 }
 
+/// The NAL unit types of an Annex B stream, in order.
+#[cfg(any(windows, target_os = "linux"))]
+fn nal_types(data: &[u8]) -> Vec<u8> {
+    data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect()
+}
+
+/// Encodes one blank key frame and says whether it came out as the one packet the MP4 writer needs
+/// (SPS, PPS, IDR slice), so a driver that opens but emits something else falls back instead of
+/// corrupting a recording. The caller resets the encoder's own state.
+#[cfg(any(windows, target_os = "linux"))]
+fn blank_key_frame_is_valid(encoder: &mut impl crate::video::Nv12Encoder, w: u32, h: u32) -> crate::Result<bool> {
+    let mut packets = Vec::new();
+    let hint = crate::video::FrameHint { key: true, qp: 26, camera: 0 };
+    encoder.encode(&crate::frame::Nv12::new(w, h), -1, hint, &mut |p| {
+        packets.push(p);
+        Ok(())
+    })?;
+    Ok(packets.len() == 1
+        && packets[0].key
+        && nal_types(&packets[0].data).iter().filter(|&&t| t == 7 || t == 8 || t == 5).count() == 3)
+}
+
 /// The nearest directory of `path` that exists: the output file is not there yet.
 fn existing_dir(path: &std::path::Path) -> &std::path::Path {
     path.ancestors().find(|p| p.exists()).unwrap_or(std::path::Path::new("."))
@@ -227,6 +254,13 @@ fn locate(
 mod test_devices;
 #[cfg(feature = "test-devices")]
 pub use test_devices::{cameras, microphones, open_camera, open_microphone, open_system_audio, screenshot};
+
+/// The tests may open the real microphone, system sound and display only where they are nobody's, on a CI machine, or
+/// when told to with `OPR_TEST_DEVICES=1`. On macOS the only such test is ignored.
+#[cfg(all(test, not(target_os = "macos")))]
+pub(crate) fn real_devices() -> bool {
+    ["GITHUB_ACTIONS", "OPR_TEST_DEVICES"].iter().any(|v| std::env::var_os(v).is_some())
+}
 
 #[cfg(test)]
 mod tests {

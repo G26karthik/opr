@@ -7,7 +7,7 @@ use opr_engine::{
     camera::CameraLayout,
     frame::{Layer, PixelFormat},
     platform::{self, Quality, Source},
-    session::{Config, OpenVideo, PointerUse, Recorder},
+    session::{Config, LiveLayout, OpenVideo, PointerUse, Recorder},
     video::{Camera, CameraFrame, Change, FrameHint, Latest, PacketSink, VideoPacket, VideoPath},
 };
 use std::{
@@ -185,7 +185,7 @@ fn config(output: &Path, video: OpenVideo) -> Config {
         countdown: Duration::ZERO,
         video,
         camera: None,
-        layout: CameraLayout::default(),
+        layout: CameraLayout::default().into(),
         microphone: None,
         system_audio: None,
         aac: Box::new(|_| Ok(Box::new(FakeAac))),
@@ -247,6 +247,108 @@ impl VideoPath for Timed {
     fn name(&self) -> String {
         self.0.name()
     }
+}
+
+/// A screen that never changes, on a path that is told of new pictures. Counts how often it is looked at.
+struct Still(Replay, Arc<AtomicU32>);
+
+impl VideoPath for Still {
+    fn update(&mut self) -> Result<Option<Change>> {
+        Ok((self.1.fetch_add(1, Relaxed) == 0).then_some(Change::WHOLE))
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        sleep(still); // no picture comes
+    }
+
+    fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.0.encode(layers, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.0.finish(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+/// Hands every packet out later than it was made, as encoders do that work on their own.
+struct Later {
+    still: Still,
+    made: Option<VideoPacket>,
+    collected: mpsc::Sender<i64>,
+}
+
+impl VideoPath for Later {
+    fn update(&mut self) -> Result<Option<Change>> {
+        self.still.update()
+    }
+
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        self.still.wait(poll, still);
+    }
+
+    fn encode(&mut self, _: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+        self.collect(sink)?;
+        self.made = Some(VideoPacket { pts, key: true, data: key_frame() });
+        Ok(())
+    }
+
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        let Some(packet) = self.made.take() else { return Ok(()) };
+        let _ = self.collected.send(packet.pts);
+        sink(packet)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.collect(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.still.size()
+    }
+
+    fn name(&self) -> String {
+        self.still.name()
+    }
+}
+
+/// The next picture of a still screen comes a second later. Until then the last one would be missing from a replay, and
+/// from the file if the application died.
+#[test]
+fn a_finished_picture_does_not_wait_for_the_next_one() {
+    let (sent, collected) = mpsc::channel();
+    let sent = Mutex::new(Some(sent));
+    let video: OpenVideo = Box::new(move || {
+        let still = Still(replay(), Arc::default());
+        Ok(Box::new(Later { still, made: None, collected: sent.lock().unwrap().take().unwrap() }))
+    });
+    let recorder = Recorder::start(config(&output("collected"), video)).unwrap();
+    let first = collected.recv_timeout(Duration::from_millis(700));
+    recorder.stop().unwrap();
+    assert!(first.is_ok(), "the first picture was still in the encoder after 0.7 s");
+}
+
+/// Looking eight times per frame keeps the processor awake for nothing.
+#[test]
+fn a_still_screen_is_looked_at_once_per_frame() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let seen = looks.clone();
+    let video: OpenVideo = Box::new(move || Ok(Box::new(Still(replay(), seen.clone()))));
+    let recorder = Recorder::start(config(&output("still"), video)).unwrap();
+    sleep(Duration::from_millis(500)); // started
+    let before = looks.load(Relaxed);
+    let begin = Instant::now();
+    sleep(Duration::from_secs(1));
+    let (count, frames) = (looks.load(Relaxed) - before, begin.elapsed().as_secs_f64() * 30.0);
+    recorder.stop().unwrap();
+    assert!(count > 0 && f64::from(count) <= frames + 2.0, "{count} looks in {frames:.0} frames");
 }
 
 /// A pause adds no media time, so the wait after the last frame before it must still be served after it.
@@ -440,6 +542,59 @@ fn a_driver_reset_continues_in_a_second_file() {
     }
 }
 
+/// A path whose driver no longer answers: its release hangs too.
+#[cfg(windows)]
+struct Stuck(Replay);
+
+#[cfg(windows)]
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        if self.0.fail_after < u32::MAX {
+            sleep(Duration::from_secs(60));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl VideoPath for Stuck {
+    fn update(&mut self) -> Result<Option<Change>> {
+        self.0.update()
+    }
+
+    fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
+        self.0.encode(layers, pts, hint, sink)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.0.finish(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+}
+
+/// AMD's encoder stopped responding with the GPU busy, and then never came back from its release.
+#[cfg(windows)]
+#[test]
+fn a_driver_that_hangs_in_its_release_does_not_end_the_video() {
+    let path = output("stuck");
+    let opened = Arc::new(AtomicU32::new(0));
+    let count = opened.clone();
+    let video = move || {
+        let fail_after = if count.fetch_add(1, Relaxed) == 0 { 15 } else { u32::MAX };
+        Ok(Box::new(Stuck(Replay { fail_after, ..replay() })) as _)
+    };
+    let recorder = Recorder::start(config(&path, Box::new(video))).unwrap();
+    wait_for(|| opened.load(Relaxed) >= 2 && recorder.status().frames >= 20);
+    let recording = recorder.stop().unwrap();
+    assert_eq!(recording.files, [path.clone(), path.with_file_name("out (2).mp4")]);
+}
+
 /// Graphics drivers come back in stages: the device opens, then fails again before it has encoded anything.
 #[test]
 fn a_driver_that_fails_again_before_its_first_picture_leaves_no_empty_file() {
@@ -535,6 +690,7 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     let path = output("camera");
     let picture = || {
         Arc::new(CameraFrame {
+            at: platform::now(),
             format: PixelFormat::Bgra,
             color: Default::default(),
             w: 16,
@@ -559,20 +715,25 @@ fn an_unplugged_camera_disappears_from_the_picture_and_returns() {
     assert_eq!(layers.load(Relaxed), 0, "no frozen picture stays behind");
     assert!(!warned("camera"), "a short gap is not worth a warning");
     wait_for(|| warned("The camera stopped; the recording continues without it."));
-    sleep(Duration::from_millis(1200));
-    assert!(warned("The camera stopped"), "the repeating microphone warning does not take its place");
+    for _ in 0..60 {
+        assert!(warned("The camera stopped"), "the repeating microphone warning does not take its place");
+        sleep(Duration::from_millis(20));
+    }
     camera.0.publish(picture());
     wait_for(|| warned("microphone"));
     assert!(warned("microphone"), "the camera is back and its warning gone");
+    wait_for(|| layers.load(Relaxed) == 1); // the warning goes when the picture arrives, just before it is drawn
     assert_eq!(layers.load(Relaxed), 1);
     recorder.stop().unwrap();
 }
 
+/// The user hides the camera while the recording counts down.
 #[test]
-fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
-    let path = output("camera_file");
-    let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
+fn a_camera_hidden_during_the_countdown_is_in_no_picture() {
+    let path = output("camera_countdown");
+    let camera = Arc::new(Webcam(Latest::default()));
     camera.0.publish(Arc::new(CameraFrame {
+        at: 0,
         format: PixelFormat::Bgra,
         color: Default::default(),
         w: 16,
@@ -580,6 +741,44 @@ fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
         stride: 64,
         data: vec![200; 16 * 64],
     }));
+    let (layers, layout) = (Arc::new(AtomicU32::new(0)), LiveLayout::default());
+    let counter = layers.clone();
+    let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
+    let config = Config {
+        camera: Some(camera),
+        layout: layout.clone(),
+        countdown: Duration::from_millis(500),
+        ..config(&path, Box::new(video))
+    };
+    let start = std::thread::spawn(|| Recorder::start(config).unwrap());
+    sleep(Duration::from_millis(150));
+    layout.set(CameraLayout { visible: false, ..CameraLayout::default() });
+    let recorder = start.join().unwrap(); // the first picture is recorded
+    assert_eq!(layers.load(Relaxed), 0, "the hidden camera is in the first picture");
+    sleep(Duration::from_millis(200));
+    assert_eq!(layers.load(Relaxed), 0, "the hidden camera is in a later picture");
+    layout.set(CameraLayout::default());
+    wait_for(|| layers.load(Relaxed) == 1);
+    assert_eq!(layers.load(Relaxed), 1, "it is there again once shown");
+    recorder.stop().unwrap();
+}
+
+#[test]
+fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
+    let path = output("camera_file");
+    let (camera, layers) = (Arc::new(Webcam(Latest::default())), Arc::new(AtomicU32::new(0)));
+    let picture = || {
+        Arc::new(CameraFrame {
+            at: platform::now(),
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: 16,
+            h: 16,
+            stride: 64,
+            data: vec![200; 16 * 64],
+        })
+    };
+    camera.0.publish(picture());
     let counter = layers.clone();
     let video = move || Ok(Box::new(Replay { layers: counter.clone(), ..replay() }) as _);
     let config = Config { camera: Some(camera.clone()), camera_file: true, ..config(&path, Box::new(video)) };
@@ -588,12 +787,16 @@ fn the_camera_can_go_to_its_own_file_instead_of_the_picture() {
     let encodes = platform::camera_encoder((16, 16), 30).is_ok();
     sleep(Duration::from_millis(300));
     if encodes {
-        wait_for(|| camera_file.exists());
+        // A camera goes on delivering. A single picture is gone after 2 s, which opening the encoder can take.
+        wait_for(|| {
+            camera.0.publish(picture());
+            camera_file.exists()
+        });
     }
     assert_eq!(layers.load(Relaxed), 0, "the camera is not drawn into the screen recording");
-    recorder.stop().unwrap();
+    let warning = recorder.stop().unwrap().warning;
     if encodes {
-        assert!(camera_file.exists(), "no camera file");
+        assert!(camera_file.exists(), "no camera file: {warning:?}");
         if let Some(video) = probe(&camera_file, "v") {
             assert!(video.0 > 0.0, "{video:?}");
         }
@@ -1067,4 +1270,320 @@ fn a_microphone_alone_gets_the_speech_bitrate_and_nothing_else_changes() {
             );
         }
     }
+}
+
+/// Said while the microphone may be heard, and while it may not.
+const SPEECH: f64 = 500.0;
+const SECRET: f64 = 3000.0;
+const SYSTEM: f64 = 1000.0;
+
+/// Host times at which the room switches between speech and secret, oldest first.
+type Room = Arc<Mutex<Vec<i64>>>;
+
+/// A microphone in `room`, or a loopback that plays `SYSTEM` without one.
+struct Heard {
+    next: i64,
+    room: Option<Room>,
+    /// How much later than it was said the device or the sound server stamps a block, and delivers it.
+    late: i64,
+    /// Fails after this many blocks of 10 ms.
+    blocks: u32,
+}
+
+impl AudioInput for Heard {
+    fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+        while self.next + self.late + 10_000_000 <= platform::now() {
+            if self.blocks == 0 {
+                return Err(Error::DeviceLost("microphone"));
+            }
+            self.blocks -= 1;
+            let samples: Vec<f32> = (0..RATE as i64 / 100)
+                .flat_map(|i| {
+                    let t = self.next + i * 1_000_000_000 / RATE as i64;
+                    // Together below the limiter, which would add tones of its own.
+                    let (hz, level) = self.room.as_ref().map_or((SYSTEM, 0.2), |room| {
+                        let switches = room.lock().unwrap().iter().filter(|&&at| at <= t).count();
+                        (if switches % 2 == 1 { SECRET } else { SPEECH }, 0.5)
+                    });
+                    [level * (std::f64::consts::TAU * hz * (t % 1_000_000_000) as f64 / 1e9).sin() as f32; CHANNELS]
+                })
+                .collect();
+            lend(self.next + self.late, &samples);
+            self.next += 10_000_000;
+        }
+        Ok(())
+    }
+}
+
+/// A recording with the real sound encoder of a microphone that is lost once after `blocks` blocks.
+struct Take {
+    path: PathBuf,
+    room: Room,
+    recorder: Recorder,
+    /// The spans of speech that must be in the file, in seconds.
+    speech: Vec<(f64, f64)>,
+    since: Option<f64>,
+}
+
+impl Take {
+    fn start(name: &str, late: i64, blocks: u32, edit: impl FnOnce(&mut Config)) -> Self {
+        let (path, room) = (output(name), Room::default());
+        let (hears, blocks) = (room.clone(), AtomicU32::new(blocks));
+        let mut config = Config {
+            microphone: Some(Box::new(move || {
+                let blocks = blocks.swap(u32::MAX, Relaxed);
+                Ok(Box::new(Heard { next: platform::now(), room: Some(hears.clone()), late, blocks }))
+            })),
+            aac: Box::new(platform::aac_encoder),
+            ..config(&path, Box::new(|| Ok(Box::new(replay()))))
+        };
+        edit(&mut config);
+        let recorder = Recorder::start(config).unwrap();
+        let mut take = Self { path, room, recorder, speech: Vec::new(), since: None };
+        take.speech_from(0.15);
+        take
+    }
+
+    fn now(&self) -> f64 {
+        self.recorder.status().duration.as_secs_f64()
+    }
+
+    /// Speech is expected from `after` seconds from now on, up to the next `speech_ends`.
+    fn speech_from(&mut self, after: f64) {
+        self.since = Some(self.now() + after);
+    }
+
+    /// Up to a little before now: the last block and packet belong to what follows.
+    fn speech_ends(&mut self) {
+        let end = self.now() - 0.1;
+        self.speech.extend(self.since.take().filter(|&from| from < end).map(|from| (from, end)));
+    }
+
+    /// The secret is told strictly between the return of the one call and the begin of the other.
+    fn mute(&mut self) {
+        self.speech_ends();
+        self.recorder.mute_microphone(true);
+        self.room.lock().unwrap().push(platform::now());
+    }
+
+    fn unmute(&mut self) {
+        self.room.lock().unwrap().push(platform::now());
+        self.recorder.mute_microphone(false);
+        self.speech_from(0.3);
+    }
+
+    fn stop(mut self) {
+        self.speech_ends();
+        self.recorder.stop().unwrap();
+        check(&self.path, 0, &self.speech);
+    }
+}
+
+/// Track `track` of the sound in `file`, decoded; `None` without ffmpeg.
+fn decode(file: &Path, track: usize) -> Option<Vec<f32>> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-map", &format!("0:a:{track}"), "-ac", "1", "-ar", &RATE.to_string(), "-f", "f32le", "-"])
+        .output()
+        .ok()?;
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    Some(out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
+}
+
+/// The moments, every 5 ms, around which `pcm` holds a tone of `hz`: from a fiftieth of its level on, and more than
+/// beside it. A sound that begins or ends abruptly has a little of every tone.
+fn heard(pcm: &[f32], hz: f64) -> Vec<f64> {
+    const WINDOW: usize = RATE as usize / 50;
+    let turn = std::f64::consts::TAU / WINDOW as f64;
+    let wave = |hz: f64| -> Vec<(f64, f64)> {
+        let point = |i: usize| {
+            let (sin, cos) = (turn * i as f64 * hz / 50.0).sin_cos();
+            let hann = 1.0 - (turn * i as f64).cos();
+            (hann * sin, hann * cos)
+        };
+        (0..WINDOW).map(point).collect()
+    };
+    let level = |part: &[f32], wave: &[(f64, f64)]| {
+        let sum = |f: fn(&(f64, f64)) -> f64| part.iter().zip(wave).map(|(&x, w)| x as f64 * f(w)).sum::<f64>();
+        2.0 * sum(|w| w.0).hypot(sum(|w| w.1)) / WINDOW as f64
+    };
+    let (tone, below, above) = (wave(hz), wave(hz - 400.0), wave(hz + 400.0));
+    let there = |part: &[f32]| {
+        let level_of = level(part, &tone);
+        level_of > 0.01 && level_of > 1.5 * level(part, &below).max(level(part, &above))
+    };
+    let at = pcm.windows(WINDOW).step_by(RATE as usize / 200).enumerate();
+    at.filter(|(_, part)| there(part)).map(|(i, _)| i as f64 * 0.005 + 0.01).collect()
+}
+
+/// The decoded `track` holds nothing of the secret, and all of the speech.
+fn check(file: &Path, track: usize, speech: &[(f64, f64)]) {
+    let Some(pcm) = decode(file, track) else { return };
+    // Not in the first moments, long before the secret is told, while a decoder still settles.
+    let secret: Vec<f64> = heard(&pcm, SECRET).into_iter().filter(|&t| t > 0.05).collect();
+    assert!(secret.is_empty(), "track {track}: {} ms said while muted, at {secret:.3?}", secret.len() * 5);
+    let kept = heard(&pcm, SPEECH);
+    for &(from, to) in speech {
+        let (n, all) = (kept.iter().filter(|&&t| t > from && t < to).count() as f64, (to - from) / 0.005);
+        assert!(n >= all - 2.0, "track {track}: {n} of {all:.0} moments of speech between {from:.3} and {to:.3} s");
+    }
+}
+
+fn ms(ms: u64) {
+    sleep(Duration::from_millis(ms));
+}
+
+#[test]
+fn nothing_said_while_muted_is_in_the_file() {
+    // A device or sound server may stamp what it hears later than it was said.
+    for (name, late) in [("muted", 0), ("muted-late", 60_000_000)] {
+        let mut take = Take::start(name, late, u32::MAX, |_| ());
+        ms(600);
+        take.mute();
+        ms(500);
+        take.unmute();
+        ms(700);
+        take.stop();
+    }
+}
+
+#[test]
+fn switching_the_microphone_quickly_leaks_nothing() {
+    let mut take = Take::start("muted-quickly", 0, u32::MAX, |_| ());
+    ms(400);
+    for wait in [1, 5, 12, 25, 45, 80, 130, 190, 260, 7, 210, 3] {
+        take.mute();
+        ms(wait);
+        take.unmute();
+        ms(wait / 2);
+    }
+    ms(600);
+    take.stop();
+}
+
+#[test]
+fn a_pause_does_not_bring_back_what_was_said_while_muted() {
+    let mut take = Take::start("muted-paused", 0, u32::MAX, |_| ());
+    ms(400);
+    // Switched on during the pause, during the recording after it, and off during the pause.
+    take.mute();
+    ms(300);
+    take.recorder.pause();
+    ms(50);
+    take.unmute();
+    ms(50);
+    take.recorder.resume();
+    take.speech_from(0.2);
+    ms(500);
+    take.mute();
+    ms(300);
+    take.recorder.pause();
+    ms(50);
+    take.recorder.resume();
+    ms(100);
+    take.unmute();
+    ms(500);
+    take.speech_ends();
+    take.recorder.pause();
+    ms(50);
+    take.mute();
+    take.recorder.resume();
+    ms(300);
+    take.unmute();
+    ms(500);
+    take.stop();
+}
+
+#[test]
+fn nothing_said_during_a_pause_is_in_the_file() {
+    let mut take = Take::start("said-paused", 0, u32::MAX, |_| ());
+    ms(500);
+    take.speech_ends();
+    take.recorder.pause();
+    ms(20); // the block of 10 ms in which the pause begins is recorded whole
+    take.room.lock().unwrap().push(platform::now());
+    ms(400);
+    take.room.lock().unwrap().push(platform::now());
+    take.recorder.resume();
+    take.speech_from(0.1);
+    ms(500);
+    take.stop();
+}
+
+#[test]
+fn stopping_while_muted_or_just_after_leaks_nothing() {
+    for (name, on) in [("stopped-muted", None), ("stopped-after", Some(20)), ("stopped-later", Some(120))] {
+        let mut take = Take::start(name, 0, u32::MAX, |_| ());
+        ms(500);
+        take.mute();
+        ms(400);
+        if let Some(on) = on {
+            take.unmute();
+            ms(on);
+        }
+        take.stop();
+    }
+}
+
+#[test]
+fn a_microphone_that_returns_stays_muted() {
+    // Lost while muted, and lost before.
+    for (name, blocks) in [("muted-lost", 60), ("lost-muted", 30)] {
+        let mut take = Take::start(name, 0, blocks, |_| ());
+        ms(if blocks == 60 { 400 } else { 600 });
+        take.since = take.since.filter(|_| blocks == 60);
+        take.mute();
+        ms(1500); // it opens again after a second
+        take.unmute();
+        ms(500);
+        take.stop();
+    }
+}
+
+#[test]
+fn muting_silences_the_microphone_in_every_track_and_leaves_the_system_sound() {
+    let mut take = Take::start("muted-tracks", 0, u32::MAX, |config| {
+        config.separate_audio = true;
+        config.system_audio =
+            Some(Box::new(|| Ok(Box::new(Heard { next: platform::now(), room: None, late: 0, blocks: u32::MAX }))));
+    });
+    ms(500);
+    take.mute();
+    ms(500);
+    take.unmute();
+    ms(500);
+    let (path, speech) = (take.path.clone(), take.speech.clone());
+    take.stop();
+    check(&path, 1, &speech);
+    check(&path, 2, &[]);
+    // Below 5: the abrupt start of a tone sounds like every tone for a moment.
+    for (track, there) in [(0, true), (1, false), (2, true)] {
+        let Some(pcm) = decode(&path, track) else { return };
+        let system = heard(&pcm, SYSTEM);
+        let all = pcm.len() / (RATE as usize / 200);
+        assert!(
+            if there { system.len() + 30 > all } else { system.len() < 5 },
+            "track {track}: {} of {all}",
+            system.len()
+        );
+    }
+}
+
+#[test]
+fn a_replay_holds_nothing_said_while_muted() {
+    let mut take = Take::start("muted-replay", 0, u32::MAX, |config| config.replay = Duration::from_secs(3));
+    ms(500);
+    take.mute();
+    ms(500);
+    let clip = |name: &str, take: &Take| {
+        let clip = take.path.with_file_name(name);
+        take.recorder.save_replay(&clip).unwrap();
+        check(&clip, 0, &[]);
+    };
+    clip("while.mp4", &take);
+    take.unmute();
+    ms(450);
+    clip("after.mp4", &take);
+    take.stop();
 }
