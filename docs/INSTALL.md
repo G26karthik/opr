@@ -1,6 +1,6 @@
 # Install and first start
 
-Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.0.0 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
+Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.1.0 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
@@ -49,7 +49,7 @@ Video is encoded with VA-API (Intel, AMD), then NVENC (NVIDIA), then OpenH264. S
 
 ## Updating from an older version
 
-OPR does not look for updates by itself. Version 1.0.0 has three privacy fixes, so please replace 0.1.0 and 0.1.2.
+OPR does not look for updates by itself. Versions from 1.0.0 on have three privacy fixes, so please replace 0.1.0 and 0.1.2.
 Finish your recording and quit OPR first. Settings and recordings stay where they are.
 
 - Windows: unzip the new file and use its `opr.exe` instead of the old one.

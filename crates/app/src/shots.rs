@@ -323,6 +323,18 @@ fn every_view_renders() {
             st.set_settings_scroll(scroll);
             shoot(name, 1.0);
         }
+        // One click on a shortcut is enough to type a new one.
+        let typing = Rc::new(std::cell::Cell::new(false));
+        let heard = typing.clone();
+        st.on_capturing(move |on| heard.set(on));
+        st.set_settings_scroll(-1440.0);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        click(331.0, 371.0);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        assert!(typing.get(), "the first click on a shortcut waits for its keys");
+        click(42.0, 42.0);
+        st.set_page(Page::Settings);
+
         st.set_advanced(true);
         shoot("settings-advanced", 1.0);
         st.set_advanced(false);

@@ -18,7 +18,8 @@ Codec licensing can override 3 on Linux: see PUBLISHING.md.
 
 ## Roadmap
 - **V1: the desktop recorder.** Lightweight, reliable, private. Released as 1.0.0.
-- **V1.x: easier to use, and maintained.** Focused usability improvements, and fixes that come from how people use it.
+- **V1.x: easier to use, and maintained.** 1.1.0 brought the usability improvements. With it the features of V1 are complete: what follows
+  answers people who use it, security problems and defects that can be reproduced.
 - **V2: a browser extension** beside Loom and similar recorders. One journey: pick a tab, window or screen, switch on camera and
   microphone, record, stop, look at it, then share or download it by an explicit choice. The rules above still hold: no
   account, cloud storage or upload is taken for granted. It is not another round of desktop optimisation, a video editor or a set of AI features.
