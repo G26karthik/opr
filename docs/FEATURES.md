@@ -2,8 +2,8 @@
 
 ## Which version has what
 
-- **0.1.3** is the version this page describes (a pre-release; tag `v0.1.3`). It has downloads for Windows, macOS and Linux.
-- **0.1.2** is the version before it (tag `v0.1.2`). "New in 0.1.3" marks what 0.1.2 does not have.
+- **1.0.0** is the version this page describes (tag `v1.0.0`). It has downloads for Windows, macOS and Linux.
+- **0.1.2** is the version published before it (tag `v0.1.2`). "New in 1.0.0" marks what 0.1.2 does not have. 0.1.3 and 0.1.4 were never published.
 
 The check column says how far a new feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).
 
@@ -13,22 +13,25 @@ The check column says how far a new feature was checked. Details and numbers are
 | Quality presets, resolution, frame rate, sound quality, Settings, About shows capture and encoder | Released in 0.1.2 | Windows laptop, tests |
 | Linux AppImages (VA-API, NVENC, OpenH264) | Released in 0.1.2 (first Linux release) | Virtual machines only |
 | "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
-| Instant replay of the last 30 seconds (Settings, off; not on Wayland) | New in 0.1.3 | One Windows recording; shortcut and switch not driven end to end |
-| Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time (the result screen shows the actual start) and ends at the chosen end | New in 0.1.3 | Unit and file tests; layout not checked by eye |
-| Rename, delete and Copy file on the result screen cover every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file; a rename that would overwrite is refused | New in 0.1.3 | Unit tests with temporary files; clipboard with several files tested on Windows by the list it builds only, not pasted; macOS and Linux code compile-checked by reading only |
-| Crash recovery repairs the recording and only the pointer log and camera file it listed when it started; files of recordings from before 0.1.3 are left alone | New in 0.1.3 | Unit tests with temporary files |
-| Separate tracks for microphone and system sound (off) | New in 0.1.3 | Windows; Linux (Opus) not run |
-| Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | New in 0.1.3 | Fake camera in tests; no real camera |
-| Click zoom and pointer log (off; zoom on Windows only) | New in 0.1.3 | Tests and a Windows run; zoom not checked by eye in a live recording |
-| AV1 (off; only when the graphics chip has a hardware AV1 encoder, Windows) | New in 0.1.3 | One AMD laptop |
-| Reduce echo from the speakers (Windows, off) | New in 0.1.3 | Accepted by Windows; how much echo it removes was not measured |
-| Camera noise reduction | In the 0.1.3 code only, not in Settings | Synthetic clips |
-| Change information from capture (still screens cost less), file synced to disk every 10 s | New in 0.1.3 | Windows laptop, tests; Wayland and macOS not run on real hardware |
-| Capture without a copy: Windows capture surface, Wayland DMA-BUF into VA-API, macOS NV12 surfaces | New in 0.1.3 | Windows laptop; Linux and macOS compile-checked and unit-tested only |
-| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC); long-term references on AMD hardware AV1 (Windows) | New in 0.1.3 | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
-| Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | New in 0.1.3 | Windows laptop, synthetic scenes |
-| Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | New in 0.1.3 | Unit tests; not run on a Wayland desktop |
-| Redesigned window (the screenshots in the README) | New in 0.1.3 | Windows 11 |
+| Instant replay of the last 30 seconds (Settings, off; not on Wayland) | New in 1.0.0 | One Windows recording; shortcut and switch not driven end to end |
+| Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time (the result screen shows the actual start) and ends at the chosen end | New in 1.0.0 | Unit and file tests; layout not checked by eye |
+| Rename, delete and Copy file on the result screen cover every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file; a rename that would overwrite is refused | New in 1.0.0 | Unit tests with temporary files; clipboard with several files tested on Windows by the list it builds only, not pasted; macOS and Linux code compile-checked by reading only |
+| Crash recovery repairs the recording and only the pointer log and camera file it listed when it started; files of recordings made with 0.1.2 or earlier are left alone | New in 1.0.0 | Unit tests with temporary files |
+| Separate tracks for microphone and system sound (off) | New in 1.0.0 | Windows; Linux (Opus) not run |
+| Separate camera file at the camera's own size (off); hiding the camera blanks it in the file | New in 1.0.0 | Fake camera in tests; no real camera |
+| Click zoom and pointer log (off; zoom on Windows only) | New in 1.0.0 | Tests and a Windows run; zoom not checked by eye in a live recording |
+| AV1 (off; only when the graphics chip has a hardware AV1 encoder, Windows) | New in 1.0.0 | One AMD laptop |
+| Reduce echo from the speakers (Windows, off) | New in 1.0.0 | Accepted by Windows; how much echo it removes was not measured |
+| Camera noise reduction | In the code only, not in Settings | Synthetic clips |
+| Change information from capture (still screens cost less), file synced to disk every 10 s | New in 1.0.0 | Windows laptop, tests; Wayland and macOS not run on real hardware |
+| Capture without a copy: Windows capture surface, Wayland DMA-BUF into VA-API, macOS NV12 surfaces | New in 1.0.0 | Windows laptop; Linux and macOS compile-checked and unit-tested only |
+| Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC); long-term references on AMD hardware AV1 (Windows) | New in 1.0.0 | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
+| Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | New in 1.0.0 | Windows laptop, synthetic scenes |
+| Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | New in 1.0.0 | Unit tests; not run on a Wayland desktop |
+| Redesigned window (the screenshots in the README) | New in 1.0.0 | Windows 11 |
+| Smaller copy of a recording for sharing: at most 10, 25 or 50 MB (Windows) | New in 1.0.0 | One Windows laptop, synthetic recordings |
+| Another graphics chip's encoder takes over when the display's one fails (Windows) | New in 1.0.0 | One laptop (AMD display, NVIDIA beside it), with a failure made on purpose |
+| Sound while the microphone is muted, a camera hidden during the countdown, and whatever covers a recorded window on X11 stay out of the recording | Fixed in 1.0.0 | Tests on the finished file with a synthetic microphone, camera and windows; muting and hiding also by hand with a real microphone and webcam on Windows |
 
 ## What is recorded, and where it goes
 
@@ -55,7 +58,7 @@ Released in 0.1.2: record a display, a window or an area; a camera picture in a 
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
 Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
 
-The table above describes the runs of what 0.1.2 already had. The parts new in 0.1.3 were checked as the first table says.
+The table above describes the runs of what 0.1.2 already had. The parts new in 1.0.0 were checked as the first table says.
 
 What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS.md).
 
@@ -72,7 +75,7 @@ Settings has a "Recording and quality" group. Each choice is remembered; "Restor
 - **Resolution:** Automatic (follows the quality), Native, 2160p, 1440p, 1080p, 720p (the short side). A choice is never enlarged: if the screen is
   smaller, OPR records at the screen's size. H.264 encoders stop at 4096 pixels on the long side, so a larger picture is reduced to fit.
   In 0.1.2 Automatic records up to 1440 lines on a hardware encoder (1080 on the software encoder) and High and Custom up to 2160.
-  In 0.1.3 Automatic, High and Custom keep the screen's own size on a hardware encoder, and AV1 goes up to 8192 pixels.
+  From 1.0.0 Automatic, High and Custom keep the screen's own size on a hardware encoder, and AV1 goes up to 8192 pixels.
 - **Frames per second:** 24, 30 or 60. 120 is not offered because it has not been measured as sustained on any computer here, and 4K at 120 is beyond H.264 levels.
   The file has a variable frame rate: still screens are not encoded again.
 - **Sound quality:** Automatic (follows the quality: 96, 128, 160 or 192 kbit/s) or one of 96, 128, 160 and 192 kbit/s, which every platform's encoder takes.

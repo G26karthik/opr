@@ -1,7 +1,7 @@
 # Engineering backlog
 
-The open work of the V1 programme (desktop excellence on Windows, macOS and Linux; vision in [DESIGN.md](DESIGN.md)).
-Update an entry after each step. Finishing one item does not finish the programme.
+Version 1.0.0 is released. What waits for a later version is under "After 1.0.0"; the sections before it are the record of the V1
+programme (desktop excellence on Windows, macOS and Linux; vision in [DESIGN.md](DESIGN.md)).
 
 Status labels: **verified** = measured on real hardware, method in the linked doc; **partial** = measured on some
 platforms, or only with synthetic scenes and fake devices; **unverified** = built or reasoned, not measured.
@@ -313,7 +313,16 @@ Not needed for 1.0.0; each waits for a later version.
 - Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
 
 ## Release
-Release candidate (2026-12-23): draft PR #7 dev -> main, candidate commit b0f204c62f257474b563f5a5ba58cbe244f9d325.
+1.0.0 (2026-12-24): tag `v1.0.0` on main, through PR #9 (v1 -> dev) and PR #7 (dev -> main). The release workflow builds the eight
+files and `SHA256SUMS` from the tag; the hashes that count are on the release page.
+- Candidate 3e30a76: CI run 51623658030 and package run 51623674161 green. The changes after it are documents only.
+- The candidate's Windows x64 and Linux x86_64 packages recorded synthetic content on the laptop and under Xvfb; an app built
+  from the same code recorded on a hosted Mac (run 51611895099). Measurements: [v1-comparison.md](research/v1-comparison.md).
+- The owner checked a real microphone and webcam on the Windows laptop. Not run: Linux and Mac packages on physical computers,
+  Windows on ARM.
+- v0.1.3 (tag 3cd2046) stays an unpublished draft. 0.1.4 was skipped; its candidate follows as a record.
+
+0.1.4 candidate (2026-12-23, never published): commit b0f204c62f257474b563f5a5ba58cbe244f9d325.
 - CI source checks: PR CI run 51381305543 (fmt; clippy and tests on windows-latest, macos-latest, ubuntu-latest;
   licences and advisories) green on b0f204c.
 - Packages: release workflow run 51381432448 (workflow_dispatch, artifacts only, no release) built all eight files
@@ -332,6 +341,4 @@ Release candidate (2026-12-23): draft PR #7 dev -> main, candidate commit b0f204
   microphone and system sound; section 8). Not run: real cameras or microphones, macOS packages on a Mac, Linux
   packages on real hardware or Wayland, Windows on ARM.
 
-v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
-"Unreleased" lists what dev has over v0.1.3. No merge, tag
-or publication without the owner's approval.
+No merge, tag or publication without the owner's approval.

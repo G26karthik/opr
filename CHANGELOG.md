@@ -3,10 +3,21 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## 1.0.0
+## 1.0.0 (2026-12-24)
 
-Recommended for everyone: fixes to the microphone's mute button, to hiding the camera and to recording a window on
-Linux with X11 (menus and dialogs that are windows of their own are no longer in such a recording).
+Privacy fixes, recommended for everyone who uses the microphone's mute button or records windows on Linux:
+
+- Nothing said while the microphone is muted is recorded any more. In all earlier versions about the last fifth of a second
+  before it was switched on again came along. For a tenth of a second after switching it on (a fifth on Linux) sound
+  is still left out, because some devices report it late.
+- A camera hidden during the countdown is in no picture of the recording. Until now it was recorded although OPR showed it as
+  hidden.
+- Linux, X11: recording a window records that window alone. Until now everything that lay over it was in the recording too.
+  Menus and dialogs that are windows of their own are therefore no longer in it either.
+
+These affect 0.1.0 and 0.1.2, the two versions published before this one (the Linux one 0.1.2, the first with Linux files). Nothing
+was sent anywhere: the sound and pictures are only in the recordings on your computer, and wherever you shared them. What to check in older recordings is in the
+[security advisory](https://github.com/G26karthik/opr/security/advisories).
 
 New and better:
 

@@ -1,7 +1,9 @@
-# Publishing OPR: checks, codec terms and the public beta
+# Publishing OPR: checks, codec terms and releases
 
-Status on 2026-12-18: the repository is public; v0.1.0 is published as a pre-release with the Windows and
-macOS files only. From v0.1.2 the release also carries the Linux AppImages (v0.1.1 stayed an unpublished draft, deleted 2026-12-19; its tag stays) (owner decision, section 4).
+Status on 2026-12-24: 1.0.0 (tag `v1.0.0`) is the first stable release, with eight files: Windows zips, macOS disk images, Linux
+AppImages and Linux `.tar.xz` archives. Published before it, as pre-releases: v0.1.0 (Windows and macOS only) and v0.1.2 (the first
+with Linux files; owner decision, section 4). Never published: v0.1.1 (draft deleted 2026-12-19, tag kept), v0.1.3 (stays an
+unpublished draft) and 0.1.4 (skipped, no tag).
 
 ## Direction (owner, 2026-12-14)
 
@@ -60,7 +62,7 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 
 ## 5. Beta mechanics (already in place)
 
-- `.github/workflows/release.yml`: a version tag builds all six downloads, generates SHA256SUMS,
+- `.github/workflows/release.yml`: a version tag builds all eight downloads, generates SHA256SUMS,
   and creates a **draft** release. Started by hand it builds files only and publishes nothing.
 - Draft notes already state the builds are unsigned and point at SHA256SUMS. The README documents
   the Windows and macOS first-launch steps for unsigned builds.
@@ -71,9 +73,9 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 
 1. Merge `dev` into `main` by pull request once CI is green on it.
 2. Set the version in `Cargo.toml`, add it to `CHANGELOG.md`, tag `vX.Y.Z` on `main` and push the tag.
-   The release workflow runs CI again on the tag, builds six downloads and opens a draft.
+   The release workflow runs CI again on the tag, builds eight downloads and opens a draft.
 3. Download one file per platform from the draft, check it against SHA256SUMS and record a short clip.
-4. Publish the draft by hand.
+4. Publish the draft by hand, as the latest release. Publish a security advisory for it right after, not before.
 
 Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it
 and leaves the previous release the newest; keep its tag. Fix on `dev` and release the next patch

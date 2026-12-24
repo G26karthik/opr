@@ -18,7 +18,7 @@ Resume here. Update after every step.
 - Benchmarks of the final application against OBS 33.0.3 and ffmpeg: 158 live runs, docs/BENCHMARKS.md and the README table.
 
 ## Never verified
-A real camera, a Retina display, several displays and the frame rate on a Mac; macOS 13 and 14; a real Linux computer and webcam;
+On a Mac: a real camera, a Retina display, several displays and the frame rate; macOS 13 and 14; a real Linux computer and webcam;
 Windows on ARM (built only); Intel graphics; HDR; monitors with different scaling; a really old computer; the system shutting down
 while recording (the repair after a killed process is tested).
 
@@ -365,6 +365,12 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - AMD low-latency mode narrowed instead of removed: on for H.264 at <= 30 fps up to 2880x1800, off at 60, above that
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
+
+## Session 2026-12-24 (1.0.0)
+- Scope frozen by the owner; 1.0.0 prepared on branch `v1`, merged into dev (PR #9) and main (PR #7), tag `v1.0.0`.
+- Privacy fixes: muted sound is dropped by the time it was captured, a camera hidden during the countdown stays out, and a
+  window on X11 is recorded from its own picture. CHANGELOG.md has the user's view, the security advisory the affected versions.
+- Results against v0.1.3 and the 0.1.4 candidate: research/v1-comparison.md. Later work: BACKLOG.md, "After 1.0.0".
 
 ## Session 2026-12-23 (recording memory, on dev)
 - The camera's YUY2 picture was copied to full-size planes before scaling (1.8 MB at 720p). It is now resampled straight

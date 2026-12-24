@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/G26karthik/opr/releases"><b>Download</b></a> &middot;
+  <a href="https://github.com/G26karthik/opr/releases/latest"><b>Download</b></a> &middot;
   <a href="docs/INSTALL.md">Install help</a> &middot;
   <a href="docs/FEATURES.md">Features</a> &middot;
   <a href="docs/BENCHMARKS.md">Benchmarks</a> &middot;
@@ -26,12 +26,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/ui/after-home-screen.png" width="360" alt="OPR 0.1.3 main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
+  <img src="docs/media/ui/after-home-screen.png" width="360" alt="OPR main window on Windows 11: Screen, Window and Area tabs, a preview of the chosen display, Camera, Mic, Sound and Quality buttons, and the red Record bar">
   &nbsp;
-  <img src="docs/media/ui/after-saved.png" width="360" alt="OPR 0.1.3 after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
+  <img src="docs/media/ui/after-saved.png" width="360" alt="OPR after a recording: the saved file with Copy file, Show, Rename, Cut and Delete">
 </p>
 
-<p align="center"><sub>The two windows above are the redesigned window of version 0.1.3, on Windows 11. Version 0.1.2 looks different.</sub></p>
+<p align="center"><sub>The two windows above are from a build shortly before 1.0.0, on Windows 11. In 1.0.0 the Camera, Mic and Sound buttons also say "on" or "off".</sub></p>
 
 This page describes version **1.0.0**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
@@ -44,13 +44,13 @@ This page describes version **1.0.0**. The builds are not code-signed, so Window
 
 ## Download
 
-Get the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases) and check it against SHA256SUMS. This page describes version 1.0.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest) and check it against SHA256SUMS. This page describes version 1.0.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
 | Windows, x64 (or ARM) | `OPR-<version>-windows-x64.zip` (`-arm64`) | Unzip, double-click `opr.exe`. No installer. |
 | macOS 13 or later, Apple silicon or Intel | `OPR-<version>-macos-arm64.dmg` (`-x64.dmg` for Intel) | Open the `.dmg`, drag OPR into Applications. |
-| Linux, x86_64 or aarch64 (from 0.1.2) | `OPR-<version>-linux-x86_64.AppImage` (`-aarch64`) | `chmod +x OPR-*.AppImage`, then run it. |
+| Linux, x86_64 or aarch64 | `OPR-<version>-linux-x86_64.AppImage` (`-aarch64`) | `chmod +x OPR-*.AppImage`, then run it. |
 
 Then choose what to record, press the red button, and press it again to stop. The file is saved in the `OPR` folder inside your Videos folder.
 
@@ -60,7 +60,9 @@ Then choose what to record, press the red button, and press it again to stop. Th
 
 **Linux.** Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer), PipeWire, ALSA and fontconfig.
 
-More detail, including checksums and the Linux libraries: [docs/INSTALL.md](docs/INSTALL.md).
+**Coming from 0.1.x?** Please update: 1.0.0 has three privacy fixes ([CHANGELOG.md](CHANGELOG.md)). Replace the old file with the new one; your settings and recordings stay.
+
+More detail, including checksums, updating and the Linux libraries: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## What the repository shows
 
@@ -78,7 +80,7 @@ between recordings 58 to 72 MB in 0.1.3 and 22 to 25 MB in 1.0.0 ([docs/research
 
 | Platform | How it was tested |
 |---|---|
-| Windows 11, x64 | Real hardware: one laptop |
+| Windows 11, x64 | Real hardware: one laptop, with a real webcam and microphone checked by hand before 1.0.0 |
 | Windows on ARM | Built, never run |
 | Linux, X11 and Wayland | Virtual machines (Ubuntu 24.04, GNOME 46 and KDE Plasma 5.27). Not a physical Linux computer |
 | macOS 13 and later | Hosted virtual Macs (macOS 15 and 26, Apple silicon; macOS 15, Intel). No real camera, no Retina display |
@@ -96,12 +98,12 @@ In 1.0.0:
 - MP4 with H.264 video and AAC audio (Opus on Linux).
 - Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
 
-New in 0.1.3: instant replay of the last 30 seconds, a Cut button on the result screen,
+New since 0.1.2, the version published before this one: instant replay of the last 30 seconds, a Cut button on the result screen,
 an optional separate camera file, click zoom and a pointer log, optional AV1 (Windows), separate microphone and system tracks,
 less copying in capture on Windows, macOS and Linux, Wayland keeping your screen choice and opt-in global shortcuts, and the redesigned window.
 Most of it was checked with tests and on one Windows laptop, not on real Linux or macOS hardware.
 
-New in 1.0.0: fixes to muting, hiding the camera and recording a window on Linux, a
+Also new: three privacy fixes (muted microphone, camera hidden during the countdown, windows on Linux with X11), a
 smaller copy of 10, 25 or 50 MB for sharing (Windows), sound and camera that line up by themselves, steadier motion,
 smaller downloads, a faster start and less memory on Windows, and a safer start: OPR never records another window, display
 or camera than the one it shows, and renames, deletes or repairs only files a recording created. The full list is in
