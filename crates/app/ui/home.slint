@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
 import { Button, Icon, IconButton, Level, Menu, Pressable, Tabs } from "widgets.slint";
 import { Field, List, Page, State } from "state.slint";
+import { Customize } from "camera.slint";
 import { Stage } from "stage.slint";
 
 // A toggle (or menu) as a pill: icon and label, filled when on. A second small pill opens the list of devices.
@@ -123,31 +124,6 @@ component Marks inherits Rectangle {
     }
 }
 
-component StripButton inherits IconButton {
-    size: 36px;
-}
-
-component Strip inherits HorizontalLayout {
-    alignment: center;
-    spacing: 4px;
-    for glyph[i] in [Glyph.circle, Glyph.rounded, Glyph.square, Glyph.rectangle, Glyph.oval]: StripButton {
-        glyph: glyph;
-        label: ["Circle", "Rounded square", "Square", "Rectangle", "Oval"][i];
-        on: State.shape == i;
-        clicked => { State.pick-shape(i); }
-    }
-    Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
-    // Shapes of your own: drawn, or taken from a file.
-    for glyph[j] in [Glyph.draw, Glyph.svg, Glyph.frame]: StripButton {
-        glyph: glyph;
-        label: ["Draw your own shape", "Import an SVG shape from a file", "Import a PNG frame from a file"][j];
-        on: State.shape == j + 5;
-        clicked => { State.pick-shape(j + 5); }
-    }
-    Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Theme.line; } }
-    StripButton { glyph: Glyph.ring; label: "Border"; on: State.border; clicked => { State.border = !State.border; State.edited(Field.border); } }
-}
-
 export component Home inherits VerticalLayout {
     padding: Theme.margin;
     spacing: 16px;
@@ -170,7 +146,7 @@ export component Home inherits VerticalLayout {
         Stage { width: parent.width; editable: true; }
         Marks { }
     }
-    if State.strip-open && State.camera-on: Strip { }
+    if State.camera-on: Customize { }
     HorizontalLayout {
         height: 40px;
         spacing: 12px;
@@ -181,7 +157,7 @@ export component Home inherits VerticalLayout {
             horizontal-stretch: 1;
             accessible-role: text;
         }
-        if State.source != 2 && (State.source-items.length > 1 || State.source-current < 0): Pressable {
+        if State.source == 1 || (State.source == 0 && State.source-items.length > 1): Pressable {
             horizontal-stretch: 1;
             radius: 20px;
             background: self.hovered ? Theme.hover : Theme.surface;
@@ -190,7 +166,7 @@ export component Home inherits VerticalLayout {
             accessible-role: combobox;
             accessible-label: State.source == 0 ? "Display" : "Window";
             accessible-value: State.source-name;
-            clicked => { picker.open(); }
+            clicked => { if (State.source == 0) { displays.open(); } else { State.open-windows(); } }
             HorizontalLayout {
                 spacing: 8px;
                 padding-left: 16px;
@@ -199,30 +175,20 @@ export component Home inherits VerticalLayout {
                 Rectangle { horizontal-stretch: 1; }
                 Icon { glyph: Glyph.chevron; size: 14px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
             }
-            // Record was pressed with no window chosen: the picker opens once it is on screen, also when that press
-            // brought this page back.
-            Timer {
-                interval: 1ms;
-                running: State.picker-wanted;
-                triggered => {
-                    State.picker-wanted = false;
-                    picker.open();
-                }
-            }
-            picker := Menu {
+            displays := Menu {
                 model: State.source-items;
                 current: State.source-current;
                 menu-width: 360px;
                 x: 0;
                 y: -self.menu-height - 8px;
-                list-opened => { State.list-opened(State.source == 0 ? List.displays : List.windows); }
+                list-opened => { State.list-opened(List.displays); }
                 chosen(i) => {
                     State.source-current = i;
                     State.edited(Field.source-item);
                 }
             }
         }
-        if State.source != 2 && State.source-items.length <= 1 && State.source-current >= 0: Rectangle {
+        if State.source == 0 && State.source-items.length <= 1: Rectangle {
             horizontal-stretch: 1;
             border-radius: 20px;
             border-width: 1px;

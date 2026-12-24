@@ -1,0 +1,127 @@
+import { Theme } from "theme.slint";
+import { Glyph } from "glyphs.slint";
+import { Icon, IconButton, Pressable } from "widgets.slint";
+import { List, Page, State, WindowCard } from "state.slint";
+
+// The application's icon, or the first letter of its name.
+component Face inherits Rectangle {
+    in property <WindowCard> card;
+    in property <length> size;
+    width: size;
+    height: size;
+    if card.icon.width > 0: Image { width: parent.width; height: parent.height; source: root.card.icon; image-fit: contain; accessible-role: none; }
+    if card.icon.width == 0: Rectangle {
+        border-radius: root.size / 4;
+        background: Theme.hover;
+        Text { width: parent.width; height: parent.height; text: root.card.initial; color: Theme.ink; font-size: root.size * 0.5; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+component Card inherits Pressable {
+    in property <WindowCard> card;
+    in property <bool> chosen;
+    radius: 12px;
+    background: self.hovered || self.pressed ? Theme.hover : Theme.surface;
+    border-width: chosen ? 2px : 1px;
+    border-color: chosen ? Theme.ink : Theme.line;
+    accessible-role: list-item;
+    accessible-label: card.title + ", " + card.app;
+    accessible-item-selectable: true;
+    accessible-item-selected: chosen;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+        Rectangle {
+            height: 100px;
+            border-radius: Theme.stage-radius;
+            background: Theme.ground;
+            clip: true;
+            if root.card.picture.width > 0: Image { width: parent.width; height: parent.height; source: root.card.picture; image-fit: contain; accessible-role: none; }
+            if root.card.picture.width == 0: Face { card: root.card; size: 40px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            if root.chosen: Rectangle {
+                width: 24px;
+                height: 24px;
+                x: parent.width - self.width - 4px;
+                y: 4px;
+                border-radius: 12px;
+                background: Theme.on;
+                Icon { glyph: Glyph.check; size: 16px; color: Theme.on-ink; x: 4px; y: 4px; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            height: 36px;
+            Face { card: root.card; size: 20px; cross-axis-self-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: root.card.title; color: Theme.ink; font-size: 13px; font-weight: 650; overflow: elide; accessible-role: none; }
+                Text { text: root.card.app; color: Theme.ink-soft; font-size: 12px; overflow: elide; accessible-role: none; }
+            }
+        }
+    }
+}
+
+export component Windows inherits VerticalLayout {
+    property <length> gap: 10px;
+    property <length> card-w: (Theme.window-width - 2 * Theme.margin - gap - 10px) / 2;
+    property <length> card-h: 160px;
+    /// The card that the arrow keys go to.
+    property <int> target: -1;
+    padding: Theme.margin;
+    spacing: 12px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        IconButton { glyph: Glyph.back; label: "Back"; size: 44px; clicked => { State.page = Page.home; } }
+        Text { color: Theme.ink; text: "Choose a window"; font-size: 22px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
+        IconButton { glyph: Glyph.refresh; label: "Look for windows again"; size: 44px; clicked => { State.list-opened(List.windows); } }
+    }
+    Text { text: "Only the window you choose is recorded. Recording starts when you press Record."; color: Theme.ink-soft; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+    if State.windows.length == 0: Text { text: State.windows-note; color: Theme.ink-soft; height: 160px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; accessible-role: text; }
+    if State.windows.length > 0: FocusScope {
+        height: min(sheet.content-height, 500px);
+        accessible-role: list;
+        accessible-label: "Open windows";
+        accessible-item-count: State.windows.length;
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { State.page = Page.home; return accept; }
+            if (e.text == Key.RightArrow) { root.target = min(root.target + 1, State.windows.length - 1); return accept; }
+            if (e.text == Key.LeftArrow) { root.target = max(root.target - 1, 0); return accept; }
+            if (e.text == Key.DownArrow) { if (root.target + 2 < State.windows.length) { root.target += 2; } return accept; }
+            if (e.text == Key.UpArrow) { if (root.target >= 2) { root.target -= 2; } return accept; }
+            return reject;
+        }
+        sheet := Flickable {
+            content-height: ceil(State.windows.length / 2) * (root.card-h + root.gap) - root.gap + 8px;
+            for card[i] in State.windows: Card {
+                property <bool> wanted: root.target == i;
+                x: 4px + mod(i, 2) * (root.card-w + root.gap);
+                y: 4px + floor(i / 2) * (root.card-h + root.gap);
+                width: root.card-w;
+                height: root.card-h;
+                card: card;
+                chosen: State.source-current == i;
+                accessible-item-index: i;
+                init => {
+                    if (i == max(State.source-current, 0)) {
+                        root.target = i;
+                        self.focus();
+                    }
+                }
+                changed wanted => { if (self.wanted) { self.focus(); } }
+                changed focused => { if (self.focused) { root.target = i; } }
+                clicked => { State.pick-window(i); }
+            }
+        }
+        Rectangle {
+            x: parent.width - 4px;
+            width: 4px;
+            y: -sheet.content-y / sheet.content-height * sheet.height;
+            height: sheet.height * sheet.height / sheet.content-height;
+            border-radius: 2px;
+            background: Theme.ink-soft.with-alpha(0.5);
+            visible: sheet.content-height > sheet.height;
+        }
+    }
+}

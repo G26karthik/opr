@@ -178,6 +178,7 @@ impl App {
                     on_ui(move |app| {
                         app.devices.borrow_mut().windows_listed(windows, app.settings.borrow().window.as_ref());
                         app.push_source();
+                        app.show_windows();
                     });
                 });
             }

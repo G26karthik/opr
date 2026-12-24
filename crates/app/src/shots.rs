@@ -3,7 +3,7 @@
 //! The pictures are synthetic: no real screen or camera is ever shown.
 
 use crate::{
-    MainWindow, Page, Selector, State, Theme, Toolbar,
+    Field, MainWindow, Page, Selector, State, Theme, Toolbar, WindowCard,
     app::{BORDER_COLORS, strings},
 };
 use slint::{
@@ -208,9 +208,24 @@ fn every_view_renders() {
         st.set_bubble_w(88.0);
         st.set_bubble_h(88.0);
         st.set_bubble_visible(true);
-        st.set_strip_open(true);
         st.set_shape(0);
+        // The first time, the way to change the camera is explained; doing it once is enough.
+        let hinted = Rc::new(std::cell::Cell::new(false));
+        let told = hinted.clone();
+        st.on_edited(move |field| told.set(told.get() || field == Field::CameraHint));
+        st.set_camera_hint(true);
+        shoot("home-camera-hint", 1.0);
+        click(356.0, 252.0);
+        assert!(
+            st.get_strip_open() && !st.get_camera_hint() && hinted.get(),
+            "the first click on the camera opens its choices"
+        );
         shoot("home-camera", 1.0);
+        click(90.0, 337.0);
+        assert!(!st.get_strip_open(), "Customize camera closes them");
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        click(90.0, 337.0);
+        assert!(st.get_strip_open(), "and opens them");
         shoot("home-camera-125", 1.25);
 
         st.set_source(1);
@@ -229,32 +244,59 @@ fn every_view_renders() {
         shoot("home-window-finding", 1.0);
         st.set_record_wait("".into());
 
-        // Record with no window chosen opens the picker, which asks for a fresh list.
-        let listed = Rc::new(std::cell::Cell::new(false));
-        let seen = listed.clone();
-        st.on_list_opened(move |_| seen.set(true));
-        st.set_source_items(strings(["Lecture notes (editor)", "Inbox (mail)"]));
         st.set_source_current(-1);
         st.set_source_name("Choose a window".into());
-        render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        st.set_picker_wanted(true);
-        render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        std::thread::sleep(std::time::Duration::from_millis(5)); // the picker opens on a timer
+        let opened = Rc::new(std::cell::Cell::new(false));
+        let seen = opened.clone();
+        st.on_open_windows(move || seen.set(true));
         shoot("home-window-choose", 1.0);
-        assert!(listed.get(), "the window picker did not open");
-        assert!(!st.get_picker_wanted(), "it opens once");
-        click(5.0, 5.0);
-        // Pressed on another page, Record brings Home back and the picker opens there.
-        listed.set(false);
-        st.set_page(Page::Settings);
-        render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        st.set_picker_wanted(true);
+        click(100.0, 341.0);
+        assert!(opened.get(), "the choice of a window opens the picker");
+
+        // The picker: a picture of each window, or the icon, or the first letter.
+        let card = |title: &str, app: &str, picture: slint::Image, icon: slint::Image| WindowCard {
+            title: title.into(),
+            app: app.into(),
+            initial: app[..1].into(),
+            icon,
+            picture,
+        };
+        let none = slint::Image::default;
+        let cards = vec![
+            card("Lecture 7: Eigenvalues and eigenvectors.pdf", "Reader", desktop(), bubble(32)),
+            card("Lecture notes", "Editor", desktop(), none()),
+            card("Inbox (14)", "Mail", none(), bubble(32)),
+            card("main.rs", "Terminal", none(), none()),
+            card("Budget", "Sheets", desktop(), bubble(32)),
+        ];
+        let (picked, closed) = (Rc::new(std::cell::Cell::new(-1)), Rc::new(std::cell::Cell::new(0)));
+        let (to_pick, to_close) = (picked.clone(), closed.clone());
+        st.on_pick_window(move |i| to_pick.set(i));
+        st.on_windows_closed(move || to_close.set(to_close.get() + 1));
+        st.set_windows(ModelRc::new(VecModel::from(cards)));
+        st.set_source_current(1);
+        st.set_page(Page::Windows);
+        shoot("windows", 1.0);
+        shoot("windows-125", 1.25);
+        click(120.0, 400.0);
+        assert_eq!(picked.get(), 2, "a click on the third card");
+        let key = |text: slint::SharedString| {
+            main.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            main.window().dispatch_event(WindowEvent::KeyReleased { text });
+            render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        };
+        use slint::platform::Key;
+        key(Key::RightArrow.into());
+        key(Key::DownArrow.into());
+        key(Key::Return.into());
+        assert_eq!(picked.get(), 4, "from the chosen second card to the third, and down to the fifth");
+        key(Key::Escape.into());
+        assert_eq!((st.get_page(), closed.get()), (Page::Home, 1), "Escape leaves, and the pictures go");
+        st.set_windows(ModelRc::default());
+        st.set_windows_note("No open window was found. Open one, then look again.".into());
+        st.set_page(Page::Windows);
+        shoot("windows-none", 1.0);
         st.set_page(Page::Home);
-        render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        render(main.window(), &adapter, (440, 1100), 1.0, ground);
-        assert!(listed.get(), "the window picker did not open after a page change");
-        click(5.0, 5.0);
         st.set_source_current(0);
 
         st.set_source(2);
@@ -273,13 +315,28 @@ fn every_view_renders() {
         st.set_page(Page::Settings);
         for (name, scroll) in [
             ("settings-top", 0.0),
-            ("settings-camera", -330.0),
-            ("settings-shortcuts", -640.0),
-            ("settings-about", -900.0),
+            ("settings-more", -480.0),
+            ("settings-camera", -960.0),
+            ("settings-shortcuts", -1440.0),
+            ("settings-about", -1900.0),
         ] {
             st.set_settings_scroll(scroll);
             shoot(name, 1.0);
         }
+        st.set_advanced(true);
+        shoot("settings-advanced", 1.0);
+        st.set_advanced(false);
+        // From the camera's own choices, Settings opens at its Camera part.
+        st.set_page(Page::Home);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        st.set_settings_scroll(0.0);
+        st.set_settings_at_camera(true);
+        st.set_page(Page::Settings);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        std::thread::sleep(std::time::Duration::from_millis(5)); // it scrolls on a timer
+        main.window().request_redraw();
+        shoot("settings-at-camera", 1.0);
+        assert!(st.get_settings_scroll() < -400.0 && !st.get_settings_at_camera(), "{}", st.get_settings_scroll());
         st.set_settings_scroll(0.0);
 
         st.set_page(Page::Result);

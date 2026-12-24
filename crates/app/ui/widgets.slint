@@ -186,7 +186,7 @@ export component Slider inherits Rectangle {
         height: 4px;
         border-radius: 2px;
         background: Theme.line;
-        Rectangle { width: parent.width * root.fraction; border-radius: 2px; background: Theme.on; }
+        Rectangle { x: 0; width: parent.width * root.fraction; border-radius: 2px; background: Theme.on; }
     }
     thumb := Rectangle {
         width: 16px;

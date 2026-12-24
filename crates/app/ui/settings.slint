@@ -1,7 +1,8 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Glyph } from "glyphs.slint";
-import { Button, Field as TextField, IconButton, Pressable, Slider, Switch, Tabs } from "widgets.slint";
+import { Button, Field as TextField, Icon, IconButton, Pressable, Slider, Switch, Tabs } from "widgets.slint";
+import { Shapes, SizeSlider } from "camera.slint";
 import { Field, Page, State } from "state.slint";
 
 component Heading inherits Text {
@@ -62,6 +63,7 @@ component ShortcutKey inherits Rectangle {
         clicked => { root.capturing = true; fs.focus(); }
     }
     fs := FocusScope {
+        focus-on-click: false; // it would keep the first click from the button under it
         focus-changed-event => {
             if (!self.has-focus) { root.capturing = false; } else { root.ensure-visible(ScrollBehavior.instant); }
         }
@@ -150,11 +152,20 @@ export component Settings inherits VerticalLayout {
         height: 560px;
         content-height: body.preferred-height;
         content-y <=> State.settings-scroll;
+        // Once the page is laid out: before that, the heading is not where it will be.
+        Timer {
+            interval: 1ms;
+            running: State.settings-at-camera;
+            triggered => {
+                State.settings-at-camera = false;
+                page.content-y = -camera.y;
+            }
+        }
         body := VerticalLayout {
             x: 0px;
             width: parent.width - 14px;
             spacing: 0px;
-            Heading { text: "Recording and quality"; }
+            Heading { text: "Recording"; }
             VerticalLayout {
                 spacing: 8px;
                 padding-top: 6px;
@@ -166,11 +177,11 @@ export component Settings inherits VerticalLayout {
                     current <=> State.quality;
                     selected => { State.edited(Field.quality); }
                 }
-                Text { text: ["Sharp and smooth; adapts to this computer.", "Smaller files, easy to send by mail or chat.", "Fine detail; larger files.", "Finest detail at the full size of the screen. Not lossless; files are the largest.", "You choose how strongly the picture is compressed."][State.quality]; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+                Text { text: ["Recommended. Text stays sharp, files stay small, and OPR adapts to this computer.", "Smaller files, easy to send by mail or chat. The picture is a little softer.", "Finer detail; larger files.", "The finest detail at the full size of the screen. The files are the largest. Not lossless.", "You choose how strongly the picture is compressed."][State.quality]; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
             }
             if State.quality == 4: Row {
                 label: "Compression strength";
-                help: "0 keeps the most detail, 100 compresses the most. The size depends on the content.";
+                help: "0 keeps the most detail, 100 makes the smallest files. The size depends on what is on the screen.";
                 Slider {
                     width: 170px;
                     label: "Compression strength";
@@ -182,30 +193,12 @@ export component Settings inherits VerticalLayout {
                     changed => { State.edited(Field.strength); }
                 }
             }
-            if State.av1-available: Row {
-                label: "Smaller files with AV1";
-                help: "Uses the AV1 encoder of this computer's graphics chip. Files are smaller, but some players, chat apps and editors cannot open AV1 yet. Applies to the next recording.";
-                Switch { label: "Smaller files with AV1"; checked <=> State.av1; cross-axis-self-alignment: center; toggled => { State.edited(Field.codec); } }
-            }
-            VerticalLayout {
-                spacing: 8px;
-                padding-top: 6px;
-                padding-bottom: 14px;
-                Text { color: Theme.ink; text: "Resolution"; accessible-role: none; }
-                Tabs {
-                    label: "Resolution";
-                    model: ["Automatic", "Native", "2160p", "1440p", "1080p", "720p"];
-                    current <=> State.resolution;
-                    selected => { State.edited(Field.resolution); }
-                }
-                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side (8192 in AV1) the picture is made smaller so the video encoder can handle it. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
-            }
             Row {
-                label: "Frames per second";
-                help: "30 suits talks; 60 is smoother for games. 120 is not offered.";
+                label: "Smoothness";
+                help: "Pictures per second. 30 suits talks and lessons; 60 looks smoother for games and video, and makes larger files.";
                 Tabs {
                     width: 150px;
-                    label: "Frames per second";
+                    label: "Smoothness, pictures per second";
                     model: ["24", "30", "60"];
                     current: State.fps == 60 ? 2 : State.fps == 24 ? 0 : 1;
                     selected(i) => {
@@ -215,91 +208,42 @@ export component Settings inherits VerticalLayout {
                 }
             }
             Row {
-                label: "Sound quality";
-                help: "Higher numbers sound clearer and make larger files (kilobits per second). Auto follows the quality.";
-                Tabs {
-                    width: 230px;
-                    label: "Sound quality";
-                    model: ["Auto", "96", "128", "160", "192"];
-                    current <=> State.audio;
-                    selected => { State.edited(Field.audio); }
-                }
+                label: "Countdown before recording";
+                help: "Three seconds to get ready.";
+                Switch { label: "Countdown before recording"; checked <=> State.countdown; cross-axis-self-alignment: center; toggled => { State.edited(Field.countdown); } }
             }
             Row {
-                label: "Separate tracks for microphone and system audio";
-                help: "Adds one track for each after the full mix. Needs both on.";
-                Switch { label: "Separate tracks for microphone and system audio"; checked <=> State.separate-audio; cross-axis-self-alignment: center; toggled => { State.edited(Field.separate-audio); } }
+                label: "Show the mouse pointer";
+                help: "The recording shows where you point.";
+                Switch { label: "Show the mouse pointer"; checked <=> State.cursor; cross-axis-self-alignment: center; toggled => { State.edited(Field.cursor); } }
             }
             if Platform.os == OperatingSystemType.windows: Row {
-                label: "Reduce echo from the speakers";
-                help: "Asks Windows to cancel speaker sound out of the microphone, where the microphone supports it. Reduces the echo, does not remove it. Applies to the next recording.";
-                Switch { label: "Reduce echo from the speakers"; checked <=> State.reduce-echo; cross-axis-self-alignment: center; toggled => { State.edited(Field.reduce-echo); } }
-            }
-            Row {
-                label: "Save pointer movement and clicks next to the recording";
-                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. On Linux desktops that use Wayland it holds no movement or clicks, because Wayland does not give them to recorders. Applies to the next recording.";
-                Switch { label: "Save pointer movement and clicks next to the recording"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
-            }
-            Row {
-                label: "Zoom in where you click";
-                help: "Zooms the recording in to where you press the left button and follows the pointer, then zooms back out after a few seconds without moving. Windows only, and only when the computer's graphics chip makes the video. Applies to the next recording.";
-                Switch { label: "Zoom in where you click"; checked <=> State.click-zoom; cross-axis-self-alignment: center; toggled => { State.edited(Field.click-zoom); } }
-            }
-            Row {
-                label: "Save the camera to its own file";
-                help: "Records the camera at full size to a separate .camera.mp4 file next to the recording, instead of drawing it into the picture, so you can place it later in an editor. Hiding the camera with the toolbar button makes it black in this file too. Applies to the next recording.";
-                Switch { label: "Save the camera to its own file"; checked <=> State.camera-file; cross-axis-self-alignment: center; toggled => { State.edited(Field.camera-file); } }
+                label: "Zoom in where I click";
+                help: "The video moves closer to where you click and follows the mouse, then moves back out after a few seconds. Good for showing small buttons. Does not work when the processor has to make the video.";
+                Switch { label: "Zoom in where I click"; checked <=> State.click-zoom; cross-axis-self-alignment: center; toggled => { State.edited(Field.click-zoom); } }
             }
             if !State.portal: Row {
-                label: "Keep the last 30 seconds for instant replay";
-                help: "Press the Save the replay shortcut while recording to keep them as a file. It reads them back from the recording file, so it needs little memory. Applies to the next recording.";
-                Switch { label: "Keep the last 30 seconds for instant replay"; checked <=> State.replay; cross-axis-self-alignment: center; toggled => { State.edited(Field.replay); } }
-            }
-            Row {
-                label: "Restore defaults";
-                help: "Quality, AV1, resolution, frame rate and sound quality only.";
-                Button { text: "Restore"; cross-axis-self-alignment: center; clicked => { State.restore-defaults(); } }
+                label: "Instant replay";
+                help: "While you record, press the \"Save the replay\" shortcut to keep the last 30 seconds as a file of their own.";
+                Switch { label: "Instant replay"; checked <=> State.replay; cross-axis-self-alignment: center; toggled => { State.edited(Field.replay); } }
             }
             Row {
                 label: "Save to";
                 Text { text: State.folder-short; color: Theme.ink-soft; overflow: elide; horizontal-alignment: right; vertical-alignment: center; width: 150px; accessible-role: text; accessible-label: "Save folder"; accessible-description: State.folder; accessible-value: State.folder; }
                 Button { text: "Change"; cross-axis-self-alignment: center; clicked => { State.choose-folder(); } }
             }
-            Row { label: "Show the mouse cursor"; Switch { label: "Show the mouse cursor"; checked <=> State.cursor; cross-axis-self-alignment: center; toggled => { State.edited(Field.cursor); } } }
-            Row { label: "Countdown before recording"; help: "Three seconds."; Switch { label: "Countdown before recording"; checked <=> State.countdown; cross-axis-self-alignment: center; toggled => { State.edited(Field.countdown); } } }
-            Heading { text: "Camera"; }
-            Row { label: "Mirror the picture"; Switch { label: "Mirror the picture"; checked <=> State.mirror; cross-axis-self-alignment: center; toggled => { State.edited(Field.mirror); } } }
-            Row { label: "Border"; Switch { label: "Border"; checked <=> State.border; cross-axis-self-alignment: center; toggled => { State.edited(Field.border); } } }
-            if State.border: HorizontalLayout {
+            camera := Heading { text: "Camera"; }
+            VerticalLayout {
                 spacing: 8px;
-                height: 40px;
-                alignment: end;
-                for color[i] in State.border-colors: Swatch {
-                    fill: color;
-                    name: "Border colour " + (i + 1);
-                    selected: State.border-color == i;
-                    cross-axis-self-alignment: center;
-                    clicked => {
-                        State.border-color = i;
-                        State.edited(Field.border-color);
-                    }
-                }
+                padding-top: 12px;
+                padding-bottom: 8px;
+                Text { color: Theme.ink; text: "Shape"; accessible-role: none; }
+                Shapes { }
             }
+            Row { label: "Size"; SizeSlider { width: 170px; cross-axis-self-alignment: center; } }
             Row {
-                label: "Zoom";
-                Slider {
-                    width: 170px;
-                    label: "Camera zoom";
-                    minimum: 1;
-                    maximum: 3;
-                    step: 0.1;
-                    value <=> State.zoom;
-                    cross-axis-self-alignment: center;
-                    changed => { State.edited(Field.zoom); }
-                }
-            }
-            Row {
-                label: "Position";
+                label: "Corner";
+                help: "Or drag the camera in the preview.";
                 HorizontalLayout {
                     spacing: 2px;
                     for name[i] in ["Top left", "Top right", "Bottom left", "Bottom right"]: Corner {
@@ -316,8 +260,69 @@ export component Settings inherits VerticalLayout {
                 }
             }
             Row {
+                label: "Mirror";
+                help: "Shows you as in a mirror, in the recording too. Turn it off when you hold text up to the camera.";
+                Switch { label: "Mirror"; checked <=> State.mirror; cross-axis-self-alignment: center; toggled => { State.edited(Field.mirror); } }
+            }
+            Row {
+                label: "Border";
+                help: "A coloured line around the camera.";
+                Switch { label: "Border"; checked <=> State.border; cross-axis-self-alignment: center; toggled => { State.edited(Field.border); } }
+            }
+            if State.border: HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                alignment: end;
+                for color[i] in State.border-colors: Swatch {
+                    fill: color;
+                    name: "Border colour " + (i + 1);
+                    selected: State.border-color == i;
+                    cross-axis-self-alignment: center;
+                    clicked => {
+                        State.border-color = i;
+                        State.edited(Field.border-color);
+                    }
+                }
+            }
+            Row {
+                label: "Shadow";
+                help: "A soft shadow that lifts the camera off the screen. Not with a PNG frame.";
+                Switch { label: "Shadow"; checked <=> State.shadow; cross-axis-self-alignment: center; toggled => { State.edited(Field.shadow); } }
+            }
+            Row {
+                label: "Zoom";
+                help: "Moves in on your face. The camera keeps its size in the video.";
+                Slider {
+                    width: 170px;
+                    label: "Camera zoom";
+                    minimum: 1;
+                    maximum: 3;
+                    step: 0.1;
+                    value <=> State.zoom;
+                    cross-axis-self-alignment: center;
+                    changed => { State.edited(Field.zoom); }
+                }
+            }
+            for axis[i] in ["left or right", "up or down"]: Row {
+                label: "Move the picture " + axis;
+                help: i == 0 ? "Puts your face in the middle without moving the camera." : "Works once you have zoomed in, and with wide shapes.";
+                Slider {
+                    width: 170px;
+                    label: "Move the camera picture " + axis;
+                    minimum: -1;
+                    maximum: 1;
+                    step: 0.1;
+                    value: i == 0 ? State.pan-x : State.pan-y;
+                    cross-axis-self-alignment: center;
+                    changed(to) => {
+                        if (i == 0) { State.pan-x = to; } else { State.pan-y = to; }
+                        State.edited(Field.framing);
+                    }
+                }
+            }
+            Row {
                 label: "Saved looks";
-                help: State.presets.length == 0 ? "Save the current look to bring it back later." : "";
+                help: "A look is the shape, size, place, border, shadow and zoom together. Save it under a name to bring it back with one click.";
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -338,6 +343,25 @@ export component Settings inherits VerticalLayout {
                 Button { text: "Apply"; accessible-label: "Apply " + name; cross-axis-self-alignment: center; clicked => { State.apply-preset(i); } }
                 IconButton { glyph: Glyph.trash; label: "Delete " + name; cross-axis-self-alignment: center; clicked => { State.delete-preset(i); } }
             }
+            Heading { text: "Sound"; }
+            VerticalLayout {
+                spacing: 8px;
+                padding-top: 6px;
+                padding-bottom: 14px;
+                Text { color: Theme.ink; text: "Sound quality"; accessible-role: none; }
+                Tabs {
+                    label: "Sound quality";
+                    model: ["Auto", "96", "128", "160", "192"];
+                    current <=> State.audio;
+                    selected => { State.edited(Field.audio); }
+                }
+                Text { text: "Auto follows the quality of the recording. Higher numbers sound clearer and make larger files (kilobits per second)."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+            }
+            if Platform.os == OperatingSystemType.windows: Row {
+                label: "Reduce echo";
+                help: "For recording without headphones: Windows takes the sound of your speakers out of the microphone, as far as the microphone supports it. Some echo can remain.";
+                Switch { label: "Reduce echo"; checked <=> State.reduce-echo; cross-axis-self-alignment: center; toggled => { State.edited(Field.reduce-echo); } }
+            }
             Heading { text: "Shortcuts"; }
             if State.portal: Row {
                 label: "Ask the desktop for global shortcuts";
@@ -348,6 +372,65 @@ export component Settings inherits VerticalLayout {
                 label: label;
                 help: State.shortcut-problems[i];
                 ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }
+            }
+            advanced-heading := Pressable {
+                height: 64px;
+                radius: 12px;
+                accessible-role: button;
+                accessible-label: "Advanced";
+                accessible-expandable: true;
+                accessible-expanded: State.advanced;
+                clicked => { State.advanced = !State.advanced; }
+                HorizontalLayout {
+                    padding-top: 20px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: "Advanced"; color: Theme.ink; font-size: 18px; font-weight: 650; accessible-role: none; }
+                        Text { text: "Picture size, extra files for editing, defaults"; color: Theme.ink-soft; font-size: 12px; accessible-role: none; }
+                    }
+                    Icon { glyph: State.advanced ? Glyph.chevron-up : Glyph.chevron; size: 16px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
+                }
+            }
+            if State.advanced: VerticalLayout {
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-top: 6px;
+                    padding-bottom: 14px;
+                    Text { color: Theme.ink; text: "Picture size"; accessible-role: none; }
+                    Tabs {
+                        label: "Picture size";
+                        model: ["Auto", "Full", "2160p", "1440p", "1080p", "720p"];
+                        current <=> State.resolution;
+                        selected => { State.edited(Field.resolution); }
+                    }
+                    Text { text: "Auto follows the quality. Full keeps the size of your screen. The numbers are the lines from top to bottom; a smaller screen is never enlarged. Above 4096 pixels on the long side (8192 in AV1) the picture is made smaller, because video encoders stop there."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+                }
+                if State.av1-available: Row {
+                    label: "Smaller files with AV1";
+                    help: "A newer video format. Some players, chat apps and editors cannot open it yet.";
+                    Switch { label: "Smaller files with AV1"; checked <=> State.av1; cross-axis-self-alignment: center; toggled => { State.edited(Field.codec); } }
+                }
+                Row {
+                    label: "Voice and computer sound apart";
+                    help: "For editing: adds your microphone and the computer's sound as two extra sound tracks after the normal mix, which players play. Needs both switched on.";
+                    Switch { label: "Voice and computer sound apart"; checked <=> State.separate-audio; cross-axis-self-alignment: center; toggled => { State.edited(Field.separate-audio); } }
+                }
+                Row {
+                    label: "Camera in a file of its own";
+                    help: "For editing: the camera is saved at full size in a .camera.mp4 file next to the recording and is not in the recording itself. Hiding the camera makes it black there too.";
+                    Switch { label: "Camera in a file of its own"; checked <=> State.camera-file; cross-axis-self-alignment: center; toggled => { State.edited(Field.camera-file); } }
+                }
+                Row {
+                    label: "Mouse movements in a file";
+                    help: State.portal ? "For editing: a small .pointer.csv file next to the recording. On this desktop (Wayland) it stays empty, because recorders are not told where the mouse is." : "For editing: writes where the mouse was and when you clicked into a small .pointer.csv file next to the recording. The video does not change. It stays on this computer.";
+                    Switch { label: "Mouse movements in a file"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
+                }
+                Row {
+                    label: "Restore defaults";
+                    help: "Puts quality, smoothness, picture size, AV1 and sound quality back.";
+                    Button { text: "Restore"; cross-axis-self-alignment: center; clicked => { State.restore-defaults(); } }
+                }
             }
             if State.h264-status != "": Heading { text: "Video encoder (H.264)"; }
             if State.h264-status != "": Row {

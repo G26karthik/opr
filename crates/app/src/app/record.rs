@@ -195,6 +195,10 @@ impl App {
             if self.settings.borrow().source == SourceKind::Window && !self.window_ready() {
                 return;
             }
+            // By the shortcut, with the picker open: its pictures are not kept through a recording.
+            if self.state().get_page() == Page::Windows {
+                self.state().set_page(Page::Home);
+            }
             if let Some(problem) = self.cannot_start(needs_area) {
                 self.notice(&problem);
                 return;
@@ -219,9 +223,7 @@ impl App {
             WindowState::Unchosen => {
                 self.reveal();
                 self.notice("");
-                let st = self.state();
-                st.set_page(Page::Home);
-                st.set_picker_wanted(true);
+                self.open_picker();
             }
         }
         false

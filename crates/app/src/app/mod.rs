@@ -6,12 +6,13 @@ mod devices;
 mod h264;
 mod look;
 mod meter;
+mod picker;
 mod record;
 mod result;
 mod stage;
 
 use crate::{
-    Field, List, MainWindow, State, Toolbar,
+    Field, List, MainWindow, Page, State, Toolbar,
     controller::{Controller, Done},
     files,
     hotkeys::Hotkeys,
@@ -87,6 +88,7 @@ pub struct App {
     shrinking: std::sync::Arc<result::Shrinking>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
+    picker: RefCell<picker::Picker>,
     meter: RefCell<Option<meter::Meter>>,
     hotkeys: RefCell<Option<Hotkeys>>,
     /// The key pressed last, without what Option makes of it: Option+R types ®.
@@ -143,6 +145,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         shrinking: Default::default(),
         sketch: RefCell::default(),
         stage: RefCell::default(),
+        picker: RefCell::default(),
         meter: RefCell::new(None),
         hotkeys: RefCell::new(None),
         #[cfg(target_os = "macos")]
@@ -198,6 +201,10 @@ impl App {
                 with_app(|app| {
                     app.refresh_displays();
                     app.push_source();
+                    // Back from opening the window that is to be recorded.
+                    if app.state().get_page() == Page::Windows {
+                        app.refresh(List::Windows);
+                    }
                 });
             }
             slint::winit_030::EventResult::Propagate
@@ -330,6 +337,7 @@ impl App {
         st.set_camera_file(s.camera_file);
         st.set_desktop_shortcuts(s.desktop_shortcuts);
         st.set_replay(s.replay);
+        st.set_camera_hint(s.camera_hint);
         st.set_version(env!("CARGO_PKG_VERSION").into());
         st.set_border_colors(ModelRc::new(VecModel::from(
             BORDER_COLORS.iter().map(|c| slint::Color::from_rgb_u8(c[0], c[1], c[2])).collect::<Vec<_>>(),
@@ -352,7 +360,11 @@ impl App {
         st.set_mirror(l.mirror);
         st.set_border(l.border.is_some());
         st.set_border_color(BORDER_COLORS.iter().position(|c| *c == s.border_color).map_or(-1, |i| i as i32));
+        st.set_shadow(l.shadow);
         st.set_zoom(l.zoom);
+        st.set_pan_x(l.pan.0);
+        st.set_pan_y(l.pan.1);
+        st.set_camera_size(l.size);
     }
 
     fn push_presets(&self) {
@@ -382,6 +394,7 @@ impl App {
         let app = self.clone();
         st.on_bubble_scrolled(move |n| app.bubble_scrolled(n));
         self.wire_look();
+        self.wire_picker();
         self.wire_h264();
         self.wire_result();
         self.wire_toolbar();
@@ -471,7 +484,11 @@ impl App {
                 self.update(|s| s.border_color(rgb));
                 self.restyled();
             }
+            Field::Shadow => self.restyle(|l| l.shadow = st.get_shadow()),
             Field::Zoom => self.restyle(|l| l.zoom = st.get_zoom()),
+            Field::Framing => self.restyle(|l| l.pan = (st.get_pan_x(), st.get_pan_y())),
+            Field::CameraSize => self.restyle(|l| l.size = st.get_camera_size()),
+            Field::CameraHint => self.update(|s| s.camera_hint = st.get_camera_hint()),
         }
     }
 
