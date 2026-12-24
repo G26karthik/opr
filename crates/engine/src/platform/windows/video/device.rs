@@ -1,5 +1,6 @@
 //! Direct3D 11 devices, and which adapter and monitor show a display or a window.
 
+use super::routes::Adapter;
 use crate::{Error, Result};
 use std::sync::{
     Arc, Mutex, PoisonError, Weak,
@@ -129,6 +130,32 @@ fn create(
     Ok((dev, ctx))
 }
 
+/// An adapter's LUID as one number.
+pub(super) fn id(luid: LUID) -> u64 {
+    u64::from(luid.HighPart as u32) << 32 | u64::from(luid.LowPart)
+}
+
+fn listed(factory: &IDXGIFactory1) -> impl Iterator<Item = IDXGIAdapter1> + '_ {
+    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+}
+
+fn factory() -> Result<IDXGIFactory1> {
+    // A new one each time: an old one does not learn of adapters that came or went.
+    unsafe { CreateDXGIFactory1() }.map_err(fail("Listing the graphics adapters"))
+}
+
+/// Every adapter there is, with a display or without one.
+pub(super) fn adapters() -> Result<Vec<(Adapter, IDXGIAdapter1)>> {
+    let factory = factory()?;
+    let described = listed(&factory).filter_map(|adapter| {
+        let d = unsafe { adapter.GetDesc1() }.ok()?;
+        let software = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+        let (luid, name) = (id(d.AdapterLuid), wide(&d.Description));
+        Some((Adapter { luid, vendor: d.VendorId, model: d.DeviceId, software, name }, adapter))
+    });
+    Ok(described.collect())
+}
+
 /// A monitor and the adapter that drives it.
 pub(super) struct Output {
     pub adapter: IDXGIAdapter1,
@@ -139,9 +166,9 @@ pub(super) struct Output {
 
 pub(super) fn outputs() -> Result<Vec<Output>> {
     let fail = fail("Listing the displays");
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(&fail)?;
+    let factory = factory()?;
     let mut found = Vec::new();
-    for adapter in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
+    for adapter in listed(&factory) {
         for output in (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()) {
             let desc = unsafe { output.GetDesc() }.map_err(&fail)?;
             found.push(Output { adapter: adapter.clone(), monitor: desc.Monitor, name: wide(&desc.DeviceName) });

@@ -10,7 +10,7 @@ use super::{
 use crate::{
     Error, Result,
     frame::{FrameView, Nv12, PixelFormat, Rect},
-    video::{CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPacket},
+    video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{
     sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
@@ -117,11 +117,15 @@ impl SoftMft {
     }
 }
 
+type Picture = (Nv12, i64, FrameHint, (Option<Change>, Option<Rect>));
+
 /// An encoder on a thread of its own, so that reading and converting the next picture overlaps the encode:
 /// one after another they do not fit into a frame at 60 a second. One picture waits at most, a caller faster
 /// than the encoder blocks, and packets come back in order at a later call.
 pub(super) struct Threaded {
-    pictures: Option<SyncSender<(Nv12, i64, FrameHint)>>,
+    pictures: Option<SyncSender<Picture>>,
+    /// What the next picture shows beyond itself (`Nv12Encoder::scene`).
+    scene: (Option<Change>, Option<Rect>),
     packets: Receiver<Result<VideoPacket>>,
     /// Buffers of encoded pictures, for the next ones.
     spare: Receiver<Nv12>,
@@ -132,7 +136,7 @@ pub(super) struct Threaded {
 impl Threaded {
     /// Runs `open` and the encoder it gives on the new thread.
     pub fn open<E: Nv12Encoder>(open: impl FnOnce() -> Result<E> + Send + 'static) -> Result<Self> {
-        let (pictures, work) = sync_channel::<(Nv12, i64, FrameHint)>(1);
+        let (pictures, work) = sync_channel::<Picture>(1);
         let (done, packets) = channel();
         let (used, spare) = channel();
         let (ready, opened) = channel();
@@ -149,7 +153,8 @@ impl Threaded {
                 Ok(())
             };
             let run = || -> Result<()> {
-                for (picture, pts, hint) in work {
+                for (picture, pts, hint, (change, camera)) in work {
+                    encoder.scene(change, camera);
                     encoder.encode(&picture, pts, hint, &mut sink)?;
                     let _ = used.send(picture);
                 }
@@ -160,7 +165,7 @@ impl Threaded {
             }
         });
         let name = opened.recv().map_err(|_| stopped())??;
-        Ok(Self { pictures: Some(pictures), packets, spare, worker: Some(worker), name })
+        Ok(Self { pictures: Some(pictures), scene: (None, None), packets, spare, worker: Some(worker), name })
     }
 }
 
@@ -172,7 +177,8 @@ impl Nv12Encoder for Threaded {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         let mut picture = self.spare.try_recv().unwrap_or_else(|_| Nv12::new(frame.w, frame.h));
         picture.data.clone_from(&frame.data);
-        let sent = self.pictures.as_ref().is_some_and(|p| p.send((picture, pts, hint)).is_ok());
+        let scene = (self.scene.0.take(), self.scene.1);
+        let sent = self.pictures.as_ref().is_some_and(|p| p.send((picture, pts, hint, scene)).is_ok());
         if sent {
             for packet in self.packets.try_iter() {
                 sink(packet?)?;
@@ -206,6 +212,10 @@ impl Nv12Encoder for Threaded {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+
+    fn scene(&mut self, change: Option<Change>, camera: Option<Rect>) {
+        self.scene = (change, camera);
     }
 }
 

@@ -77,6 +77,8 @@ objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# NVENC on a second graphics adapter, loaded at run time (platform/linux/nvenc.rs).
+libloading = "0.8"
 windows = { version = "0.101", features = [
     "Foundation_Metadata",
     "Graphics_Capture",

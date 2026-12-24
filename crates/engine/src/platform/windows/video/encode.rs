@@ -4,7 +4,7 @@
 use super::{
     capture::Screen,
     compose::Target,
-    device::{Gpu, fail},
+    device::{Gpu, fail, id},
     thumb::Reader,
 };
 use crate::{
@@ -149,8 +149,7 @@ fn candidates(gpu: Option<&Gpu>, format: VideoCodec) -> Result<Vec<IMFActivate>>
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 1).map_err(&err)?;
             let attributes = attributes.expect("set on success");
-            let bytes = u64::from(luid.HighPart as u32) << 32 | u64::from(luid.LowPart);
-            attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &bytes.to_le_bytes()).map_err(&err)?;
+            attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &id(luid).to_le_bytes()).map_err(&err)?;
             let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
             MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&h264), &attributes, &mut found, &mut count)
         } else {
