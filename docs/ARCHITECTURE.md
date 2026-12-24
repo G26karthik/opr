@@ -53,7 +53,7 @@ system --+-> Mixer (media timeline) -> AAC/Opus -------------------------+
   graphics driver is given 60 s to return and continues in a second file, as does a stream whose parameters change. A full disk, a closed window or
   a driver that stays away end the recording; the file is completed in every case, at the latest 5 s after
   the stop even if a driver hangs.
-- **Pointer log (opt-in).** Settings -> "Save pointer movement and clicks next to the recording" writes `name.pointer.csv`
+- **Pointer log (opt-in).** Settings, Advanced -> "Mouse movements in a file" writes `name.pointer.csv`
   beside the recording, sampled in the video loop. The format is documented in `crates/engine/src/pointer.rs`: media-time
   ms (pauses not counted), output-video pixels after crop and scale, one row per change of position or of the left or right
   button. Windows reads GetCursorPos and GetAsyncKeyState, X11 XQueryPointer; Wayland offers no pointer position to a

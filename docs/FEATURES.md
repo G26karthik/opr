@@ -2,8 +2,9 @@
 
 ## Which version has what
 
-- **1.0.0** is the version this page describes (tag `v1.0.0`). It has downloads for Windows, macOS and Linux.
-- **0.1.2** is the version published before it (tag `v0.1.2`). "New in 1.0.0" marks what 0.1.2 does not have. 0.1.3 and 0.1.4 were never published.
+- **1.1.0** is the version this page describes (tag `v1.1.0`). It has downloads for Windows, macOS and Linux.
+- **1.0.0** (tag `v1.0.0`) is the version before it, and **0.1.2** the one before that. "New in" names the first of them with the feature. 0.1.3 and
+  0.1.4 were never published.
 
 The check column says how far a new feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).
 
@@ -28,10 +29,13 @@ The check column says how far a new feature was checked. Details and numbers are
 | Long-term references and camera-region quality on hardware H.264 (Windows, Linux NVENC); long-term references on AMD hardware AV1 (Windows) | New in 1.0.0 | Windows laptop (AMD, NVIDIA), WSL NVENC; synthetic content |
 | Automatic, High and Custom keep the screen's own size on a hardware encoder; Automatic uses a coarser quantiser on 200 % displays | New in 1.0.0 | Windows laptop, synthetic scenes |
 | Wayland keeps your screen choice between runs; opt-in global shortcuts through the desktop | New in 1.0.0 | Unit tests; not run on a Wayland desktop |
-| Redesigned window (the screenshots in the README) | New in 1.0.0 | Windows 11 |
+| Redesigned window | New in 1.0.0 | Windows 11 |
 | Smaller copy of a recording for sharing: at most 10, 25 or 50 MB (Windows) | New in 1.0.0 | One Windows laptop, synthetic recordings |
 | Another graphics chip's encoder takes over when the display's one fails (Windows) | New in 1.0.0 | One laptop (AMD display, NVIDIA beside it), with a failure made on purpose |
 | Sound while the microphone is muted, a camera hidden during the countdown, and whatever covers a recorded window on X11 stay out of the recording | Fixed in 1.0.0 | Tests on the finished file with a synthetic microphone, camera and windows; muting and hiding also by hand with a real microphone and webcam on Windows |
+| Window picker with a picture, icon and name of every open window (not on Wayland, which has its own dialog) | New in 1.1.0 | The app with synthetic windows, on a separate Windows desktop and on Linux with X11 (openbox); on a hosted Mac, without icons |
+| "Customize camera" with shapes, size, border, shadow and mirror; the first click or drag on the camera in the preview counts | New in 1.1.0 | Interface tests; the app with a synthetic camera on Windows and on Linux with X11 |
+| Settings in plain words, with an Advanced part | New in 1.1.0 | Interface tests, pictures looked at |
 
 ## What is recorded, and where it goes
 
@@ -58,13 +62,13 @@ Released in 0.1.2: record a display, a window or an area; a camera picture in a 
 microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux).
 Linux cameras were tested with two virtual V4L2 cameras (raw and MJPEG), not with a real one.
 
-The table above describes the runs of what 0.1.2 already had. The parts new in 1.0.0 were checked as the first table says.
+The table above describes the runs of what 0.1.2 already had. The parts new in 1.0.0 and 1.1.0 were checked as the first table says.
 
 What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS.md).
 
 ## Quality, resolution, frame rate and sound
 
-Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
+Settings has these in the groups "Recording" and "Sound", and the picture size under "Advanced" (in 1.0.0 all of them are under "Recording and quality"). Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
 
 - **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
   quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;

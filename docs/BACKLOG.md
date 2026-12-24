@@ -1,6 +1,7 @@
 # Engineering backlog
 
-Version 1.0.0 is released. What waits for a later version is under "After 1.0.0"; the sections before it are the record of the V1
+Version 1.1.0 is released, and V1 gets no further features of its own accord: later work answers reports from users, security problems
+and defects that can be reproduced. What was left open is under "Left open"; the sections before it are the record of the V1
 programme (desktop excellence on Windows, macOS and Linux; vision in [DESIGN.md](DESIGN.md)).
 
 Status labels: **verified** = measured on real hardware, method in the linked doc; **partial** = measured on some
@@ -302,8 +303,9 @@ row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PRO
   recordings, NVIDIA and Intel, above 1080p, quality of the re-encoded head, non-Windows build. Kept out of the release
   candidate until it has run on real recordings.
 
-## After 1.0.0
-Not needed for 1.0.0; each waits for a later version.
+## Left open
+Each is done when people ask for it. What comes after 1.x is in [DESIGN.md](DESIGN.md), Roadmap.
+- Window picker: application icons on macOS; pictures on X11 without a compositing manager.
 - Memory below 100 MB with camera and sound (now about 110 mixed, 137 with separate tracks); AppImage below 5 MB (now 6.17).
 - Smaller copies for sharing on Linux and macOS, and better ones of fast video at 10 MB.
 - Frame-accurate cutting (kept on a branch of its own); microphone noise suppression (measured, not good enough).
@@ -313,6 +315,8 @@ Not needed for 1.0.0; each waits for a later version.
 - Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
 
 ## Release
+1.1.0 (2026-12-25): tag `v1.1.0` on main, from branch `v1x-usability` through dev. The hashes that count are in `SHA256SUMS` on the release page.
+
 1.0.0 (2026-12-24): tag `v1.0.0` on main, through PR #9 (v1 -> dev) and PR #7 (dev -> main). The release workflow builds the eight
 files and `SHA256SUMS` from the tag; the hashes that count are on the release page.
 - Candidate 3e30a76: CI run 51623658030 and package run 51623674161 green. The changes after it are documents only.

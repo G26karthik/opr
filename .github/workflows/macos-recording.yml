@@ -113,6 +113,16 @@ jobs:
           sleep 1
           osascript -e 'tell application "OPR" to activate'
           screencapture -x out/bundle-ready.png
+          cliclick c:452,119 # Window
+          sleep 3
+          cliclick c:470,418 # the choice of a window: a card with a picture for each
+          sleep 8
+          screencapture -x out/bundle-windows.png
+          cliclick c:412,288 # the first card
+          sleep 4
+          screencapture -x out/bundle-window-chosen.png
+          cliclick c:358,119 # Screen again
+          sleep 2
           osascript -e 'tell application "System Events" to key code 15 using {control down, option down}'
           sleep 6
           screencapture -x out/bundle-recording.png

@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 /// Distance from a margin, in pixels, within which a dragged bubble clings to it.
 const SNAP: f32 = 24.0;
-const MARGIN: f32 = 16.0;
+/// Space between a bubble in a corner and the edges of the area, as a fraction of the area's height: the same in the
+/// small preview, on the screen and in the file.
+pub const MARGIN: f32 = 0.03;
 const SMALLEST: f32 = 0.06;
 const LARGEST: f32 = 1.0;
 /// Height of the enlarged bubble, as a fraction of the area height.
@@ -26,7 +28,7 @@ const STEP: f32 = 1.1;
 pub fn drag(layout: &mut CameraLayout, area: (u32, u32), sprite: (u32, u32), center: (f32, f32), snap: bool) {
     let (w, h) = (area.0 as f32, area.1 as f32);
     let cling = |c: f32, len: u32, extent: f32| {
-        let (lo, hi) = (MARGIN + len as f32 / 2.0, extent - MARGIN - len as f32 / 2.0);
+        let (lo, hi) = (MARGIN * h + len as f32 / 2.0, extent - MARGIN * h - len as f32 / 2.0);
         let c = if !snap || (c - lo).abs() >= SNAP && (c - hi).abs() >= SNAP {
             c
         } else if (c - lo).abs() < (c - hi).abs() {
@@ -160,8 +162,8 @@ mod tests {
 
     #[test]
     fn edges_cling_to_the_margins_unless_snapping_is_off() {
-        // Sprite 100 wide: its right edge at 1000 - 16 puts the centre at 934; the top edge, at 66.
-        assert_eq!(dragged((920.0, 80.0), true), (934.0, 66.0));
+        // The margin is 15. Sprite 100 wide: its right edge at 985 puts the centre at 935; the top edge, at 65.
+        assert_eq!(dragged((920.0, 80.0), true), (935.0, 65.0));
         assert_eq!(dragged((920.0, 80.0), false), (920.0, 80.0));
         assert_eq!(dragged((500.0, 250.0), true), (500.0, 250.0)); // far from every margin
     }

@@ -62,6 +62,7 @@ impl App {
             Choice::Drawn => {
                 self.sketch.borrow_mut().0.clear();
                 self.show_stroke();
+                self.state().set_draw_from(self.state().get_page());
                 self.state().set_page(Page::Draw);
             }
             Choice::Svg => self.import("SVG shape", "svg"),
@@ -145,7 +146,7 @@ impl App {
         let mut layout = self.settings.borrow().layout.clone();
         shapes::drawn(&mut layout, outline, aspect);
         match self.adopt(layout) {
-            Ok(()) => self.state().set_page(Page::Home),
+            Ok(()) => self.state().set_page(self.state().get_draw_from()),
             Err(why) => self.notice(&format!("This shape cannot be used: {why}")),
         }
     }
