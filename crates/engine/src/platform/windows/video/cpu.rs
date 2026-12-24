@@ -186,6 +186,13 @@ impl Nv12Encoder for Threaded {
         Err(stopped())
     }
 
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        for packet in self.packets.try_iter() {
+            sink(packet?)?;
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         self.pictures = None; // the thread encodes what waits, drains the encoder and ends
         for packet in self.packets.iter() {

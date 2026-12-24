@@ -118,6 +118,9 @@ impl Nv12Encoder for Because {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         self.inner.encode(frame, pts, hint, sink)
     }
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        self.inner.collect(sink)
+    }
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         self.inner.finish(sink)
     }
@@ -185,6 +188,9 @@ impl Nv12Encoder for HardwareMft {
         unsafe { self.gpu.ctx.Unmap(&self.staging, 0) };
         unsafe { self.gpu.ctx.CopyResource(&texture, &self.staging) };
         self.encoder.submit(pts, hint, sink)
+    }
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        self.encoder.collect(sink)
     }
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         self.encoder.finish(sink)
@@ -325,6 +331,10 @@ impl VideoPath for Pipeline {
         self.fresh = false;
         self.encoder.retain(&self.gpu, &self.capture.screen, self.change.take(), hint.key);
         self.encoder.submit(pts, hint, sink)
+    }
+
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        self.encoder.collect(sink)
     }
 
     fn finish(&mut self, sink: PacketSink) -> Result<()> {

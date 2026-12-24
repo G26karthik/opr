@@ -716,6 +716,22 @@ fn the_hardware_camera_encoder_memory_stays_flat() {
     assert!(after < before + 30, "{before} MB after 10 pictures, {after} MB after 160");
 }
 
+/// An encoder that wants another picture before it returns the first gets one, instead of a ten second stall.
+#[test]
+fn an_encoder_that_holds_every_picture_gets_one_more() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
+    let Ok(mut hardware) = HardwareMft::open((640, 360), 30) else { return }; // no hardware encoder here
+    let encoder = &mut hardware.encoder;
+    let begin = Instant::now();
+    let mut given = 0;
+    // Taken and never encoded, as if the encoder kept them.
+    while given < 4 {
+        encoder.acquire(&mut |_| Ok(())).unwrap();
+        given += 1;
+    }
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
+}
+
 #[test]
 fn the_screen_and_the_camera_file_get_one_device_per_adapter() {
     let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device

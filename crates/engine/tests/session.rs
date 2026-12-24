@@ -278,6 +278,63 @@ impl VideoPath for Still {
     }
 }
 
+/// Hands every packet out later than it was made, as encoders do that work on their own.
+struct Later {
+    still: Still,
+    made: Option<VideoPacket>,
+    collected: mpsc::Sender<i64>,
+}
+
+impl VideoPath for Later {
+    fn update(&mut self) -> Result<Option<Change>> {
+        self.still.update()
+    }
+
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        self.still.wait(poll, still);
+    }
+
+    fn encode(&mut self, _: &[Layer], pts: i64, _: FrameHint, sink: PacketSink) -> Result<()> {
+        self.collect(sink)?;
+        self.made = Some(VideoPacket { pts, key: true, data: key_frame() });
+        Ok(())
+    }
+
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        let Some(packet) = self.made.take() else { return Ok(()) };
+        let _ = self.collected.send(packet.pts);
+        sink(packet)
+    }
+
+    fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        self.collect(sink)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.still.size()
+    }
+
+    fn name(&self) -> String {
+        self.still.name()
+    }
+}
+
+/// The next picture of a still screen comes a second later. Until then the last one would be missing from a replay, and
+/// from the file if the application died.
+#[test]
+fn a_finished_picture_does_not_wait_for_the_next_one() {
+    let (sent, collected) = mpsc::channel();
+    let sent = Mutex::new(Some(sent));
+    let video: OpenVideo = Box::new(move || {
+        let still = Still(replay(), Arc::default());
+        Ok(Box::new(Later { still, made: None, collected: sent.lock().unwrap().take().unwrap() }))
+    });
+    let recorder = Recorder::start(config(&output("collected"), video)).unwrap();
+    let first = collected.recv_timeout(Duration::from_millis(700));
+    recorder.stop().unwrap();
+    assert!(first.is_ok(), "the first picture was still in the encoder after 0.7 s");
+}
+
 /// Looking eight times per frame keeps the processor awake for nothing.
 #[test]
 fn a_still_screen_is_looked_at_once_per_frame() {

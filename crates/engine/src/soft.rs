@@ -351,6 +351,10 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
         self.encoder.encode(self.canvas.compose(layers), pts, hint, sink)
     }
 
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        self.encoder.collect(sink)
+    }
+
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         self.encoder.finish(sink)
     }

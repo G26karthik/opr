@@ -321,7 +321,11 @@ impl Capture {
             self.waiting.push((time, frame));
         }
         let times: Vec<i64> = self.waiting.iter().map(|w| w.0).collect();
-        let skip = choose(&times, self.step);
+        // The pool is made again for a new size and the pictures that wait go with it, so only the newest counts then:
+        // the one before may show a window that has not painted itself in its new size yet.
+        let pool = (self.pool_size.Width, self.pool_size.Height);
+        let resized = self.waiting.iter().any(|(_, f)| f.ContentSize().is_ok_and(|s| (s.Width, s.Height) != pool));
+        let skip = if resized { times.len() - 1 } else { choose(&times, self.step) };
         for (_, old) in self.waiting.drain(..skip).collect::<Vec<_>>() {
             self.note(&old); // what a skipped picture changed is still to be shown
             let _ = old.Close();

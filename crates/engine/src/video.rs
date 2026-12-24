@@ -142,6 +142,11 @@ pub trait VideoPath {
     /// (nanoseconds, strictly increasing). Finished packets may belong to earlier calls.
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
 
+    /// Hands over the packets that are finished by now. Never blocks.
+    fn collect(&mut self, _sink: PacketSink) -> Result<()> {
+        Ok(())
+    }
+
     /// Flushes the remaining packets.
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
 
@@ -306,6 +311,10 @@ pub trait CpuCapture {
 /// An encoder fed from system memory, for `SoftwarePath`.
 pub trait Nv12Encoder {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
+    /// As [`VideoPath::collect`].
+    fn collect(&mut self, _sink: PacketSink) -> Result<()> {
+        Ok(())
+    }
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
     fn name(&self) -> String;
     /// What the next `encode` shows beyond the picture: how much of the screen changed since the last
@@ -316,6 +325,9 @@ pub trait Nv12Encoder {
 impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         (**self).encode(frame, pts, hint, sink)
+    }
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        (**self).collect(sink)
     }
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         (**self).finish(sink)

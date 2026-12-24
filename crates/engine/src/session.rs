@@ -661,6 +661,30 @@ impl Source {
     }
 }
 
+/// A video path whose driver may hang when it is released (`platform::let_go`), however the recording ends.
+struct Bounded(Option<Box<dyn VideoPath>>);
+
+impl Drop for Bounded {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            platform::let_go(path);
+        }
+    }
+}
+
+impl std::ops::Deref for Bounded {
+    type Target = Box<dyn VideoPath>;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("taken only by drop")
+    }
+}
+
+impl std::ops::DerefMut for Bounded {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("taken only by drop")
+    }
+}
+
 fn record_video(
     shared: &Shared,
     open: &OpenVideo,
@@ -687,7 +711,7 @@ fn record_video(
         zoom: None,
     };
     let mut path = match open_and_wait(shared, open, OPEN_TIMEOUT) {
-        Ok(path) => path,
+        Ok(path) => Bounded(Some(path)),
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
@@ -726,9 +750,9 @@ fn record_video(
         if video.delivered.take() {
             failing_since = platform::now();
         }
-        platform::let_go(path);
+        drop(path);
         path = match open_and_wait(shared, open, failing_since + REOPEN_TIMEOUT - platform::now()) {
-            Ok(path) => path,
+            Ok(path) => Bounded(Some(path)),
             Err(e) => {
                 let why = format!("The video could not restart, so the recording stopped. {e}");
                 break (!shared.stop.load(Relaxed)).then_some(why);
@@ -839,6 +863,7 @@ impl VideoLoop<'_> {
                     None => thread::sleep(poll),
                 }
                 changed = merge(changed, path.update()?);
+                path.collect(&mut sink)?;
                 if let Some(text) = path.warning() {
                     shared.warn_as(Topic::Picture, text);
                 }
@@ -1045,6 +1070,7 @@ fn write_camera(
             let hidden = !lock(&shared.layout).1.visible;
             camera.hidden.store(hidden, Relaxed);
             let picture = video.update()?;
+            video.collect(&mut sink)?;
             if picture.is_some() {
                 if silent {
                     shared.unwarn(Topic::Camera);
@@ -1087,10 +1113,13 @@ fn write_camera(
     };
     let result = run();
     let duration = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + shared.sound_delay;
-    match mp4 {
+    let ended = match mp4 {
         Some(file) => result.and(file.finish(duration).inspect_err(|e| shared.incomplete(e))),
         None => result,
-    }
+    };
+    // After the file is complete: a driver that hangs here must not keep that, nor the reason, from being told.
+    platform::let_go(video);
+    ended
 }
 
 /// Why the writer gave up.
