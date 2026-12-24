@@ -13,7 +13,7 @@ use crate::{
     video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPacket},
 };
 use std::{
-    sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
+    sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -129,7 +129,10 @@ pub(super) struct Threaded {
     packets: Receiver<Result<VideoPacket>>,
     /// Buffers of encoded pictures, for the next ones.
     spare: Receiver<Nv12>,
+    /// `None` once it has ended or hangs in the driver.
     worker: Option<JoinHandle<()>>,
+    /// How long a picture may wait for the encoder before it counts as hung.
+    limit: Duration,
     name: String,
 }
 
@@ -164,9 +167,14 @@ impl Threaded {
                 let _ = done.send(Err(e));
             }
         });
-        let name = opened.recv().map_err(|_| stopped())??;
-        Ok(Self { pictures: Some(pictures), scene: (None, None), packets, spare, worker: Some(worker), name })
+        let limit = Duration::from_secs(10);
+        let name = opened.recv_timeout(limit).map_err(|_| hung())??;
+        Ok(Self { pictures: Some(pictures), scene: (None, None), packets, spare, worker: Some(worker), limit, name })
     }
+}
+
+fn hung() -> Error {
+    Error::platform("Encoding video", "the encoder stopped responding")
 }
 
 fn stopped() -> Error {
@@ -178,7 +186,20 @@ impl Nv12Encoder for Threaded {
         let mut picture = self.spare.try_recv().unwrap_or_else(|_| Nv12::new(frame.w, frame.h));
         picture.data.clone_from(&frame.data);
         let scene = (self.scene.0.take(), self.scene.1);
-        let sent = self.pictures.as_ref().is_some_and(|p| p.send((picture, pts, hint, scene)).is_ok());
+        let (mut next, begin) = ((picture, pts, hint, scene), Instant::now());
+        let sent = loop {
+            match self.pictures.as_ref().map(|p| p.try_send(next)) {
+                Some(Ok(())) => break true,
+                Some(Err(TrySendError::Full(back))) if begin.elapsed() < self.limit => next = back,
+                Some(Err(TrySendError::Full(_))) => {
+                    // Left behind with what it holds: joining it would hang as well.
+                    (self.pictures, self.worker) = (None, None);
+                    return Err(hung());
+                }
+                _ => break false,
+            }
+            thread::sleep(Duration::from_micros(500));
+        };
         if sent {
             for packet in self.packets.try_iter() {
                 sink(packet?)?;
@@ -200,6 +221,9 @@ impl Nv12Encoder for Threaded {
     }
 
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
+        if self.worker.is_none() {
+            return self.collect(sink); // ended before, or hangs
+        }
         self.pictures = None; // the thread encodes what waits, drains the encoder and ends
         for packet in self.packets.iter() {
             sink(packet?)?;
@@ -294,6 +318,20 @@ mod tests {
     }
 
     const HINT: FrameHint = FrameHint { key: false, qp: 30, camera: 0 };
+
+    /// A driver call that never returns: the recording must hear of it, and be able to go on without the encoder.
+    #[test]
+    fn an_encoder_that_hangs_is_reported_and_left_behind() {
+        let (mut encoder, gate, _) = slow();
+        encoder.limit = Duration::from_millis(200);
+        let (picture, begin) = (Nv12::new(16, 16), Instant::now());
+        let failed = (0..3).find_map(|pts| encoder.encode(&picture, pts, HINT, &mut |_| Ok(())).err());
+        assert!(failed.is_some_and(|e| e.to_string().contains("stopped responding")));
+        assert!(encoder.finish(&mut |_| Ok(())).is_ok(), "nothing waits for it any more");
+        drop(encoder);
+        assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+        drop(gate); // held until here: the encoder never got to go on
+    }
 
     #[test]
     fn packets_of_an_encoder_on_its_own_thread_keep_their_order_times_and_pictures() {

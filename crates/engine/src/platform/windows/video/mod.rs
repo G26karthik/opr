@@ -313,8 +313,6 @@ fn open_gpu(
             };
             let fps = request.fps;
             // NVENC returns a picture only when it is done, so it gets a thread; the other overlaps by itself.
-            // shortcut: an NVENC call that hangs is not noticed, unlike Media Foundation's stall after 10 s; upgrade
-            // with a time limit on that thread if one is ever seen.
             let encoder = match route.api {
                 Api::Nvenc => Box::new(cpu::Threaded::open(move || Nvenc::new(size.0, size.1, fps))?),
                 Api::MediaFoundation => memory_encoder(route, chip, size, fps)?,
