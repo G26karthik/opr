@@ -18,7 +18,7 @@ Resume here. Update after every step.
 - Benchmarks of the final application against OBS 33.0.3 and ffmpeg: 158 live runs, docs/BENCHMARKS.md and the README table.
 
 ## Never verified
-A real camera, a Retina display, several displays and the frame rate on a Mac; macOS 13 and 14; a real Linux computer and webcam;
+On a Mac: a real camera, a Retina display, several displays and the frame rate; macOS 13 and 14; a real Linux computer and webcam;
 Windows on ARM (built only); Intel graphics; HDR; monitors with different scaling; a really old computer; the system shutting down
 while recording (the repair after a killed process is tested).
 
@@ -118,7 +118,8 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
 - Linux codec flows checked in WSL (Ubuntu 24.04): Cisco OpenH264 download with hash check in about 1 s, offline start
   fails cleanly with a download error, no file left without a library, Settings switch (`openh264.off`) honoured,
   a truncated library rejected, system libopenh264 2.6.0 used when present. Not on a real Linux computer.
-- Opus in MP4 played in Windows Media Foundation, Edge, macOS 26.7 AVFoundation and ffmpeg. X, LinkedIn and WhatsApp
+- Opus in MP4 decoded in Windows 11 Media Foundation, Edge, macOS 26.7 AVFoundation (read to PCM, not listened to) and
+  ffmpeg; Windows 10, QuickTime/Safari playback and Firefox untested. X, LinkedIn and WhatsApp
   guides name only AAC; not tested (needs accounts). Optional system AAC not added (codec-licensing.md section 6).
 - NVENC crash under WSL no longer reproduces after the WSL VM restarted; `nvidia-smi` crashed in the same bad session,
   so it is read as the WSL GPU stack, not OPR (inferred). The proposed version check (branch `nvenc-segfault`) is not merged.
@@ -316,7 +317,7 @@ Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/comp
 - 4K / high-DPI bitrate: Automatic on Windows hardware H.264 adds 6 QP when the monitor scale is 2 or more (`Scheduler::viewed_at`); physical AMD 780M and RTX 4060, synthetic scenes: -21 to -56 % bytes, edge-SSIM and PSNR at or above a 1080 downscale (compression.md 11). Now also applied, unmeasured: macOS (the display's scale for displays, regions and windows, SurfacePath and the CPU path), Linux X11 (Xft.dpi), and the Windows CPU path, all through `video::seen_scale` (only a picture at the source's own pixels). Wayland's portal gives no scale, so it stays 1.0. Open: a real Retina, X11 HiDPI and 200 % capture, ROI for text.
 - Camera recordings larger: camera file 5973 -> 3028 KB/min, NV12 lent without conversion (0.25 ms instead of 15.2 ms per frame). Temporal denoise not built (measured 3-4 % saving). YUY2 cameras of the file's size now go straight to BT.709 NV12 too (0.76 ms instead of 6.2 ms for the BGRA detour plus its second conversion, 720p, release, this PC; 601->709 matrix applied).
 - macOS copies: zero-copy SurfacePath merged, compile-checked only; no Mac to measure.
-- Merged also: replay index on disk (next-ondisk), PipeWire DMA-BUF into VA-API (next-dmabuf, untested on hardware), NVENC long-term references and camera-region QP (next-nvltr, -61.5 % camera-region bytes, synthetic), live zoom check (next-zoom: the GPU path crops the native surface and samples once, no fix needed), allocation and duplication cleanup (next-lean).
+- Merged also: replay index on disk (next-ondisk), PipeWire DMA-BUF into VA-API (next-dmabuf, untested on hardware), NVENC long-term references and camera-region QP (next-nvltr; corrected 2026-12-23: the -61.5 % is the long-term references on repeated synthetic slides, not the camera; the camera delta made its noisy synthetic file 5.4 times larger, compression.md 10.1), live zoom check (next-zoom: the GPU path crops the native surface and samples once, no fix needed), allocation and duplication cleanup (next-lean).
 - Camera-region QP on Windows NVIDIA hardware H.264 (next-roi2, merged): -6 over the camera while the quantiser is raised; NVIDIA has no dirty-rect support (E_NOTIMPL), AMD ignores ROI. Open: hybrid laptops encode on the AMD/Intel GPU (no `NvOptimusEnablement` export), so they do not get it.
 - Parked with partial edits, not merged: next-hevc, next-wake.
 - CI: all five jobs green at 55b731a. The stale-pixel flake (`cpu_path_leaves_no_stale_pixels_when_only_a_part_changes`, about 1 in 200 runs) was not a lost dirty region: the test window paints in GDI pieces, so a capture can catch a half-drawn square (a torn frame); the staging copy matched a full copy in 1600 of 1600 frames. Fix in the test (ci-flakes, merged): the square holds still for the last 4 ticks, assertion unchanged; 300 local runs, 0 failures (weak evidence at that rate). `crates/engine/tests/quality.rs` failed once at 32.8 fps under load in a debug build; opr-engine now builds at opt-level 2 in the dev profile (24.4/30.4/60.4 fps) and the bar is 0.9 of the target.
@@ -324,7 +325,7 @@ Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/comp
 Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 | Metric | v0.1.2 (main) | next-engine baedac2 | latest |
 |---|---|---|---|
-| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | - |
+| Download size, MiB (win x64 / mac arm64 / linux x86_64) | 5.6 / 5.9 / 8.5 | - | win x64 3.45 (local zip of opr.exe and licences; 5.56 the same way before the parley patch); linux x86_64 6.4 (6,703,608 B: the v0.1.3 AppImage runtime and a squashfs made like appimagetool 1.9.1 does, from a local WSL build; 8.86 for v0.1.3); mac not measured |
 | Source lines, engine + app `src` (with unit tests) | 13,816 | 26,033 | 28,496 (same count as the baedac2 column) |
 | File size at equal SSIM-edge (offline scenes, per scene) | - | compression.md 9-10 | - |
 | CPU / GPU % at 1080p60 (physical, Windows AMD 780M) | - | static 3.5 %, moving 5.2 % of a core | 1080p30, 6 scenes, under other load: hardware 2.5-6.4 % (v0.1.2 2.4-5.5), software 5-152 % (v0.1.2 8-136 %); BENCHMARKS.md |
@@ -364,6 +365,42 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - AMD low-latency mode narrowed instead of removed: on for H.264 at <= 30 fps up to 2880x1800, off at 60, above that
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
+
+## Session 2026-12-24 (1.0.0)
+- Scope frozen by the owner; 1.0.0 prepared on branch `v1`, merged into dev (PR #9) and main (PR #7), tag `v1.0.0`.
+- Privacy fixes: muted sound is dropped by the time it was captured, a camera hidden during the countdown stays out, and a
+  window on X11 is recorded from its own picture. CHANGELOG.md has the user's view, the security advisory the affected versions.
+- Results against v0.1.3 and the 0.1.4 candidate: research/v1-comparison.md. Later work: BACKLOG.md, "After 1.0.0".
+
+## Session 2026-12-23 (recording memory, on dev)
+- The camera's YUY2 picture was copied to full-size planes before scaling (1.8 MB at 720p). It is now resampled straight
+  from the packed bytes; output bit-identical. Probe with a camera, 5 interleaved pairs: peak 97.5 -> 96.4 MB in motion,
+  97.1 -> 96.0 still (medians).
+- The 109-115 MB runs are the first launch of a new exe on the AMD driver (it writes its shader cache then and keeps about
+  15 MB); the next launch is normal. Each pixel shader is now made the first time a frame needs it: first launch with a
+  camera 113-114 -> 106 MB, without 102-104 -> 92-97 MB (2 fresh copies each). Later launches unchanged (BACKLOG.md 3).
+- opr.exe had no version resource (empty ProductVersion in Explorer). build.rs now writes one from Cargo.toml.
+- Packaged app memory measured for the first time (synthetic window, no camera or sound): peak 125-129.5 MB (v0.1.3)
+  -> 91-94 MB (dev). After a recording it kept 58-64 MB: the AMD driver's internal buffers. Trimming the device when
+  it is released brings that to 22-25 MB. The 115-120 MB OS peak of the probe is the 112 MiB start check, not use.
+- Merged from parallel work: recording start never records a window, display or camera other than the one shown;
+  rename, delete and recovery act only on files the recording created; SVG shapes refuse looping and very deep
+  references (they hung or crashed usvg); docs corrected where results were attributed to the wrong baseline; bench
+  rows carry the binary's SHA-256, commit and configuration.
+- CHANGELOG "Unreleased" now lists the changes on dev since v0.1.3.
+- The compositor's shaders ship as compiled bytecode: no HLSL compile (about 70 ms of CPU) at each recording start and no
+  d3dcompiler_47.dll import. Memory about 1 MB lower, within noise. A test fails when shaders.hlsl changes without new bytecode.
+
+## Session 2026-12-21 (recording memory, on dev)
+- The GPU screen started at the full output size although no frame had arrived, and the compositor kept a full-size BGRA
+  scene (about 10 MB at 1080p) even when it converts the screen directly. Now the screen starts as one black pixel, which
+  the passes read for every pixel, and the scene is made on first need. Memory probe on a synthetic window (AMD, 1080p60,
+  3 runs each): recording peak 125.5-127.8 -> 91.5-92.9 MB. Packaged app, camera layer, NVIDIA and 4K not measured yet
+  (BACKLOG.md 3).
+- With the camera layer the peak was 127-131 MB: the scene was made for any layer, and updating the camera texture in
+  place made the AMD driver keep about 14 MB more on a still screen. Layers over an unscaled screen are now blended
+  straight into the NV12 planes and each camera picture gets a new texture: peak 109.1-112.9 MB, GPU 109.5/123.5 ->
+  97.5/97.5 MB (motion/still), 3 runs. Still over the 100 MB target with a camera; the rest is CPU side (BACKLOG.md 3).
 
 ## Session 2026-12-19 (consolidation on dev)
 

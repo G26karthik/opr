@@ -1,6 +1,6 @@
 //! The stage: a miniature of what will be recorded, with the live camera bubble where it will be.
 
-use super::{App, native_id, on_ui, rgba, strings};
+use super::{App, devices::WindowState, native_id, on_ui, rgba, strings};
 use crate::{controller::Phase, selector, settings::SourceKind};
 use opr_engine::{
     camera::CameraRenderer,
@@ -13,6 +13,8 @@ use std::{rc::Rc, thread, time::Duration};
 
 /// The stage's size in logical pixels; the picture is fitted into it.
 const STAGE: (f32, f32) = (400.0, 225.0);
+const FINDING_WINDOWS: &str = "Finding windows\u{2026}";
+const STARTING_CAMERA: &str = "Starting the camera\u{2026}";
 /// Camera pictures are drawn this often while the bubble is on show.
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -85,7 +87,33 @@ fn inside(rect: Rect, w: u32, h: u32) -> Rect {
     Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
 }
 
+/// What Record waits for, shown on it instead of its name; empty when it can be pressed. A camera that is switched
+/// on is waited for rather than left out of the recording.
+fn record_wait(listing_windows: bool, camera_missing: bool) -> &'static str {
+    if listing_windows {
+        FINDING_WINDOWS
+    } else if camera_missing {
+        STARTING_CAMERA
+    } else {
+        ""
+    }
+}
+
 impl App {
+    /// Shows on Record whether it waits for the window list or the camera.
+    pub(super) fn sync_record_wait(&self) {
+        let (kind, camera_on) = {
+            let s = self.settings.borrow();
+            (s.source, s.camera_on)
+        };
+        let d = self.devices.borrow();
+        let wait = record_wait(
+            kind == SourceKind::Window && d.window_state() == WindowState::Listing,
+            d.camera_missing(camera_on),
+        );
+        self.state().set_record_wait(wait.into());
+    }
+
     /// Shows what the source choice is, and takes a new picture of it.
     pub(super) fn push_source(self: &Rc<Self>) {
         let st = self.state();
@@ -104,17 +132,26 @@ impl App {
                 st.set_source_info(size(d.displays.get(at).map(|x| x.rect)).into());
             }
             SourceKind::Window => {
-                let at = d.window_pick.min(d.windows.len().saturating_sub(1));
-                let empty = d.windows.is_empty();
-                st.set_source_items(strings(if empty {
-                    vec!["No windows found".to_string()]
-                } else {
-                    d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect()
+                let at = d.window_pick;
+                let state = d.window_state();
+                st.set_source_items(strings(match state {
+                    WindowState::Listing => Vec::new(),
+                    WindowState::NoneFound => vec!["No windows found".to_string()],
+                    _ => d.windows.iter().map(|w| format!("{} ({})", w.title, w.app)).collect(),
                 }));
-                st.set_source_current(at as i32);
-                st.set_source_name(
-                    d.windows.get(at).map_or("No windows found".to_string(), |w| w.title.clone()).into(),
-                );
+                // -1: none is chosen.
+                st.set_source_current(match state {
+                    WindowState::Chosen => at as i32,
+                    WindowState::Unchosen => -1,
+                    WindowState::Listing | WindowState::NoneFound => 0,
+                });
+                let name = match state {
+                    WindowState::Listing => FINDING_WINDOWS.to_string(),
+                    WindowState::NoneFound => "No windows found".into(),
+                    WindowState::Unchosen => "Choose a window".into(),
+                    WindowState::Chosen => d.windows[at].title.clone(),
+                };
+                st.set_source_name(name.into());
                 let rect = d.windows.get(at).and_then(|w| platform::source_rect(&Source::Window(w.id)));
                 st.set_source_info(size(rect).into());
             }
@@ -126,6 +163,7 @@ impl App {
             }
         }
         drop(d);
+        self.sync_record_wait();
         self.refresh_stage();
     }
 
@@ -136,7 +174,11 @@ impl App {
             return self.stage_failed(match self.settings.borrow().source {
                 _ if devices.displays.is_empty() => &devices.no_displays,
                 SourceKind::Area => "Choose the area to record.",
-                _ => "There is no window to show.",
+                _ => match devices.window_state() {
+                    WindowState::Listing => FINDING_WINDOWS,
+                    WindowState::NoneFound => "There is no window to show.",
+                    _ => "Choose a window to record.",
+                },
             });
         };
         let displays = self.devices.borrow().displays.clone();
@@ -158,14 +200,20 @@ impl App {
                         .map(|d| (d.clone(), Some(Rect { x: r.x - d.rect.x, y: r.y - d.rect.y, ..r })))
                 }),
             };
-            let picture = target.and_then(|(display, crop)| {
-                let shot = platform::screenshot(&display.id).ok()?;
+            let shot = match &source {
+                // The window alone: a crop of the desktop would show whatever covers it.
+                #[cfg(windows)]
+                Source::Window(id) => platform::window_picture(*id).ok().map(|shot| (shot, None)),
+                _ => target.and_then(|(display, crop)| Some((platform::screenshot(&display.id).ok()?, crop))),
+            };
+            let picture = shot.map(|(shot, crop)| {
                 let crop = inside(crop.unwrap_or(Rect { x: 0, y: 0, w: shot.w, h: shot.h }), shot.w, shot.h);
-                Some((shrink(&shot, crop, max), (crop.w, crop.h)))
+                (shrink(&shot, crop, max), (crop.w, crop.h))
             });
             on_ui(move |app| {
-                let _ = platform::set_capturable(native_id(app.ui.window()), true);
                 if app.stage.borrow().generation == generation {
+                    // Only the newest: a later refresh may still be taking its picture without this window.
+                    let _ = platform::set_capturable(native_id(app.ui.window()), true);
                     match picture {
                         Some((pixels, size)) => app.stage_ready(slint::Image::from_rgba8(pixels), size),
                         None if app.state().get_portal() => {
@@ -218,7 +266,8 @@ impl App {
         let on = self.settings.borrow().camera_on
             && self.devices.borrow().camera().is_some()
             && self.flow.borrow().phase() == Phase::Idle
-            && self.ui.window().is_visible();
+            && self.ui.window().is_visible()
+            && !self.ui.window().is_minimized();
         let stage = self.stage.borrow();
         if on {
             stage.timer.start(TimerMode::Repeated, FRAME, || super::with_app(|app| app.tick_bubble()));
@@ -284,6 +333,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_says_what_it_waits_for() {
+        assert_eq!(record_wait(false, false), "", "nothing to wait for");
+        assert_eq!(record_wait(true, false), FINDING_WINDOWS);
+        assert_eq!(record_wait(false, true), STARTING_CAMERA, "a camera that is switched on is waited for");
+        assert_eq!(record_wait(true, true), FINDING_WINDOWS, "the source comes first");
+    }
 
     fn image(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Image {
         let mut data = Vec::new();

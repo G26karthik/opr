@@ -38,8 +38,6 @@ const BUF_PICTURE: u32 = 23;
 const BUF_SLICE: u32 = 24;
 const BUF_MISC: u32 = 27; // VAEncMiscParameterBufferType
 const MISC_ROI: u32 = 10; // VAEncMiscParameterTypeROI
-/// Quantiser change of the macroblocks under the camera while the QP is raised.
-const CAMERA_DELTA: i8 = -6;
 const INIT_QP: u8 = 26;
 const PIC_SHORT_TERM_REF: u32 = 0x0000_0008;
 // Video processing (VPP) and DRM PRIME 2 import, from va.h / va_vpp.h / va_drmcommon.h.
@@ -91,7 +89,7 @@ struct MiscRoi {
 }
 
 /// The camera rectangle in the picture, clipped to it, in VA's 16-bit fields.
-fn roi_rect(camera: Rect, w: u32, h: u32) -> Option<RoiRegion> {
+fn roi_rect(camera: Rect, w: u32, h: u32, delta: i8) -> Option<RoiRegion> {
     let r = camera.intersect(Rect { x: 0, y: 0, w, h })?;
     let fits = |v: u32| u16::try_from(v).ok().filter(|&v| v <= i16::MAX as u16);
     Some(RoiRegion {
@@ -99,7 +97,7 @@ fn roi_rect(camera: Rect, w: u32, h: u32) -> Option<RoiRegion> {
         y: fits(r.y as u32)? as i16,
         w: fits(r.w)?,
         h: fits(r.h)?,
-        value: CAMERA_DELTA,
+        value: delta,
     })
 }
 
@@ -469,10 +467,6 @@ pub struct VaApi {
     /// The driver takes a region of interest in constant-QP mode (VAConfigAttribEncROI).
     roi: bool,
     camera: Option<Rect>,
-    /// The lowest QP asked for so far: the scheduler's base. The camera gets its delta only
-    /// above it. shortcut: learned, not told; a recording that starts already raised keeps no
-    /// camera quality until the scheduler first reaches base; pass the base in FrameHint to fix.
-    base_qp: u8,
 }
 
 impl VaApi {
@@ -536,7 +530,6 @@ impl VaApi {
             reference: None,
             roi: false,
             camera: None,
-            base_qp: u8::MAX,
         })
     }
 
@@ -821,7 +814,7 @@ impl VaApi {
     /// A driver that opens but emits no SPS/PPS/IDR key frame falls back instead.
     fn probe(&mut self) -> Result<()> {
         let ok = super::blank_key_frame_is_valid(self, self.w, self.h);
-        (self.frame, self.idr, self.reference, self.base_qp) = (0, 0, None, u8::MAX);
+        (self.frame, self.idr, self.reference) = (0, 0, None);
         if ok? { Ok(()) } else { Err(unsupported("driver output has no SPS/PPS/IDR key frame")) }
     }
 
@@ -935,7 +928,7 @@ impl VaApi {
         done
     }
 
-    fn collect(&self, pts: i64, key: bool, sink: PacketSink) -> Result<()> {
+    fn read_packet(&self, pts: i64, key: bool, sink: PacketSink) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
         let mut ptr: *mut c_void = std::ptr::null_mut();
         check(unsafe { (api.map_buffer)(dpy, self.coded, &mut ptr) }, "Reading the encoded picture")?;
@@ -1165,8 +1158,8 @@ impl VaApi {
     ) -> Result<()> {
         let (api, dpy) = (&self.api, self.display);
         let Converted { surface, key } = next;
-        self.base_qp = self.base_qp.min(hint.qp);
-        let rect = self.camera.filter(|_| self.roi && hint.qp > self.base_qp).and_then(|c| roi_rect(c, self.w, self.h));
+        let camera = self.camera.filter(|_| self.roi && hint.camera != 0);
+        let rect = camera.and_then(|c| roi_rect(c, self.w, self.h, hint.camera));
         let (mut sequence, mut picture, mut slice) = params(Plan {
             w: self.w,
             h: self.h,
@@ -1223,7 +1216,7 @@ impl VaApi {
             let _ = unsafe { (api.destroy_buffer)(dpy, id) };
         }
         rendered?;
-        self.collect(pts, key, sink)?;
+        self.read_packet(pts, key, sink)?;
         self.reference = Some(surface);
         if key {
             (self.frame, self.idr) = (1, self.idr.wrapping_add(1));
@@ -1280,9 +1273,9 @@ mod tests {
 
     #[test]
     fn the_roi_is_the_camera_clipped_to_the_picture() {
-        let r = roi_rect(Rect { x: 1700, y: 900, w: 384, h: 208 }, 1920, 1080).unwrap();
-        assert_eq!((r.x, r.y, r.w, r.h, r.value), (1700, 900, 220, 180, CAMERA_DELTA));
-        assert!(roi_rect(Rect { x: 2000, y: 0, w: 10, h: 10 }, 1920, 1080).is_none());
+        let r = roi_rect(Rect { x: 1700, y: 900, w: 384, h: 208 }, 1920, 1080, -6).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h, r.value), (1700, 900, 220, 180, -6));
+        assert!(roi_rect(Rect { x: 2000, y: 0, w: 10, h: 10 }, 1920, 1080, 4).is_none());
     }
 
     #[test]
@@ -1442,7 +1435,7 @@ mod tests {
         for (i, &(key, qp)) in [(true, 26u8), (false, 40), (false, 16)].iter().enumerate() {
             let frame = Nv12::new(w, h);
             encoder
-                .encode(&frame, i as i64 * 33_333_333, FrameHint { key, qp }, &mut |p| {
+                .encode(&frame, i as i64 * 33_333_333, FrameHint { key, qp, camera: 0 }, &mut |p| {
                     packets.push((p.pts, p.key, nal_types(&p.data)));
                     Ok(())
                 })

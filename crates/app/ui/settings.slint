@@ -143,7 +143,7 @@ export component Settings inherits VerticalLayout {
     alignment: start;
     HorizontalLayout {
         spacing: 8px;
-        IconButton { glyph: Glyph.back; label: "Back"; size: 44px; clicked => { State.page = Page.home; } }
+        IconButton { glyph: Glyph.back; label: "Back"; size: 44px; clicked => { State.page = State.settings-from; } }
         Text { color: Theme.ink; text: "Settings"; font-size: 22px; font-weight: 650; vertical-alignment: center; accessible-role: text; }
     }
     page := Flickable {
@@ -198,7 +198,7 @@ export component Settings inherits VerticalLayout {
                     current <=> State.resolution;
                     selected => { State.edited(Field.resolution); }
                 }
-                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side (8192 in AV1) the picture is reduced to fit the encoder. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
+                Text { text: "Never enlarged: a choice above the screen's size records at the screen's size. Above 4096 pixels on the long side (8192 in AV1) the picture is made smaller so the video encoder can handle it. Automatic follows the quality."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
             }
             Row {
                 label: "Frames per second";
@@ -216,7 +216,7 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Sound quality";
-                help: "Kilobits per second. Automatic follows the quality.";
+                help: "Higher numbers sound clearer and make larger files (kilobits per second). Auto follows the quality.";
                 Tabs {
                     width: 230px;
                     label: "Sound quality";
@@ -237,12 +237,12 @@ export component Settings inherits VerticalLayout {
             }
             Row {
                 label: "Save pointer movement and clicks next to the recording";
-                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. On Wayland it holds no movement or clicks: Wayland does not give them to recorders. Applies to the next recording.";
+                help: "Writes a small .pointer.csv file with the pointer position and left and right button presses, for editing later. Stays on this computer. On Linux desktops that use Wayland it holds no movement or clicks, because Wayland does not give them to recorders. Applies to the next recording.";
                 Switch { label: "Save pointer movement and clicks next to the recording"; checked <=> State.pointer; cross-axis-self-alignment: center; toggled => { State.edited(Field.pointer); } }
             }
             Row {
                 label: "Zoom in where you click";
-                help: "Zooms the recording in to where you press the left button and follows the pointer, then zooms back out after a few seconds without moving. Windows only, with graphics card encoding. Applies to the next recording.";
+                help: "Zooms the recording in to where you press the left button and follows the pointer, then zooms back out after a few seconds without moving. Windows only, and only when the computer's graphics chip makes the video. Applies to the next recording.";
                 Switch { label: "Zoom in where you click"; checked <=> State.click-zoom; cross-axis-self-alignment: center; toggled => { State.edited(Field.click-zoom); } }
             }
             Row {
@@ -349,15 +349,15 @@ export component Settings inherits VerticalLayout {
                 help: State.shortcut-problems[i];
                 ShortcutKey { index: i; label: label; cross-axis-self-alignment: center; }
             }
-            if State.h264-status != "": Heading { text: "H.264 video encoder"; }
+            if State.h264-status != "": Heading { text: "Video encoder (H.264)"; }
             if State.h264-status != "": Row {
                 label: State.h264-status;
-                help: "OpenH264 Video Codec provided by Cisco Systems, Inc. OPR downloads it from Cisco, once, only when you press Download.";
+                help: "Some Linux computers need this free video encoder to record. OpenH264 Video Codec provided by Cisco Systems, Inc. OPR downloads it from Cisco, once, only when you press Download.";
                 Button { text: State.h264-busy ? "Downloading\u{2026}" : "Download"; enabled: !State.h264-busy; cross-axis-self-alignment: center; clicked => { State.download-h264(); } }
             }
             if State.h264-status != "": Row {
                 label: "Use the downloaded encoder";
-                help: "Turn off to stop OPR from using Cisco's library.";
+                help: "Turn off to stop OPR from using the encoder from Cisco.";
                 Switch { label: "Use the downloaded encoder"; checked <=> State.h264-on; cross-axis-self-alignment: center; toggled => { State.h264-toggled(); } }
             }
             if State.h264-status != "": Text { text: State.h264-licence; color: Theme.ink-soft; font-size: 11px; wrap: word-wrap; accessible-role: text; }
@@ -365,7 +365,7 @@ export component Settings inherits VerticalLayout {
             AboutSlint { preferred-height: 110px; }
             Text { color: Theme.ink; text: "OPR " + State.version; font-weight: 650; accessible-role: text; }
             if State.encoder != "": Text { text: "Last recording: " + State.encoder; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
-            Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts and no watermark. It uses the network only when you ask it to download the H.264 encoder on Linux."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
+            Text { text: "Download. Record. Share. Free software under the MIT or Apache 2.0 licence, with no accounts and no watermark. It uses the network only when you ask it to download the video encoder on Linux."; color: Theme.ink-soft; wrap: word-wrap; accessible-role: text; }
             Text { text: "Made with Slint (Slint Royalty-free licence 2.0), Instrument Sans (SIL Open Font License 1.1) and open-source Rust crates. THIRD-PARTY-LICENSES.md in the download lists all of them with their licences."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             Rectangle { height: 16px; }
         }

@@ -23,6 +23,7 @@ mod boxes;
 mod index;
 mod live;
 mod recover;
+pub mod shrink;
 mod sps;
 mod trim;
 
@@ -36,15 +37,45 @@ use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
 use live::Live;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
     mem,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub use live::{Reader, Source};
 pub use recover::recover;
 pub use trim::trim;
+
+/// Has `write` make a file under a temporary name next to `path` and gives it that name once it is complete, so
+/// that quitting half way leaves nothing that looks like a recording. An existing file is never replaced.
+/// `write` creates the file with `create_new` and removes it if it fails.
+pub(crate) fn complete(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    // The process id keeps what an earlier run left behind out of the way.
+    part.push(format!(".{}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    write(&part)?;
+    // Taking the name first works on every file system; a rename alone would replace someone's file.
+    let done = File::create_new(path)
+        .map(drop)
+        .and_then(|()| retried(|| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(path))));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    Ok(done?)
+}
+
+/// A sync client or a virus scanner may hold a file that was just written for a moment: tries again for 1.5 s.
+fn retried(mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for wait in [100, 200, 400, 800] {
+        if rename().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    rename()
+}
 
 /// A fragment ends at every key frame, and when it holds this much video or audio.
 const FRAGMENT_TICKS: u64 = MOVIE_SCALE as u64;
@@ -114,6 +145,36 @@ impl Sink for File {
     /// Closing is not enough on Unix: a child process that is just starting may still hold a copy of the descriptor.
     fn release(&mut self) {
         let _ = self.unlock();
+    }
+}
+
+#[cfg(test)]
+struct NoDisk;
+
+#[cfg(test)]
+impl Write for NoDisk {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("the disk is gone"))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Seek for NoDisk {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+impl Sink for NoDisk {
+    fn truncate(&mut self, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        Err(io::Error::other("the disk is gone"))
     }
 }
 
@@ -208,6 +269,12 @@ impl Drop for Mp4Writer {
 }
 
 impl Mp4Writer {
+    /// From now on the disk refuses everything, for tests of a final write that fails.
+    #[cfg(test)]
+    pub(crate) fn lose_disk(&mut self) {
+        self.out = Box::new(NoDisk);
+    }
+
     pub fn create(path: &Path, video: VideoTrack, audio: Vec<AudioTrack>) -> Result<Self> {
         if audio.len() > MAX_AUDIO {
             return Err(err("too many audio tracks"));
@@ -471,6 +538,19 @@ impl Mp4Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_is_tried_again_while_another_program_holds_the_file() {
+        let tries = std::cell::Cell::new(0);
+        let held = |until: u32| {
+            tries.set(tries.get() + 1);
+            if tries.get() > until { Ok(()) } else { Err(io::Error::from(io::ErrorKind::PermissionDenied)) }
+        };
+        assert!(retried(|| held(2)).is_ok());
+        assert_eq!(tries.replace(0), 3);
+        assert_eq!(retried(|| held(u32::MAX)).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tries.get(), 5, "and then it gives up");
+    }
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -489,6 +569,24 @@ mod tests {
         assert!(File::open(&path).unwrap().try_lock().is_ok(), "free once the writer is gone");
         drop(copy);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_gets_its_name_only_when_it_is_complete() {
+        let dir = std::env::temp_dir().join(format!("opr-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cut.mp4");
+        complete(&path, |part| {
+            std::fs::write(part, b"whole")?;
+            assert!(!path.exists(), "a half written file under the final name looks complete");
+            Ok(())
+        })
+        .unwrap();
+        assert!(complete(&path, |part| Ok(std::fs::write(part, b"other")?)).is_err(), "never overwrites");
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A disk that holds `room` bytes in total; a write that does not fit is cut short and then fails.

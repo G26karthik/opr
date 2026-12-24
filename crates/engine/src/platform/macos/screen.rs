@@ -401,7 +401,15 @@ impl CpuCapture for SckCapture {
             (slot.size, slot.stride)
         };
         let (data, dirty) = (&self.spare[..], &self.dirty[..]);
-        lend(FrameView { format: PixelFormat::Bgra, w: size.0, h: size.1, stride, data, dirty });
+        lend(FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: size.0,
+            h: size.1,
+            stride,
+            data,
+            dirty,
+        });
         Ok(true)
     }
 

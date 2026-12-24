@@ -23,19 +23,19 @@ use std::{
 const MAX_MOOV: u64 = 1 << 30;
 
 #[derive(Clone, Copy)]
-struct Item {
-    at: u64,
-    size: u32,
-    dts: u64,
-    dur: u32,
-    key: bool,
+pub(super) struct Item {
+    pub at: u64,
+    pub size: u32,
+    pub dts: u64,
+    pub dur: u32,
+    pub key: bool,
 }
 
-struct Source {
-    track: Track,
+pub(super) struct Source {
+    pub track: Track,
     /// Media time at which playback starts, from the edit list.
-    start: u64,
-    items: Vec<Item>,
+    pub start: u64,
+    pub items: Vec<Item>,
 }
 
 fn unfit(why: &'static str) -> Error {
@@ -49,15 +49,14 @@ pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<(
     let mut f = File::open(input)?;
     let sources = sources(&mut f)?;
     let (tracks, kept, ticks, span) = cut(sources, start_ns, end_ns)?;
-    let out = File::create_new(output)?; // never overwrites
-    let done = write(&mut f, out, &tracks, &kept, ticks);
-    if done.is_err() {
-        let _ = fs::remove_file(output);
-    }
-    done.map(|()| span)
+    super::complete(output, |part| {
+        let out = File::create_new(part)?;
+        write(&mut f, out, &tracks, &kept, ticks).inspect_err(|_| drop(fs::remove_file(part)))
+    })?;
+    Ok(span)
 }
 
-fn sources(f: &mut File) -> Result<Vec<Source>> {
+pub(super) fn sources(f: &mut File) -> Result<Vec<Source>> {
     let len = f.metadata()?.len();
     let head = read_at(f, 0, FTYP_LEN + 16, len)?.unwrap_or_default();
     if !boxes::is_finished(&head) {

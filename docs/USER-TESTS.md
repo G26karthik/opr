@@ -1,6 +1,6 @@
 # Trying OPR: a checklist for testers, and how to report a bug
 
-OPR's public beta needs people on real computers. Most of OPR was tested on one Windows laptop,
+OPR needs people who try it on real computers. Most of OPR was tested on one Windows laptop,
 in Linux virtual machines and on hosted Macs. The list below is what has **never** been run on
 real hardware. Trying even one item and reporting the result helps; a clear "worked" is as useful
 as a bug report.
@@ -18,7 +18,7 @@ as a bug report.
 
 | # | Try this | What to report |
 |---|---|---|
-| 1 | Record with a **real webcam**: turn the camera on, move, speak | Camera listed? Picture smooth, right way up, not frozen? Microphone in sync with lips? |
+| 1 | Record with a **real webcam** (done on one Windows laptop so far): turn the camera on, move, speak | Camera listed? Picture smooth, right way up, not frozen? Microphone in sync with lips? |
 | 2 | Record a **Retina / high-DPI** display (Mac) or a display scaled to 125–200% (Windows) | Is the recording sharp? Right size? Is anything cut off or doubled? |
 | 3 | Record with **two or more displays**, ideally with different scaling | Pick each display; record a window that spans both; does the file show all of it? |
 | 4 | On a Mac, record something fast-moving for a minute | Does playback look like 30 pictures per second, or choppy? (Frame rate on Macs is unmeasured.) |
@@ -37,10 +37,10 @@ the frame rate you used. Short recordings are fine except where a length is give
 
 ## Reporting a bug
 
-Open an issue on the repository (or send the same text wherever the beta was announced) with:
+Open an issue on the repository with:
 
 ```text
-OPR version:        (file name you downloaded, e.g. OPR-0.1.0-windows-x64.zip)
+OPR version:        (file name you downloaded, e.g. OPR-1.0.0-windows-x64.zip)
 System:             (e.g. Windows 11 24H2, macOS 14.5, Ubuntu 24.04 GNOME/Wayland)
 Computer:           (processor and graphics, if you know them)
 What I did:         1. ... 2. ... 3. ...

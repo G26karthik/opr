@@ -12,7 +12,6 @@ use windows::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
-            LibraryLoader::LoadLibraryW,
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_HDROP,
             Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState},
@@ -155,11 +154,7 @@ pub fn single_instance(title: &str) -> bool {
 /// Fails with the missing file if this edition of Windows lacks the Media Foundation libraries,
 /// which the application loads on demand, so that it can still start and explain.
 pub fn check_media() -> Result<()> {
-    for dll in [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")] {
-        unsafe { LoadLibraryW(dll) }
-            .map_err(|_| Error::Unsupported("this edition of Windows lacks the Media Feature Pack".into()))?;
-    }
-    Ok(())
+    super::load_media().map_err(|_| Error::Unsupported("this edition of Windows lacks the Media Feature Pack".into()))
 }
 
 #[cfg(test)]

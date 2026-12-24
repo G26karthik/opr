@@ -13,7 +13,7 @@ impl App {
         let app = self.clone();
         st.on_h264_toggled(move || {
             if let Err(e) = h264lib::set_enabled(app.state().get_h264_on()) {
-                app.notice(&format!("The setting could not be saved: {e}"));
+                app.notice(&format!("The setting could not be saved. Try again - {e}"));
             }
             app.push_h264();
         });
@@ -27,9 +27,9 @@ impl App {
         }
         // Only the software encoder: a working VA-API or NVENC encoder does not need it.
         let status = if h264lib::ready() {
-            "OpenH264 is installed."
+            "The OpenH264 video encoder is installed."
         } else {
-            "OpenH264 is not installed. OPR needs it only when no hardware encoder works."
+            "The OpenH264 video encoder is not installed. OPR needs it only when your graphics chip cannot encode video."
         };
         st.set_h264_status(status.into());
         st.set_h264_on(h264lib::enabled());
@@ -49,7 +49,7 @@ impl App {
                 match done {
                     Ok(()) => app.notice("The video encoder is downloaded. Press Record again."),
                     Err(e) => {
-                        app.notice(&format!("The video encoder could not be downloaded: {e}"));
+                        app.notice(&format!("The video encoder could not be downloaded. Check your internet connection, then press Download again - {e}"));
                         app.state().set_offer_h264(true);
                     }
                 }

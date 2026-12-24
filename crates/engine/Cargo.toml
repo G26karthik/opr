@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Synthetic camera and microphone for driving the application in tests; never part of a release.
+test-devices = []
+
 [lints.rust]
 # `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/PROGRESS.md, "Formal checks").
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
@@ -30,17 +34,17 @@ openh264 = { version = "0.9.10", default-features = false, features = ["libloadi
 # Raw encoder options: OpenH264 changes the QP of a running encoder only through them.
 openh264-sys2 = { version = "0.9.10", default-features = false, features = ["libloading"] }
 # Checks the downloaded OpenH264 library against pinned hashes (already in the tree through openh264-sys2).
-sha2 = "0.11"
+sha2 = "0.10"
 # Unpacks Cisco's .bz2 download; pure Rust, decoder only.
 bzip2-rs = { version = "0.1", default-features = false }
 # VA-API, NVENC and Opus through system libraries loaded at run time (no linked codec).
-libloading = "0.9"
+libloading = "0.8"
 # X11 capture without unsafe code: memfd + XShm, XDamage dirty rectangles, XFixes cursor.
-x11rb = { version = "0.14", features = ["shm", "damage", "xfixes", "randr"] }
+x11rb = { version = "0.13", features = ["shm", "composite", "damage", "xfixes", "randr"] }
 # PulseAudio protocol client: also serves PipeWire through pipewire-pulse. Pinned: 0.19 changes loopback capture.
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 # Wayland: the portal (D-Bus) and PipeWire, which is linked from the system (libpipewire-0.3).
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts", "screencast"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts", "screencast"] }
 futures-core = "0.3"
 pipewire = "0.10"
 # Blocks on the portal's async calls; MIT or Apache-2.0.
@@ -73,6 +77,8 @@ objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# NVENC on a second graphics adapter, loaded at run time (platform/linux/nvenc.rs).
+libloading = "0.8"
 windows = { version = "0.101", features = [
     "Foundation_Metadata",
     "Graphics_Capture",
@@ -84,6 +90,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Security",

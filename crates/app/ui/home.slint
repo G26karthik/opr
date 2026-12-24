@@ -79,17 +79,19 @@ component Chip inherits Rectangle {
 component RecordBar inherits Pressable {
     height: 56px;
     radius: 28px;
-    background: self.pressed ? Theme.record.darker(0.25) : self.hovered ? Theme.record.darker(0.1) : Theme.record;
+    property <color> ink: self.enabled ? #FFFFFF : Theme.ink-soft;
+    enabled: State.record-wait == "";
+    background: !self.enabled ? Theme.surface : self.pressed ? Theme.record.darker(0.25) : self.hovered ? Theme.record.darker(0.1) : Theme.record;
     accessible-role: button;
-    accessible-label: "Record";
-    accessible-description: State.hint;
+    accessible-label: State.record-wait != "" ? State.record-wait : "Record";
+    accessible-description: State.record-wait != "" ? "Record can be pressed in a moment." : State.hint;
     HorizontalLayout {
         padding-left: 24px;
         padding-right: 12px;
         spacing: 12px;
-        Rectangle { width: 16px; height: 16px; border-radius: 8px; background: #FFFFFF; cross-axis-self-alignment: center; }
-        Text { text: "Record"; color: #FFFFFF; font-size: 17px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
-        if State.hint != "": Rectangle {
+        Rectangle { width: 16px; height: 16px; border-radius: 8px; background: root.ink; cross-axis-self-alignment: center; }
+        Text { text: State.record-wait != "" ? State.record-wait : "Record"; color: root.ink; font-size: 17px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+        if State.hint != "" && State.record-wait == "": Rectangle {
             background: #00000040;
             border-radius: 16px;
             height: 32px;
@@ -161,7 +163,7 @@ export component Home inherits VerticalLayout {
         }
         Rectangle { horizontal-stretch: 1; }
         IconButton { glyph: Glyph.folder; label: "Open the recordings folder"; size: 44px; clicked => { State.open-folder(); } }
-        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.page = Page.settings; } }
+        IconButton { glyph: Glyph.gear; label: "Settings"; size: 44px; clicked => { State.settings-from = State.page; State.page = Page.settings; } }
     }
     Rectangle {
         height: 225px;
@@ -179,7 +181,7 @@ export component Home inherits VerticalLayout {
             horizontal-stretch: 1;
             accessible-role: text;
         }
-        if State.source != 2 && State.source-items.length > 1: Pressable {
+        if State.source != 2 && (State.source-items.length > 1 || State.source-current < 0): Pressable {
             horizontal-stretch: 1;
             radius: 20px;
             background: self.hovered ? Theme.hover : Theme.surface;
@@ -197,6 +199,16 @@ export component Home inherits VerticalLayout {
                 Rectangle { horizontal-stretch: 1; }
                 Icon { glyph: Glyph.chevron; size: 14px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
             }
+            // Record was pressed with no window chosen: the picker opens once it is on screen, also when that press
+            // brought this page back.
+            Timer {
+                interval: 1ms;
+                running: State.picker-wanted;
+                triggered => {
+                    State.picker-wanted = false;
+                    picker.open();
+                }
+            }
             picker := Menu {
                 model: State.source-items;
                 current: State.source-current;
@@ -210,7 +222,7 @@ export component Home inherits VerticalLayout {
                 }
             }
         }
-        if State.source != 2 && State.source-items.length <= 1: Rectangle {
+        if State.source != 2 && State.source-items.length <= 1 && State.source-current >= 0: Rectangle {
             horizontal-stretch: 1;
             border-radius: 20px;
             border-width: 1px;
@@ -247,7 +259,7 @@ export component Home inherits VerticalLayout {
             Chip {
                 horizontal-stretch: 1;
                 glyph: State.camera-on ? Glyph.camera : Glyph.camera-off;
-                label: State.cameras.length > 0 ? "Camera" : "No camera";
+                label: State.cameras.length == 0 ? "No camera" : State.camera-on ? "Camera on" : "Camera off";
                 name: "Camera";
                 on: State.camera-on;
                 enabled: State.cameras.length > 0;
@@ -267,7 +279,7 @@ export component Home inherits VerticalLayout {
             Chip {
                 horizontal-stretch: 1;
                 glyph: State.mic-on ? Glyph.mic : Glyph.mic-off;
-                label: "Mic";
+                label: State.mic-on ? "Mic on" : "Mic off";
                 name: "Microphone";
                 on: State.mic-on;
                 level: State.mic-on ? State.level : 0;
@@ -291,7 +303,7 @@ export component Home inherits VerticalLayout {
             Chip {
                 horizontal-stretch: 1;
                 glyph: State.system-on ? Glyph.speaker : Glyph.speaker-off;
-                label: "Sound";
+                label: State.system-on ? "Sound on" : "Sound off";
                 name: "System audio";
                 on: State.system-on;
                 toggled => {
@@ -302,7 +314,7 @@ export component Home inherits VerticalLayout {
             Chip {
                 horizontal-stretch: 1;
                 glyph: Glyph.quality;
-                label: "Quality: " + ["Auto", "Compact", "High", "Max", "Custom"][State.quality];
+                label: "Quality: " + ["Automatic", "Compact", "High", "Max", "Custom"][State.quality];
                 name: "Quality";
                 toggles: false;
                 items: ["Automatic", "Compact", "High quality", "Maximum", "Custom"];

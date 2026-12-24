@@ -11,6 +11,8 @@ The Slint section is static: cargo-about cannot find a licence file in the Slint
 - **Slint** (LicenseRef-Slint-Royalty-free-2.0). OPR uses Slint 1.19.1 under the royalty-free licence, version 2.0,
   and its `i-slint-*` crates. Its attribution condition is met by an About screen in the application that shows
   the `AboutSlint` widget.
+- **parley** (Apache-2.0 OR MIT) is built from a modified copy in vendor/parley: its `complex-scripts` feature is
+  emptied so that no word-break dictionaries are linked. The change is marked in vendor/parley/Cargo.toml.
 - **MPL-2.0** (option-ext). OPR uses this crate unmodified. Distributing them needs this
   licence text and the source notice; the source is published on crates.io.
 
@@ -60,6 +62,36 @@ You may not remove or alter any license notices (including copyright notices, di
 SixtyFPS is only liable for conflicting rights of third parties if SixtyFPS was aware of these rights without informing you. Unless required by applicable law or agreed to in writing, SixtyFPS provides the Software on an "as is" basis, without warranties or conditions of any kind, either express or implied, including, without limitation, any warranties or conditions of merchantability, or fitness for a particular purpose.
 
 Unless required by law, SixtyFPS won't be liable for any direct, indirect, incidental, or consequential damages arising in any way out of the use of the Software.
+```
+
+## nv-codec-headers n11.1.5.3 (MIT)
+
+The structures OPR uses to talk to NVIDIA's encoder (crates/engine/src/platform/linux/nvenc.rs) are translated from
+`nvEncodeAPI.h`. In the Windows and Linux builds.
+
+```text
+Copyright (c) 2010-2021 NVIDIA Corporation
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the software, and to permit persons to whom the
+software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ## Crates by licence

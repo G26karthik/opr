@@ -1,5 +1,5 @@
-//! Screen capture: the XDamage region says what changed, XShm copies just that from the root
-//! window, and the XFixes cursor image is blended into the picture.
+//! Screen capture: the XDamage region says what changed, XShm copies just that from the root window, or from a
+//! window's own off-screen picture (XComposite), and the XFixes cursor image is blended into the picture.
 
 use super::{connect, fail, monitors};
 use crate::{
@@ -14,10 +14,11 @@ use x11rb::{
     connection::Connection,
     protocol::{
         Event,
+        composite::{self, ConnectionExt as _},
         damage::{self, ConnectionExt as _},
         shm::{self, ConnectionExt as _},
         xfixes::{self, ConnectionExt as _},
-        xproto::{ConnectionExt as _, ImageFormat, MapState},
+        xproto::{ConnectionExt as _, CreateGCAux, ImageFormat, MapState, Rectangle, SubwindowMode},
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
@@ -28,8 +29,20 @@ const MAX_RECTS: usize = 16;
 enum Area {
     /// A display or a region of it.
     Fixed,
-    /// The place of a window on the screen, followed while it moves and resizes.
-    Window(u32),
+    /// The part of a window that is on the screen, followed while it moves and resizes.
+    Window(Pane),
+}
+
+/// A window with a picture of its own, so that what lies over it on the screen is not in the recording.
+struct Pane {
+    id: u32,
+    /// The window's picture, borders included; the server makes a new one for each new size. `NONE` until asked for.
+    pixmap: u32,
+    /// The size of that picture.
+    size: (u32, u32),
+    /// The window's inside, in root coordinates.
+    inside: Rect,
+    border: u32,
 }
 
 /// The cursor as last drawn into the picture.
@@ -84,15 +97,18 @@ impl Capture {
         {
             return Err(Error::Unsupported("the X screen is not 32 bits per pixel".into()));
         }
-        let (area, rect) = match &request.source {
-            Source::Display(id) => (Area::Fixed, display(&conn, root, id)?),
+        let (area, rect, drawn) = match &request.source {
+            Source::Display(id) => (Area::Fixed, display(&conn, root, id)?, root),
             Source::Region(id, r) => {
                 let d = display(&conn, root, id)?;
-                (Area::Fixed, clip(Rect { x: d.x + r.x, y: d.y + r.y, ..*r }, root_size, Some(d)))
+                (Area::Fixed, clip(Rect { x: d.x + r.x, y: d.y + r.y, ..*r }, root_size, Some(d)), root)
             }
             Source::Window(id) => {
                 let id = *id as u32;
-                (Area::Window(id), window_rect(&conn, root, root_size, id)?.ok_or(Error::SourceClosed)?)
+                let rect = window_rect(&conn, root, root_size, id)?.ok_or(Error::SourceClosed)?;
+                give_own_picture(&conn, id)?;
+                let inside = Rect { x: 0, y: 0, w: 0, h: 0 };
+                (Area::Window(Pane { id, pixmap: x11rb::NONE, size: (0, 0), inside, border: 0 }), rect, id)
             }
         };
         if rect.w == 0 || rect.h == 0 {
@@ -120,7 +136,8 @@ impl Capture {
         // The server takes the descriptor it is sent.
         conn.shm_attach_fd(shm, memfd.try_clone()?, false).map_err(fail)?;
         let (damage, parts) = (conn.generate_id().map_err(fail)?, conn.generate_id().map_err(fail)?);
-        conn.damage_create(damage, root, damage::ReportLevel::NON_EMPTY).map_err(fail)?;
+        // A window reports what is drawn in it even where it is covered.
+        conn.damage_create(damage, drawn, damage::ReportLevel::NON_EMPTY).map_err(fail)?;
         conn.xfixes_create_region(parts, &[]).map_err(fail)?;
         conn.xfixes_select_cursor_input(root, xfixes::CursorNotifyMask::DISPLAY_CURSOR).map_err(fail)?;
         conn.sync().map_err(fail)?;
@@ -153,9 +170,29 @@ impl Capture {
     /// Follows a window: a new place or size makes the whole picture stale. `Ok(false)` while no
     /// part of the window is on the screen.
     fn follow(&mut self) -> Result<bool> {
-        let Area::Window(id) = self.area else { return Ok(true) };
-        let Some(rect) = window_rect(&self.conn, self.root, self.root_size, id)? else { return Ok(false) };
-        if rect != self.rect {
+        let Area::Window(pane) = &mut self.area else { return Ok(true) };
+        (pane.inside, pane.border) = window_place(&self.conn, self.root, pane.id)?;
+        let size = (pane.inside.w + 2 * pane.border, pane.inside.h + 2 * pane.border);
+        let stale = pane.pixmap == x11rb::NONE || pane.size != size;
+        if stale {
+            if pane.pixmap != x11rb::NONE {
+                let _ = self.conn.free_pixmap(pane.pixmap);
+            }
+            pane.pixmap = x11rb::NONE;
+            let pixmap = self.conn.generate_id().map_err(fail)?;
+            self.conn.composite_name_window_pixmap(pane.id, pixmap).map_err(fail)?;
+            // Resized again or closed meanwhile: the next look at the window tells.
+            let Ok(picture) = self.conn.get_geometry(pixmap).map_err(fail)?.reply() else { return Ok(false) };
+            (pane.pixmap, pane.size) = (pixmap, (picture.width.into(), picture.height.into()));
+            if pane.size != size {
+                return Ok(false);
+            }
+        }
+        let rect = clip(pane.inside, self.root_size, None);
+        if rect.w == 0 || rect.h == 0 {
+            return Ok(false);
+        }
+        if stale || rect != self.rect {
             self.frame.resize(rect.w as usize * rect.h as usize * 4, 0);
             self.rect = rect;
             self.all = true;
@@ -184,8 +221,10 @@ impl Capture {
         self.conn.damage_subtract(self.damage, x11rb::NONE, self.parts).map_err(fail)?;
         let region = self.conn.xfixes_fetch_region(self.parts).map_err(fail)?.reply().map_err(fail)?;
         let picture = self.rect;
+        let (dx, dy) = if let Area::Window(pane) = &self.area { (pane.inside.x, pane.inside.y) } else { (0, 0) };
         self.changed.extend(region.rectangles.iter().filter_map(|r| {
-            to_picture(picture, Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() })
+            let (x, y) = (dx + i32::from(r.x), dy + i32::from(r.y));
+            to_picture(picture, Rect { x, y, w: r.width.into(), h: r.height.into() })
         }));
         limit(&mut self.changed);
         Ok(())
@@ -193,10 +232,14 @@ impl Capture {
 
     /// Copies `area` (picture coordinates) from the screen into the picture.
     fn grab(&mut self, area: Rect) -> Result<()> {
-        let (x, y) = (self.rect.x + area.x, self.rect.y + area.y);
+        let (mut x, mut y, mut from) = (self.rect.x + area.x, self.rect.y + area.y, self.root);
+        if let Area::Window(pane) = &self.area {
+            let border = pane.border as i32;
+            (x, y, from) = (x - pane.inside.x + border, y - pane.inside.y + border, pane.pixmap);
+        }
         let (w, h) = (area.w as usize, area.h as usize);
         let image = ImageFormat::Z_PIXMAP.into();
-        let cookie = self.conn.shm_get_image(self.root, x as i16, y as i16, w as u16, h as u16, !0, image, self.shm, 0);
+        let cookie = self.conn.shm_get_image(from, x as i16, y as i16, w as u16, h as u16, !0, image, self.shm, 0);
         cookie.map_err(fail)?.reply().map_err(fail)?;
         let stride = self.rect.w as usize * 4;
         let first = area.y as usize * stride;
@@ -298,6 +341,7 @@ impl CpuCapture for Capture {
         let dirty = if self.all { &[][..] } else { &self.dirty };
         let view = FrameView {
             format: PixelFormat::Bgra,
+            color: Default::default(),
             w: self.rect.w,
             h: self.rect.h,
             stride: self.rect.w as usize * 4,
@@ -319,9 +363,42 @@ fn display(conn: &RustConnection, root: u32, id: &str) -> Result<Rect> {
     Ok(monitors(conn, root)?.into_iter().find(|d| d.id == id).ok_or(Error::SourceClosed)?.rect)
 }
 
-/// The part of a window on the screen, in root coordinates. A window that is gone, unmapped or
-/// asked about on a dead connection ends the recording.
+/// Has the server keep a picture of the window of its own, whatever lies over it.
+fn give_own_picture(conn: &RustConnection, window: u32) -> Result<()> {
+    conn.composite_query_version(0, 4).map_err(fail)?.reply().map_err(|_| {
+        Error::Unsupported(
+            "the X server has no COMPOSITE, so a window cannot be recorded without what covers it".into(),
+        )
+    })?;
+    let manager = conn.intern_atom(false, b"_NET_WM_CM_S0").map_err(fail)?.reply().map_err(fail)?.atom;
+    let composited = conn.get_selection_owner(manager).map_err(fail)?.reply().map_err(fail)?.owner != x11rb::NONE;
+    let geometry = conn.get_geometry(window).map_err(fail)?.reply().map_err(|_| Error::SourceClosed)?;
+    let gc = conn.generate_id().map_err(fail)?;
+    conn.grab_server().map_err(fail)?;
+    conn.composite_redirect_window(window, composite::Redirect::AUTOMATIC).map_err(fail)?;
+    // Without a compositing manager the new picture starts with what is on the screen there, other windows included.
+    // The window is asked to draw itself anew by the same request, after this.
+    if !composited {
+        let all = CreateGCAux::new().foreground(0).subwindow_mode(SubwindowMode::INCLUDE_INFERIORS);
+        conn.create_gc(gc, window, &all).map_err(fail)?;
+        let whole = Rectangle { x: 0, y: 0, width: geometry.width, height: geometry.height };
+        conn.poly_fill_rectangle(window, gc, &[whole]).map_err(fail)?;
+        conn.clear_area(true, window, 0, 0, 0, 0).map_err(fail)?;
+        conn.free_gc(gc).map_err(fail)?;
+    }
+    conn.ungrab_server().map_err(fail)?;
+    conn.sync().map_err(fail)
+}
+
+/// The part of a window on the screen, in root coordinates.
 pub(super) fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id: u32) -> Result<Option<Rect>> {
+    let rect = clip(window_place(conn, root, id)?.0, size, None);
+    Ok((rect.w > 0 && rect.h > 0).then_some(rect))
+}
+
+/// The inside of a window in root coordinates, wherever the screen ends, and the width of its border. A window that is
+/// gone, unmapped or asked about on a dead connection ends the recording.
+fn window_place(conn: &RustConnection, root: u32, id: u32) -> Result<(Rect, u32)> {
     fn closed<E>(_: E) -> Error {
         Error::SourceClosed
     }
@@ -335,8 +412,7 @@ pub(super) fn window_rect(conn: &RustConnection, root: u32, size: (u32, u32), id
     }
     let rect =
         Rect { x: origin.dst_x.into(), y: origin.dst_y.into(), w: geometry.width.into(), h: geometry.height.into() };
-    let rect = clip(rect, size, None);
-    Ok((rect.w > 0 && rect.h > 0).then_some(rect))
+    Ok((rect, geometry.border_width.into()))
 }
 
 /// More than `MAX_RECTS` rectangles are read as their bounding box.

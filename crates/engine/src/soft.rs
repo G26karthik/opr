@@ -9,7 +9,7 @@ use crate::{
     scale::{Scratch, Taps, resample},
     video::{Change, CpuCapture, FrameHint, Nv12Encoder, PacketSink, VideoPath},
 };
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 /// Output rows converted per resampling pass, so the intermediate strip stays in cache.
 const BAND: usize = 16;
@@ -335,6 +335,10 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
         Ok(change)
     }
 
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        self.capture.wait(poll, still);
+    }
+
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         // A path opened mid-recording (DMA-BUF falling back to memory) keeps the last frame shown
         // rather than an empty canvas.
@@ -347,12 +351,20 @@ impl<C: CpuCapture, E: Nv12Encoder> VideoPath for SoftwarePath<C, E> {
         self.encoder.encode(self.canvas.compose(layers), pts, hint, sink)
     }
 
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        self.encoder.collect(sink)
+    }
+
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         self.encoder.finish(sink)
     }
 
     fn size(&self) -> (u32, u32) {
         self.canvas.size()
+    }
+
+    fn warning(&self) -> Option<&'static str> {
+        self.capture.warning()
     }
 
     fn name(&self) -> String {
@@ -387,7 +399,15 @@ mod tests {
     }
 
     fn view<'a>(w: usize, h: usize, data: &'a [u8], dirty: &'a [Rect]) -> FrameView<'a> {
-        FrameView { format: PixelFormat::Bgra, w: w as u32, h: h as u32, stride: w * 4, data, dirty }
+        FrameView {
+            format: PixelFormat::Bgra,
+            color: Default::default(),
+            w: w as u32,
+            h: h as u32,
+            stride: w * 4,
+            data,
+            dirty,
+        }
     }
 
     fn picture(canvas: &mut Canvas, w: usize, h: usize, data: &[u8], dirty: &[Rect], layers: &[Layer]) -> Vec<u8> {
@@ -428,7 +448,15 @@ mod tests {
         let (w, h, stride) = (16usize, 8usize, 20usize);
         let data = Rng(3).bytes(stride * (h + h / 2));
         let mut canvas = Canvas::new(w as u32, h as u32);
-        let nv12 = FrameView { format: PixelFormat::Nv12, w: w as u32, h: h as u32, stride, data: &data, dirty: &[] };
+        let nv12 = FrameView {
+            format: PixelFormat::Nv12,
+            color: Default::default(),
+            w: w as u32,
+            h: h as u32,
+            stride,
+            data: &data,
+            dirty: &[],
+        };
         canvas.set_screen(&nv12);
         let got = canvas.compose(&[]).data.clone();
         let rows = |plane: usize, n: usize| (0..n).flat_map(move |y| (0..w).map(move |x| plane + y * stride + x));
@@ -707,7 +735,7 @@ mod tests {
         // A fallback (DMA-BUF to memory) opens this path mid-recording: until the new stream
         // delivers, encoding would show an empty canvas instead of keeping the last frame.
         let mut path = SoftwarePath::new(Later(None), Pictures(Vec::new()), 8, 8);
-        let hint = FrameHint { key: false, qp: 24 };
+        let hint = FrameHint { key: false, qp: 24, camera: 0 };
         assert!(path.update().unwrap().is_none());
         path.encode(&[], 0, hint, &mut |_| Ok(())).unwrap();
         assert!(path.encoder.0.is_empty(), "a blank picture was encoded");

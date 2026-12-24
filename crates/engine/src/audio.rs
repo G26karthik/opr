@@ -41,8 +41,15 @@ pub fn opus_config(channels: u8, pre_skip: u16, rate: u32) -> Vec<u8> {
 /// 96, 128, 160 and 192 kbit/s (12000 to 24000 bytes per second in steps of 4000); the macOS AAC and the Opus encoders take all of them.
 pub const BITRATES: [u32; 4] = [96_000, 128_000, 160_000, 192_000];
 
-/// Bits per second of the stereo sound track: `explicit` snapped to the nearest of [`BITRATES`], or what the quality follows.
-pub fn bitrate(quality: Quality, explicit: Option<u32>) -> u32 {
+/// The rate that carries a microphone alone: speech is mono (the microphone is on both channels), so
+/// Opus holds it at 48 kbit/s. The Windows encoder takes nothing below 96.
+// shortcut: macOS keeps 96 too; AAC-LC at 64 is untested there (no macOS CI job), lower it once a Mac run opens the encoder at 64.
+pub const SPEECH_BITRATE: u32 = if cfg!(target_os = "linux") { 48_000 } else { 96_000 };
+
+/// Bits per second of the stereo sound track: `explicit` snapped to the nearest of [`BITRATES`], or what the
+/// quality follows. Without a choice, a recording of the microphone alone (`speech_only`) needs no more than
+/// [`SPEECH_BITRATE`] unless the quality asks for High or Maximum.
+pub fn bitrate(quality: Quality, explicit: Option<u32>, speech_only: bool) -> u32 {
     match explicit {
         Some(bps) => *BITRATES.iter().min_by_key(|b| b.abs_diff(bps)).unwrap(),
         None => match quality {
@@ -50,7 +57,12 @@ pub fn bitrate(quality: Quality, explicit: Option<u32>) -> u32 {
             Quality::Automatic | Quality::Custom(_) => 128_000,
             Quality::High => 160_000,
             Quality::Maximum => 192_000,
-        },
+        }
+        .min(if speech_only && !matches!(quality, Quality::High | Quality::Maximum) {
+            SPEECH_BITRATE
+        } else {
+            u32::MAX
+        }),
     }
 }
 
@@ -148,14 +160,13 @@ const MIN_STRETCH: usize = 64;
 const MAX_BUFFER: i64 = 5 * RATE as i64;
 /// Where the soft limiter starts to act.
 const KNEE: f32 = 0.8;
+/// Frames (5 ms) over which a microphone fades when it is switched off or on.
+const FADE: usize = RATE as usize / 200;
 
 struct Source {
     /// Interleaved samples, starting at frame `start`.
     buf: VecDeque<f32>,
     start: i64,
-    /// Gain at the start of the next pull, and the gain that pull ramps to.
-    from: f32,
-    to: f32,
 }
 
 impl Source {
@@ -206,7 +217,7 @@ impl Source {
 
 impl Mixer {
     pub fn new(sources: usize) -> Self {
-        let source = || Source { buf: VecDeque::new(), start: 0, from: 1.0, to: 1.0 };
+        let source = || Source { buf: VecDeque::new(), start: 0 };
         Self { sources: (0..sources).map(|_| source()).collect(), next: 0 }
     }
 
@@ -223,9 +234,11 @@ impl Mixer {
         self.sources[source].append(pos + late as i64, &samples);
     }
 
-    /// Linear gain per source; 0.0 mutes.
-    pub fn set_gain(&mut self, source: usize, gain: f32) {
-        self.sources[source].to = gain;
+    /// Fades out what a source has buffered last, so that it goes silent without a click.
+    pub fn fade_out(&mut self, source: usize) {
+        for (i, x) in self.sources[source].buf.iter_mut().rev().take(FADE * CHANNELS).enumerate() {
+            *x *= (i / CHANNELS) as f32 / FADE as f32;
+        }
     }
 
     /// Fills `out` with the next samples if they all lie before `until` (nanoseconds of media
@@ -244,14 +257,12 @@ impl Mixer {
             for (i, frame) in out_frames.iter_mut().enumerate() {
                 let idx = next + i as i64 - s.start;
                 if (0..s.frames()).contains(&idx) {
-                    let g = s.from + (s.to - s.from) * (i + 1) as f32 / frames as f32;
                     let k = idx as usize * CHANNELS;
                     for (c, y) in frame.iter_mut().enumerate() {
-                        *y += g * s.buf[k + c];
+                        *y += s.buf[k + c];
                     }
                 }
             }
-            s.from = s.to;
             s.drop_before(end);
         }
         for x in out.iter_mut() {
@@ -303,6 +314,11 @@ pub fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 
     start
 }
 
+/// `block` with its first frames faded in, for a microphone that was switched on.
+pub fn fade_in(block: &[f32]) -> Vec<f32> {
+    block.iter().enumerate().map(|(i, x)| x * ((i / CHANNELS) as f32 / FADE as f32).min(1.0)).collect()
+}
+
 /// Identity up to `KNEE`; above it the magnitude approaches 1.0 with a matching slope.
 fn limit(x: f32) -> f32 {
     let m = x.abs();
@@ -342,11 +358,17 @@ pub mod tests {
 
     #[test]
     fn explicit_bitrates_snap_to_what_every_encoder_takes_and_quality_is_the_default() {
-        assert_eq!(bitrate(Quality::Automatic, None), 128_000);
-        assert_eq!(bitrate(Quality::Maximum, None), 192_000);
-        assert_eq!(bitrate(Quality::Compact, Some(192_000)), 192_000);
-        assert_eq!(bitrate(Quality::High, Some(100_000)), 96_000);
-        assert_eq!(bitrate(Quality::High, Some(1_000_000)), 192_000);
+        assert_eq!(bitrate(Quality::Automatic, None, false), 128_000);
+        assert_eq!(bitrate(Quality::Maximum, None, false), 192_000);
+        assert_eq!(bitrate(Quality::Compact, Some(192_000), false), 192_000);
+        assert_eq!(bitrate(Quality::High, Some(100_000), false), 96_000);
+        assert_eq!(bitrate(Quality::High, Some(1_000_000), false), 192_000);
+        // A microphone alone: the speech rate for the automatic choice, never an explicit or a High/Maximum one.
+        assert_eq!(bitrate(Quality::Automatic, None, true), SPEECH_BITRATE);
+        assert_eq!(bitrate(Quality::Compact, None, true), SPEECH_BITRATE.min(96_000));
+        assert_eq!(bitrate(Quality::High, None, true), 160_000);
+        assert_eq!(bitrate(Quality::Automatic, Some(192_000), true), 192_000);
+        assert!(BITRATES.contains(&SPEECH_BITRATE) || !cfg!(windows), "the Windows encoder takes only BITRATES");
         assert!(BITRATES.iter().all(|b| b % 32_000 == 0), "whole 4000 bytes per second steps for the Windows encoder");
     }
 
@@ -582,21 +604,23 @@ pub mod tests {
     }
 
     #[test]
-    fn mute_ramps_linearly_over_one_pull() {
+    fn switching_a_microphone_fades_over_5_ms() {
         let mut m = Mixer::new(1);
-        m.push(0, ns(0), &[0.5; 2000 * CHANNELS]);
-        let mut out = [0.0_f32; 480 * CHANNELS];
-        assert!(!m.pull(ns(479), &mut out));
-        assert!(m.pull(ns(480), &mut out));
-        m.set_gain(0, 0.0);
-        assert!(m.pull(ns(960), &mut out));
+        m.push(0, ns(0), &[0.5; 480 * CHANNELS]);
+        m.fade_out(0);
+        m.push(0, ns(1200), &fade_in(&[0.5; 480 * CHANNELS]));
+        let mut out = [0.0_f32; 1680 * CHANNELS];
+        assert!(m.pull(ns(1680), &mut out));
+        let want = |i: usize| match i {
+            0..240 => 0.5,
+            240..480 => 0.5 * (479 - i) as f32 / 240.0,
+            480..1200 => 0.0,
+            1200..1440 => 0.5 * (i - 1200) as f32 / 240.0,
+            _ => 0.5,
+        };
         for (i, f) in out.chunks(CHANNELS).enumerate() {
-            let want = 0.5 * (1.0 - (i as f32 + 1.0) / 480.0);
-            assert!((f[0] - want).abs() < 1e-6, "frame {i}: {} vs {want}", f[0]);
+            assert!((f[0] - want(i)).abs() < 1e-6 && f[0] == f[1], "frame {i}: {f:?} vs {}", want(i));
         }
-        assert_eq!(out[out.len() - 1], 0.0);
-        assert!(m.pull(ns(1440), &mut out));
-        assert!(out.iter().all(|&x| x == 0.0));
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub fn set_capturable(_: u64, _: bool) -> Result<()> {
     Ok(())
 }
 
-/// No claim is made: starting twice is possible on these systems.
+/// Always the first: the application holds a lock file in its configuration folder instead.
 pub fn single_instance(_: &str) -> bool {
     true
 }
@@ -54,6 +54,11 @@ pub fn av1_available() -> bool {
 
 pub fn check_media() -> Result<()> {
     Ok(())
+}
+
+/// Only Windows' encoders were seen to hang in their release.
+pub(crate) fn let_go<T: 'static>(held: T) {
+    drop(held);
 }
 
 /// There is no floating camera bubble on X11 and Wayland: it would be recorded twice. The camera is

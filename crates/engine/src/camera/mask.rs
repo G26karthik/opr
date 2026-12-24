@@ -6,6 +6,10 @@ use resvg::{
     tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform},
     usvg::{self, ImageHrefResolver},
 };
+use std::collections::{HashMap, HashSet};
+
+/// Most elements inside one another, different `url()` targets, and `href` steps in a row.
+const MAX_LINKS: usize = 64;
 
 /// An A8 mask of `w` x `h` pixels; `Error` if the shape cannot be drawn or paints nothing.
 pub fn build(shape: &Shape, w: usize, h: usize) -> Result<Vec<u8>> {
@@ -58,10 +62,24 @@ fn outline(points: &[(f32, f32)], w: usize, h: usize) -> Result<Vec<u8>> {
 /// The painted alpha of the drawing, stretched to `w` x `h`. Text, images and other files are
 /// not available, so a hostile drawing can only paint shapes.
 fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
+    // usvg and resvg recurse over the drawing: the most that check_structure lets through needs
+    // more stack than a thread has by default. Only what is used of it is committed.
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, || paint(src, w, h));
+        let thread = thread.map_err(|e| bad(format!("the SVG cannot be drawn: {e}")))?;
+        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn paint(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
     // Entities and chains of <use> are the ways a small file expands into a huge one.
     if src.contains("<!ENTITY") || src.matches("<use").count() > MAX_USE {
         return Err(bad("the SVG declares entities or reuses too many elements"));
     }
+    let parsing = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let invalid = |e: &dyn std::fmt::Display| bad(format!("the SVG is invalid: {e}"));
+    let doc = usvg::roxmltree::Document::parse_with_options(src, parsing).map_err(|e| invalid(&e))?;
+    check_structure(src, &doc)?;
     let options = usvg::Options {
         image_href_resolver: ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
@@ -69,7 +87,7 @@ fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
         },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(src, &options).map_err(|e| bad(format!("the SVG is invalid: {e}")))?;
+    let tree = usvg::Tree::from_xmltree(&doc, &options).map_err(|e| invalid(&e))?;
     // They can take minutes at the size of the recording, and a shape needs neither.
     if !tree.filters().is_empty() || !tree.patterns().is_empty() {
         return Err(bad("the SVG uses filters or patterns"));
@@ -78,6 +96,27 @@ fn svg(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
     let scale = Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height());
     resvg::render(&tree, scale, &mut pixmap.as_mut());
     Ok(pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect())
+}
+
+/// usvg recurses over nesting and `url()` references until the stack ends, and follows a looping
+/// `href` chain for ever.
+fn check_structure(src: &str, doc: &usvg::roxmltree::Document) -> Result<()> {
+    // Counted by target: one gradient used on many shapes is one.
+    let targets: HashSet<_> = src.split("url(").skip(1).filter_map(|rest| rest.split(')').next()).collect();
+    if targets.len() > MAX_LINKS || doc.descendants().any(|n| n.ancestors().nth(MAX_LINKS).is_some()) {
+        return Err(bad("the SVG nests or refers too deeply"));
+    }
+    let ids: HashMap<_, _> = doc.descendants().filter_map(|n| Some((n.attribute("id")?, n))).collect();
+    let next = |n: &usvg::roxmltree::Node| {
+        let href = n.attributes().find(|a| a.name() == "href")?.value().trim().strip_prefix('#')?;
+        ids.get(href).copied()
+    };
+    for node in doc.descendants() {
+        if std::iter::successors(Some(node), next).nth(MAX_LINKS).is_some() {
+            return Err(bad("the SVG has a looping or very long chain of references"));
+        }
+    }
+    Ok(())
 }
 
 /// Coverage of a border `width` pixels wide along the inside of the mask's edge.
@@ -185,6 +224,40 @@ mod tests {
             assert_eq!(mask[0], 0, "{shape:?} corner");
             assert!((area(&mask) / want - 1.0).abs() < 0.01, "{shape:?}: {} vs {want}", area(&mask));
         }
+    }
+
+    // usvg 0.49 follows such a chain for ever (resvg issue 1218).
+    #[test]
+    fn svg_with_looping_references_is_refused_not_hung() {
+        let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><linearGradient id="a" href="#b"/><linearGradient id="b" href="#c"/><linearGradient id="c" href="#b"/><rect width="10" height="10" fill="url(#a)"/></svg>"##;
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(build(&Shape::Svg(src.into()), 20, 20).is_err()));
+        assert_eq!(result.recv_timeout(std::time::Duration::from_secs(10)), Ok(true));
+    }
+
+    // Both ran out of stack in usvg, which ends the program.
+    #[test]
+    fn deeply_nested_svg_is_refused() {
+        let svg = |body: String| {
+            Shape::Svg(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{body}</svg>"#))
+        };
+        let groups = format!("{}<rect width=\"9\" height=\"9\"/>{}", "<g>".repeat(1000), "</g>".repeat(1000));
+        assert!(build(&svg(groups), 20, 20).is_err());
+        let clips: String = (0..1000)
+            .map(|i| {
+                format!(r##"<clipPath id="c{i}" clip-path="url(#c{})"><rect width="9" height="9"/></clipPath>"##, i + 1)
+            })
+            .collect();
+        let chain = clips + r##"<rect width="9" height="9" clip-path="url(#c0)"/>"##;
+        assert!(build(&svg(chain), 20, 20).is_err());
+        // The most both limits allow together must still fit on the stack.
+        let deep: String = (0..60)
+            .map(|i| {
+                let (open, close) = ("<g>".repeat(60), "</g>".repeat(60));
+                format!(r##"<mask id="m{i}">{open}<rect width="9" height="9" mask="url(#m{})"/>{close}</mask>"##, i + 1)
+            })
+            .collect();
+        let _ = build(&svg(deep + r##"<rect width="9" height="9" mask="url(#m0)"/>"##), 20, 20);
     }
 
     #[test]

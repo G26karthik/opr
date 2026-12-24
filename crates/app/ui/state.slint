@@ -8,6 +8,8 @@ export enum List { displays, windows, cameras, microphones }
 
 export global State {
     in-out property <Page> page: Page.home;
+    /// The page that opened Settings, so that Back returns to it, not always to Home.
+    in-out property <Page> settings-from: Page.home;
     in property <string> notice;
     /// Linux, no H.264 encoder: the notice offers Cisco's OpenH264 to download.
     in property <bool> offer-h264;
@@ -27,6 +29,11 @@ export global State {
     in-out property <int> source-current;
     in property <string> source-name;
     in property <string> source-info;
+    /// The window list is not here yet: Record waits.
+    /// What Record waits for (the window list, the camera); empty when it can be pressed.
+    in property <string> record-wait;
+    /// The window picker is to open (Record was pressed with no window chosen); Home resets it when it opens it.
+    in-out property <bool> picker-wanted;
     in property <image> stage;
     in property <string> stage-note;
     in property <length> pic-x;
@@ -125,6 +132,12 @@ callback restore-defaults();
     /// From and to, as written: "1:30", "90" or empty for the start and the end.
     callback trim(string, string);
     in property <bool> trimmable;
+    /// Sizes in MB that a smaller copy of the shown recording can be made for; none where that is not possible.
+    in property <[int]> smaller;
+    /// What a smaller copy being made says; empty when none is.
+    in property <string> shrinking;
+    callback shrink(int);
+    callback cancel-shrink();
     callback delete-file();
     callback new-recording();
     callback dismiss-notice();

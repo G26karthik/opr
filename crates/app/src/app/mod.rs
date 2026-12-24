@@ -15,7 +15,7 @@ use crate::{
     controller::{Controller, Done},
     files,
     hotkeys::Hotkeys,
-    settings::{self, Settings, SourceKind},
+    settings::{self, Settings, SourceKind, WindowChoice},
     shapes,
 };
 use opr_engine::{
@@ -82,6 +82,9 @@ pub struct App {
     area: RefCell<area::Pick>,
     /// The recording on the result view.
     result: RefCell<Option<Done>>,
+    /// Threads that are writing a file.
+    saves: RefCell<Vec<std::thread::JoinHandle<()>>>,
+    shrinking: std::sync::Arc<result::Shrinking>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
     meter: RefCell<Option<meter::Meter>>,
@@ -136,6 +139,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         recording: RefCell::default(),
         area: RefCell::default(),
         result: RefCell::default(),
+        saves: RefCell::default(),
+        shrinking: Default::default(),
         sketch: RefCell::default(),
         stage: RefCell::default(),
         meter: RefCell::new(None),
@@ -167,7 +172,21 @@ impl App {
         self.push_all();
         self.wire();
         // Looking at the application again is the moment to take a fresh picture of the screen.
-        self.ui.window().on_winit_window_event(|_, event| {
+        let mut minimized = false;
+        self.ui.window().on_winit_window_event(move |window, event| {
+            // Windows sends no Occluded event: minimising and restoring show up as a resize.
+            if matches!(event, slint::winit_030::winit::event::WindowEvent::Resized(_)) {
+                let now = window.with_winit_window(|w| w.is_minimized()).flatten().unwrap_or(false);
+                if now != std::mem::replace(&mut minimized, now) {
+                    // Slint takes the new state after this callback, so look again once it has.
+                    slint::Timer::single_shot(Duration::ZERO, || {
+                        with_app(|app| {
+                            app.sync_meter();
+                            app.sync_bubble();
+                        })
+                    });
+                }
+            }
             #[cfg(target_os = "macos")]
             if let slint::winit_030::winit::event::WindowEvent::KeyboardInput { event, .. } = event {
                 with_app(|app| app.key_pressed(event));
@@ -192,7 +211,12 @@ impl App {
         if !portal {
             match Hotkeys::new(|action| on_ui(move |app| app.hotkey(action))) {
                 Ok(hotkeys) => *self.hotkeys.borrow_mut() = Some(hotkeys),
-                Err(e) => self.state().set_notice(format!("Global shortcuts are unavailable: {e}").into()),
+                Err(e) => self.state().set_notice(
+                    format!(
+                        "The keyboard shortcuts do not work right now. Use the buttons in the OPR window instead - {e}"
+                    )
+                    .into(),
+                ),
             }
         }
         self.apply_shortcuts();
@@ -232,7 +256,7 @@ impl App {
     fn flush(&self) {
         self.saver.stop();
         if let Err(e) = self.settings.borrow().save(&self.dir) {
-            self.notice(&format!("Your settings could not be saved: {e}"));
+            self.notice(&format!("Your settings could not be saved, so they may be lost when OPR closes. Check that the disk has room - {e}"));
         }
     }
 
@@ -257,10 +281,7 @@ impl App {
         let s = self.settings.borrow();
         let devices = self.devices.borrow();
         match s.source {
-            SourceKind::Screen => {
-                let chosen = devices.displays.iter().find(|d| d.id == s.display).or(devices.displays.first());
-                chosen.map(|d| Source::Display(d.id.clone()))
-            }
+            SourceKind::Screen => devices.screen(&s.display).map(|d| Source::Display(d.id.clone())),
             SourceKind::Window => devices.windows.get(devices.window_pick).map(|w| Source::Window(w.id)),
             SourceKind::Area => s.area.as_ref().map(settings::Area::source),
         }
@@ -270,7 +291,6 @@ impl App {
     fn push_recording(&self, s: &Settings) {
         let st = self.state();
         st.set_quality(quality_index(s.quality));
-        st.set_av1_available(opr_engine::platform::av1_available());
         st.set_av1(s.codec == VideoCodec::Av1);
         if let Quality::Custom(strength) = s.quality {
             st.set_strength(f32::from(strength));
@@ -383,7 +403,12 @@ impl App {
             Field::SourceItem => {
                 let at = usize::try_from(st.get_source_current()).unwrap_or(0);
                 if self.settings.borrow().source == SourceKind::Window {
-                    self.devices.borrow_mut().window_pick = at;
+                    let picked = {
+                        let mut devices = self.devices.borrow_mut();
+                        devices.window_pick = at;
+                        devices.windows.get(at).map(|w| WindowChoice { app: w.app.clone(), title: w.title.clone() })
+                    };
+                    self.update(|s| s.window = picked);
                 } else {
                     let id = self.devices.borrow().displays.get(at).map(|d| d.id.clone());
                     self.update(|s| s.display = id.unwrap_or_default());
@@ -458,7 +483,7 @@ impl App {
 
     fn restyled(&self) {
         let layout = self.settings.borrow().layout.clone();
-        self.recording.borrow().layout(&layout);
+        self.recording.borrow().layout.set(layout.clone());
         self.devices.borrow().preview_layout(&layout);
         self.push_look();
         self.mark_stage_dirty();
@@ -470,10 +495,16 @@ impl App {
             let s = self.settings.borrow();
             (s.microphone_on, s.microphone.clone())
         };
-        let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle && self.ui.window().is_visible();
-        *self.meter.borrow_mut() = (on && idle).then(|| meter::Meter::start(device));
+        let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle
+            && self.ui.window().is_visible()
+            && !self.ui.window().is_minimized();
+        let mut meter = self.meter.borrow_mut();
         if !(on && idle) {
+            *meter = None;
             self.state().set_level(0.0);
+        } else if !meter.as_ref().is_some_and(|m| m.listens_to(&device)) {
+            // Only then: every change of the window comes through here, and opening takes the device.
+            *meter = Some(meter::Meter::start(device));
         }
     }
 
@@ -482,7 +513,7 @@ impl App {
         let opened =
             std::fs::create_dir_all(&folder).map_err(Into::into).and_then(|()| opr_engine::platform::open(&folder));
         if let Err(e) = opened {
-            self.notice(&format!("The folder could not be opened: {e}"));
+            self.notice(&format!("The folder could not be opened. Choose another folder in Settings - {e}"));
         }
     }
 

@@ -1,10 +1,16 @@
 [workspace]
 members = ["crates/engine", "crates/app"]
-exclude = ["crates/bench"] # standalone: experiments and reference encoders stay out of normal builds
+exclude = ["crates/bench", "vendor/parley"] # bench: experiments and reference encoders stay out of normal builds
 resolver = "3"
 
+# Slint turns on parley's "complex-scripts", which links ICU4X dictionaries and models that break Thai, Lao,
+# Khmer and Burmese text into words: about 3 MB of the 10.6 MB program. This copy of parley leaves the feature
+# off. Those scripts then wrap only at spaces, and Chinese and Japanese still wrap between characters.
+[patch.crates-io]
+parley = { path = "vendor/parley" }
+
 [workspace.package]
-version = "0.1.3"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -14,78 +20,89 @@ license = "MIT OR Apache-2.0"
 [profile.dev.package.opr-engine]
 opt-level = 2
 
+# Size before speed for everything (the interface, fonts, SVG, D-Bus and window-system glue), and speed for
+# the code that handles every recorded picture or sound buffer: the engine, colour conversion, PNG, tiny-skia,
+# X11 and PipeWire capture, PulseAudio, the Linux webcam (V4L2, MJPEG) and OpenH264. Generic code is built at
+# the setting of the crate that uses it. Measured against the earlier per-crate size list: Linux binary
+# 13,789,672 to 13,595,232 bytes, opr.exe 7,891,456 to 7,730,688; start-up CPU and memory unchanged.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
 
-# Size before speed for the interface code: measured 11% smaller, with the same start time and CPU use.
-[profile.release.package.opr]
-opt-level = "s"
+[profile.release.package.opr-engine]
+opt-level = 3
 
-[profile.release.package.i-slint-core]
+[profile.release.package.yuv]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package."tiny-skia@0.12.0"]
+opt-level = 3
+
+[profile.release.package.x11rb]
+opt-level = 3
+
+[profile.release.package.x11rb-protocol]
+opt-level = 3
+
+[profile.release.package.pipewire]
+opt-level = 3
+
+[profile.release.package.libspa]
+opt-level = 3
+
+[profile.release.package.pulseaudio]
+opt-level = 3
+
+[profile.release.package.cpal]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.zune-core]
+opt-level = 3
+
+[profile.release.package.openh264]
+opt-level = 3
+
+[profile.release.package.v4l]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+# The Linux release is built with CARGO_PROFILE_RELEASE_OPT_LEVEL=z (.github/workflows/release.yml); these keep
+# the crates that draw the interface at "s" there, the default everywhere else. image is here because it
+# also instantiates zune-jpeg's generic decoder: with image at "z" the decoder of MJPEG webcams was built differently.
+# docs/research/appimage-size.md.
+[profile.release.package.image]
 opt-level = "s"
 
 [profile.release.package.i-slint-renderer-software]
 opt-level = "s"
 
-[profile.release.package.i-slint-backend-winit]
+[profile.release.package."tiny-skia@0.11.4"]
 opt-level = "s"
 
-# The same for crates that never run on the recording path: SVG, image and font decoding, text shaping and
-# the window-system glue, mostly pulled in by slint. Measured: opr.exe 11,252,736 to 10,597,376 bytes (-5.8%),
-# start-up CPU and idle CPU not higher. png, tiny-skia, yuv and zune-jpeg 0.4 (Linux webcam) keep the speed setting.
-[profile.release.package.usvg]
+[profile.release.package."tiny-skia-path@0.11.4"]
 opt-level = "s"
 
-[profile.release.package.image-webp]
+[profile.release.package."tiny-skia-path@0.12.0"]
 opt-level = "s"
 
-[profile.release.package.gif]
+[profile.release.package.zeno]
 opt-level = "s"
 
-[profile.release.package.image]
-opt-level = "s"
-
-[profile.release.package.roxmltree]
-opt-level = "s"
-
-[profile.release.package.svgtypes]
-opt-level = "s"
-
-[profile.release.package.simplecss]
-opt-level = "s"
-
-[profile.release.package."zune-jpeg@0.5.15"]
-opt-level = "s"
-
-[profile.release.package.winit]
-opt-level = "s"
-
-[profile.release.package.muda]
-opt-level = "s"
-
-[profile.release.package.arboard]
-opt-level = "s"
-
-[profile.release.package.rfd]
-opt-level = "s"
-
-[profile.release.package.softbuffer]
-opt-level = "s"
-
-[profile.release.package.global-hotkey]
-opt-level = "s"
-
-[profile.release.package.accesskit]
-opt-level = "s"
-
-[profile.release.package.accesskit_consumer]
-opt-level = "s"
-
-[profile.release.package.accesskit_windows]
+[profile.release.package.swash]
 opt-level = "s"
 
 [profile.release.package.skrifa]
@@ -97,14 +114,23 @@ opt-level = "s"
 [profile.release.package.harfrust]
 opt-level = "s"
 
-[profile.release.package.zeno]
-opt-level = "s"
-
-[profile.release.package.swash]
-opt-level = "s"
-
-[profile.release.package.fontique]
-opt-level = "s"
-
 [profile.release.package.parley]
+opt-level = "s"
+
+[profile.release.package.parley_engine]
+opt-level = "s"
+
+[profile.release.package.softbuffer]
+opt-level = "s"
+
+[profile.release.package.lyon_path]
+opt-level = "s"
+
+[profile.release.package.lyon_geom]
+opt-level = "s"
+
+[profile.release.package.lyon_algorithms]
+opt-level = "s"
+
+[profile.release.package.resvg]
 opt-level = "s"

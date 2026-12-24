@@ -11,6 +11,11 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+    # resvg must stay on the version Slint uses: a newer one is linked a second time beside Slint's (0.51: +378 KB).
+    # Remove this once Slint moves.
+    ignore:
+      - dependency-name: resvg
+        update-types: ['version-update:semver-minor']
   # The bench crate is outside the workspace and has its own lock file.
   - package-ecosystem: cargo
     directory: /crates/bench

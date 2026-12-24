@@ -10,7 +10,8 @@ use opr_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -36,6 +37,13 @@ impl Area {
     pub fn source(&self) -> Source {
         Source::Region(self.display.clone(), Rect { x: self.x, y: self.y, w: self.w, h: self.h })
     }
+}
+
+/// A window as the user knows it: its id does not survive a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowChoice {
+    pub app: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +80,8 @@ pub struct Settings {
     /// Display id; empty selects the primary display.
     pub display: String,
     pub area: Option<Area>,
+    /// The window the user picked last, to pick it again after a restart.
+    pub window: Option<WindowChoice>,
     pub camera_on: bool,
     /// Device id; empty selects the default.
     pub camera: String,
@@ -116,6 +126,19 @@ pub struct Settings {
     /// The pointer log and camera file that recording creates. Only these count as its own when it is
     /// repaired; a marker from an older version lists none.
     pub active_aux: Vec<PathBuf>,
+    /// Every file that recording has created, and so all that recovery may touch. `None` in a marker from an
+    /// older version, which is repaired by its names.
+    pub active_files: Option<Vec<PathBuf>>,
+    /// Markers of earlier recordings that still wait for a repair, oldest first.
+    pub unfinished: Vec<Unfinished>,
+}
+
+/// The marker of one recording: see [Settings::active], [Settings::active_aux] and [Settings::active_files].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unfinished {
+    pub path: PathBuf,
+    pub aux: Vec<PathBuf>,
+    pub files: Option<Vec<PathBuf>>,
 }
 
 impl Default for Settings {
@@ -124,6 +147,7 @@ impl Default for Settings {
             source: SourceKind::Screen,
             display: String::new(),
             area: None,
+            window: None,
             camera_on: false,
             camera: String::new(),
             microphone_on: false,
@@ -150,6 +174,8 @@ impl Default for Settings {
             shortcuts: Shortcuts::default(),
             active: None,
             active_aux: Vec::new(),
+            active_files: None,
+            unfinished: Vec::new(),
         }
     }
 }
@@ -192,8 +218,55 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let temp = dir.join(format!("{FILE}.tmp"));
-        fs::write(&temp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        // It holds the crash marker: on disk before it takes the old file's place, or a power cut can leave it empty.
+        file.sync_all()?;
+        drop(file);
         fs::rename(temp, dir.join(FILE))
+    }
+
+    /// Marks `output` as the recording under way.
+    pub fn begin_marker(&mut self, output: PathBuf) {
+        let earlier = self.markers();
+        // A marker of the same name lists nothing that exists, or the name would not be free.
+        self.unfinished = earlier.into_iter().filter(|m| m.path != output).collect();
+        (self.active, self.active_aux, self.active_files) = (Some(output), Vec::new(), Some(Vec::new()));
+    }
+
+    /// The recording at `path` is finished, repaired or given up: nothing is left to repair.
+    pub fn clear_marker(&mut self, path: &Path) {
+        self.unfinished.retain(|m| m.path != path);
+        if self.active.as_deref() == Some(path) {
+            (self.active, self.active_aux, self.active_files) = (None, Vec::new(), None);
+        }
+    }
+
+    /// The files `from` are now called `to`: a repair that still waits for them has to look for the new names.
+    pub fn renamed(&mut self, from: &[PathBuf], to: &[PathBuf]) {
+        let follow = |path: &mut PathBuf| {
+            if let Some((_, new)) = from.iter().zip(to).find(|(old, _)| *old == path) {
+                path.clone_from(new);
+            }
+        };
+        self.active
+            .iter_mut()
+            .chain(&mut self.active_aux)
+            .chain(self.active_files.iter_mut().flatten())
+            .for_each(follow);
+        for u in &mut self.unfinished {
+            std::iter::once(&mut u.path).chain(&mut u.aux).chain(u.files.iter_mut().flatten()).for_each(follow);
+        }
+    }
+
+    /// Every recording that still waits for a repair, oldest first.
+    pub fn markers(&self) -> Vec<Unfinished> {
+        let active = self.active.clone().map(|path| Unfinished {
+            path,
+            aux: self.active_aux.clone(),
+            files: self.active_files.clone(),
+        });
+        self.unfinished.iter().cloned().chain(active).collect()
     }
 
     /// Puts quality, size, frame rate and sound back to their defaults and leaves the rest alone.
@@ -316,6 +389,48 @@ mod tests {
         let mut s = Settings { microphone: "usb".into(), ..chosen };
         s.restore_recording_defaults();
         assert_eq!(s, Settings { microphone: "usb".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn a_new_recording_does_not_forget_one_that_still_needs_repair() {
+        let dir = temp("markers");
+        let mut s = Settings::default();
+        s.begin_marker("a.mp4".into());
+        s.active_files = Some(vec!["a.mp4".into()]);
+        // Its stop failed; the user records again, and that recording finishes.
+        s.begin_marker("b.mp4".into());
+        s.save(&dir).unwrap();
+        let mut s = Settings::load(&dir);
+        s.clear_marker(Path::new("b.mp4"));
+        let left = s.markers();
+        assert_eq!(left.len(), 1, "a.mp4 is still waiting: {left:?}");
+        assert_eq!((left[0].path.as_path(), &left[0].files), (Path::new("a.mp4"), &Some(vec!["a.mp4".into()])));
+        // Repaired while a third one records: only its own marker goes.
+        s.begin_marker("c.mp4".into());
+        s.clear_marker(Path::new("a.mp4"));
+        assert_eq!(s.markers().iter().map(|m| m.path.as_path()).collect::<Vec<_>>(), [Path::new("c.mp4")]);
+    }
+
+    /// The result page shows a recording whose end could not be written, and it can be renamed there.
+    #[test]
+    fn a_recording_that_waits_for_repair_is_still_found_under_a_new_name() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        for later in [false, true] {
+            let mut s = Settings::default();
+            s.begin_marker("a.mp4".into());
+            s.active_aux = paths(&["a.pointer.csv"]);
+            s.active_files = Some(paths(&["a.mp4", "a.pointer.csv", "a (2).mp4"]));
+            if later {
+                s.begin_marker("b.mp4".into());
+            }
+            s.renamed(
+                &paths(&["a.mp4", "a (2).mp4", "a.pointer.csv"]),
+                &paths(&["x.mp4", "x (2).mp4", "x.pointer.csv"]),
+            );
+            let first = &s.markers()[0];
+            assert_eq!((first.path.as_path(), &first.aux), (Path::new("x.mp4"), &paths(&["x.pointer.csv"])));
+            assert_eq!(first.files, Some(paths(&["x.mp4", "x.pointer.csv", "x (2).mp4"])));
+        }
     }
 
     #[test]

@@ -223,6 +223,40 @@ fn every_view_renders() {
         shoot("home-window-long-no-camera", 1.0);
         st.set_cameras(strings(["Integrated Webcam", "OBS Virtual Camera"]));
 
+        st.set_source_name("Finding windows\u{2026}".into());
+        st.set_source_info("".into());
+        st.set_record_wait("Finding windows\u{2026}".into());
+        shoot("home-window-finding", 1.0);
+        st.set_record_wait("".into());
+
+        // Record with no window chosen opens the picker, which asks for a fresh list.
+        let listed = Rc::new(std::cell::Cell::new(false));
+        let seen = listed.clone();
+        st.on_list_opened(move |_| seen.set(true));
+        st.set_source_items(strings(["Lecture notes (editor)", "Inbox (mail)"]));
+        st.set_source_current(-1);
+        st.set_source_name("Choose a window".into());
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        st.set_picker_wanted(true);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        std::thread::sleep(std::time::Duration::from_millis(5)); // the picker opens on a timer
+        shoot("home-window-choose", 1.0);
+        assert!(listed.get(), "the window picker did not open");
+        assert!(!st.get_picker_wanted(), "it opens once");
+        click(5.0, 5.0);
+        // Pressed on another page, Record brings Home back and the picker opens there.
+        listed.set(false);
+        st.set_page(Page::Settings);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        st.set_picker_wanted(true);
+        st.set_page(Page::Home);
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        render(main.window(), &adapter, (440, 1100), 1.0, ground);
+        assert!(listed.get(), "the window picker did not open after a page change");
+        click(5.0, 5.0);
+        st.set_source_current(0);
+
         st.set_source(2);
         st.set_source_name("No area chosen yet".into());
         st.set_source_info("".into());
@@ -249,7 +283,11 @@ fn every_view_renders() {
         st.set_settings_scroll(0.0);
 
         st.set_page(Page::Result);
+        st.set_smaller(Rc::new(slint::VecModel::from(vec![10, 25, 50])).into());
         shoot("saved", 1.0);
+        st.set_shrinking("Making a 25 MB copy\u{2026} 40 %".into());
+        shoot("saved-shrinking", 1.0);
+        st.set_shrinking("".into());
         st.set_copied(true);
         shoot("saved-copied", 1.0);
         st.set_copied(false);
@@ -262,6 +300,17 @@ fn every_view_renders() {
         st.set_recovered(false);
         st.set_result_note("".into());
         st.set_file_name("Recording 2026-12-13 14.05.09".into());
+
+        // Settings opened from the finished recording leads back to it, and from Home back to Home.
+        for from in [Page::Result, Page::Home] {
+            st.set_page(from);
+            render(main.window(), &adapter, (440, 1100), 1.0, ground);
+            click(398.0, 42.0);
+            assert_eq!(st.get_page(), Page::Settings, "the gear opens Settings from {from:?}");
+            render(main.window(), &adapter, (440, 1100), 1.0, ground);
+            click(42.0, 42.0);
+            assert_eq!(st.get_page(), from, "Back returns to {from:?}");
+        }
 
         st.set_page(Page::Draw);
         shoot("draw", 1.0);

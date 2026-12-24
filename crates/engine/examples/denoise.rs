@@ -129,8 +129,15 @@ fn render(output: (u32, u32), cam: (u32, u32), size: f32, filter: bool, frames: 
     let mut r = renderer(output, size, filter);
     let (mut sprites, mut micros) = (Vec::new(), Vec::new());
     for data in frames {
-        let view =
-            FrameView { format: PixelFormat::Nv12, w: cam.0, h: cam.1, stride: cam.0 as usize, data, dirty: &[] };
+        let view = FrameView {
+            format: PixelFormat::Nv12,
+            color: Default::default(),
+            w: cam.0,
+            h: cam.1,
+            stride: cam.0 as usize,
+            data,
+            dirty: &[],
+        };
         let t = Instant::now();
         let layer = r.render(&view).unwrap();
         micros.push(t.elapsed().as_secs_f64() * 1e6);
@@ -147,8 +154,15 @@ fn time(output: (u32, u32), cam: (u32, u32), size: f32, frames: &[Vec<u8>]) -> (
     let (mut a, mut b) = (Vec::new(), Vec::new());
     for _ in 0..10 {
         for data in frames {
-            let view =
-                FrameView { format: PixelFormat::Nv12, w: cam.0, h: cam.1, stride: cam.0 as usize, data, dirty: &[] };
+            let view = FrameView {
+                format: PixelFormat::Nv12,
+                color: Default::default(),
+                w: cam.0,
+                h: cam.1,
+                stride: cam.0 as usize,
+                data,
+                dirty: &[],
+            };
             for (r, micros) in [(&mut off, &mut a), (&mut on, &mut b)] {
                 let t = Instant::now();
                 std::hint::black_box(r.render(&view));
@@ -193,6 +207,7 @@ fn main() {
                 let r = renderer(output, size, false);
                 let view = FrameView {
                     format: PixelFormat::Nv12,
+                    color: Default::default(),
                     w: cam.0,
                     h: cam.1,
                     stride: cam.0 as usize,

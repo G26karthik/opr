@@ -17,6 +17,8 @@ use std::{
 /// The init moov is a few hundred bytes; a fragment holds about a second of samples.
 const MAX_INIT: u64 = 1 << 20;
 const MAX_MOOF: u64 = 16 << 20;
+/// The least that may follow the last good fragment before cutting it off counts as deleting footage.
+const MAX_TAIL: u64 = 16 << 20;
 
 /// Finalises a recording that was interrupted. Returns false if the file was already complete.
 pub fn recover(path: &Path) -> Result<bool> {
@@ -54,6 +56,7 @@ fn finalise(f: &mut File) -> Result<bool> {
 
     let mut lanes: Vec<Samples> = tracks.iter().map(|_| Samples::default()).collect();
     let mut good = pos;
+    let mut largest = 0;
     while let Some((kind, size, _)) = box_at(f, pos, len)? {
         if &kind == b"free" {
             pos += size;
@@ -76,16 +79,41 @@ fn finalise(f: &mut File) -> Result<bool> {
             lanes[lane].chunks.push((start, samples.len() as u32));
             samples.into_iter().for_each(|s| lanes[lane].push(s));
         }
+        largest = largest.max(end - pos);
         (pos, good) = (end, end);
     }
     if lanes[0].sizes.is_empty() {
         return Err(unfit("no video frame was written"));
     }
 
+    // A crash leaves at most the fragment that was being written, or the final index. Far more than that means a
+    // damaged fragment with footage after it.
+    if len - good > MAX_TAIL.max(8 * largest)
+        && read_at(f, good + 4, 4, len)?.as_deref() != Some(b"moov")
+        && !zeros_from(f, good)?
+    {
+        return Err(unfit(
+            "it is damaged in the middle and was left unchanged, so that nothing after the damage is lost",
+        ));
+    }
+
     f.set_len(good)?;
     let samples: Vec<&Samples> = lanes.iter().collect();
     seal(f, &tracks, &samples, good, lanes[0].ticks)?;
     Ok(true)
+}
+
+/// Whether nothing but zeros follows `pos`: space a power cut left allocated and unwritten.
+fn zeros_from(f: &mut File, pos: u64) -> io::Result<bool> {
+    f.seek(SeekFrom::Start(pos))?;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(true),
+            n if buf[..n].iter().any(|&b| b != 0) => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 /// Reads `n` bytes at `pos`; None if they lie beyond the end of the file.
@@ -202,4 +230,52 @@ fn parse_moof(moof: &[u8], pos: u64, tracks: &[Track]) -> Option<Vec<(usize, u64
         runs.push((lane, start, samples));
     }
     (!runs.is_empty()).then_some(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        mp4::{Mp4Writer, VideoTrack},
+        video::VideoPacket,
+    };
+
+    /// An unfinished file of `fragments` one-picture fragments of 1 MiB each.
+    fn unfinished(name: &str, fragments: i64) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("opr-recover-{name}-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut w =
+            Mp4Writer::create(&path, VideoTrack { w: 16, h: 16, codec: Default::default() }, Vec::new()).unwrap();
+        let mut picture = vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee, 0, 0, 0, 1, 0x65];
+        picture.resize(1 << 20, 0x55);
+        for i in 0..=fragments {
+            w.video(&VideoPacket { pts: i * 1_000_000_000, key: true, data: picture.clone() }).unwrap();
+        }
+        path // dropped without `finish`, as by a crash
+    }
+
+    #[test]
+    fn damage_in_the_middle_leaves_the_later_footage_in_the_file() {
+        let path = unfinished("middle", 24);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let moof = bytes.windows(4).enumerate().filter(|w| w.1 == b"moof").nth(2).unwrap().0;
+        bytes[moof - 4..moof].fill(0xff); // its size is now beyond the end of the file
+        std::fs::write(&path, &bytes).unwrap();
+        let why = recover(&path).unwrap_err().to_string();
+        assert!(why.contains("damaged in the middle"), "{why}");
+        assert!(std::fs::read(&path).unwrap() == bytes, "the file was changed");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A power cut can leave the end of the file allocated but never written.
+    #[test]
+    fn a_long_tail_of_zeros_is_cut_off() {
+        let path = unfinished("zeros", 2);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.resize(bytes.len() + (24 << 20), 0);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(recover(&path).unwrap());
+        assert!(std::fs::metadata(&path).unwrap().len() < 3 << 20);
+        std::fs::remove_file(path).unwrap();
+    }
 }

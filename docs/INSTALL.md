@@ -1,6 +1,6 @@
 # Install and first start
 
-Download the file for your system from the [Releases page](https://github.com/G26karthik/opr/releases). This page describes version 0.1.3 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
+Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.0.0 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
@@ -36,12 +36,27 @@ The AppImage needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and n
 extra packages (`fuse3`, part of the desktop, is enough). Without FUSE, run it with
 `./OPR-...AppImage --appimage-extract-and-run`.
 
+There is also a smaller `OPR-<version>-linux-<arch>.tar.xz` with the same program, licences, desktop entry
+and icon, without the AppImage runtime: `tar -xJf OPR-*.tar.xz`, then run `./opr` in the new folder. It needs the same
+libraries as the AppImage. The AppImage stays the main Linux download.
+
 OPR links `libpipewire-0.3`, `libasound` and `fontconfig`, which desktop distributions install; the AppImage
-does not start without them. On Wayland the desktop asks you to choose what to share, and the Window and Area tabs are not offered. OPR 0.1.3
-keeps that choice for later runs (pick "Choose again in the system dialog" to change it); 0.1.2 asks at every start.
+does not start without them. On Wayland the desktop asks you to choose what to share, and the Window and Area tabs are not offered. OPR
+keeps that choice for later runs (pick "Choose again in the system dialog" to change it).
 
 Video is encoded with VA-API (Intel, AMD), then NVENC (NVIDIA), then OpenH264. See
 [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) for the OpenH264 download and for sound in Opus.
+
+## Updating from an older version
+
+OPR does not look for updates by itself. Version 1.0.0 has three privacy fixes, so please replace 0.1.0 and 0.1.2.
+Finish your recording and quit OPR first. Settings and recordings stay where they are.
+
+- Windows: unzip the new file and use its `opr.exe` instead of the old one.
+- macOS: drag the new OPR into Applications and replace the old one, then allow it again as described above.
+- Linux: use the new AppImage (or the unpacked `.tar.xz`) instead of the old file.
+
+Settings, About shows the version that is running.
 
 ## Where recordings go
 

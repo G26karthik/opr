@@ -129,6 +129,10 @@ struct TestWindow {
 
 impl TestWindow {
     fn open() -> Self {
+        Self::open_as(WS_EX_TOPMOST, AT, SIZE)
+    }
+
+    fn open_as(extra: WINDOW_EX_STYLE, at: (i32, i32), size: (i32, i32)) -> Self {
         let (sent, received) = mpsc::channel();
         let thread = thread::spawn(move || unsafe {
             let instance = GetModuleHandleW(None).expect("the module exists");
@@ -140,16 +144,16 @@ impl TestWindow {
                 ..Default::default()
             });
             // Windows Server 2025 refuses to capture a tool window; the application offers none either.
-            let style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
+            let style = extra | WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
             let hwnd = CreateWindowExW(
                 style,
                 class,
                 w!("opr video test"),
                 WS_POPUP | WS_VISIBLE,
-                AT.0,
-                AT.1,
-                SIZE.0,
-                SIZE.1,
+                at.0,
+                at.1,
+                size.0,
+                size.1,
                 None,
                 None,
                 Some(instance.into()),
@@ -245,7 +249,7 @@ fn record(
 }
 
 fn hint(key: bool) -> FrameHint {
-    FrameHint { key, qp: 20 }
+    FrameHint { key, qp: 20, camera: 0 }
 }
 
 /// Decodes to RGB, reading BT.709 limited range explicitly because not every encoder tags it.
@@ -465,6 +469,29 @@ fn dropped_captures_leave_no_helper_threads_behind() {
     }
 }
 
+/// The window is all but invisible on the screen (alpha 1 of 255, at the bottom), so a crop of the desktop
+/// could not show its colours: the picture is the window's own, as it must be when something covers it.
+#[test]
+fn a_window_picture_shows_the_window_not_the_desktop_above_it() {
+    let Some(_desktop) = desktop() else { return };
+    let (w, h) = (320, 180);
+    let window = TestWindow::open_as(WS_EX_LAYERED | WS_EX_TRANSPARENT, (0, 0), (w, h));
+    unsafe {
+        SetLayeredWindowAttributes(window.handle(), Default::default(), 1, LWA_ALPHA).unwrap();
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(window.handle(), Some(HWND_BOTTOM), 0, 0, 0, 0, flags).unwrap();
+    }
+    thread::sleep(Duration::from_millis(200)); // painted
+    let picture = crate::platform::window_picture(window.id()).unwrap();
+    assert_eq!((picture.w, picture.h), (w as u32, h as u32));
+    // A point inside each quadrant, clear of the square on the middle line.
+    for (i, (x, y)) in [(80, 40), (240, 40), (80, 140), (240, 140)].into_iter().enumerate() {
+        let [b, g, r, _] = picture.data[(y * picture.w as usize + x) * 4..][..4].try_into().unwrap();
+        let near = [r, g, b].iter().zip(COLOURS[i]).all(|(a, b)| a.abs_diff(b) <= 3);
+        assert!(near, "quadrant {i}: {:?}", (r, g, b));
+    }
+}
+
 #[test]
 fn region_is_cut_to_the_display() {
     let rect = |x, y, w, h| Rect { x, y, w, h };
@@ -558,7 +585,7 @@ fn check_quantiser(software: bool) {
         .collect();
     let layers = [Layer { image: Arc::new(Image { w: 300, h: 200, data: noise }), x: 20, y: 20 }];
     let size_at = |qp| {
-        let r = record(&source, &layers, 12, |i| FrameHint { key: i == 0 || i == 6, qp });
+        let r = record(&source, &layers, 12, |i| FrameHint { key: i == 0 || i == 6, qp, camera: 0 });
         let keys: Vec<usize> = (0..r.packets.len()).filter(|&i| r.packets[i].key).collect();
         assert_eq!(keys, [0, 6], "only the requested frames are key frames");
         for &k in &keys {
@@ -600,6 +627,7 @@ fn the_camera_file_uses_the_hardware_encoder_and_falls_back_to_software_with_the
 
 #[test]
 fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
     let (Some(ffmpeg), (w, h)) = (tool("ffmpeg"), (320u32, 240u32)) else { return };
     let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
     // The left half dark, the right half bright: a wrong pitch or plane order shows in the decoded halves.
@@ -608,13 +636,19 @@ fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
         row[..w as usize / 2].fill(40);
         row[w as usize / 2..].fill(200);
     }
+    // And the colour planes, which follow the luma in the same rows: U high on the left, low on the right.
+    for row in frame.data[(w * h) as usize..].chunks_mut(w as usize) {
+        for (x, pair) in row.chunks_mut(2).enumerate() {
+            pair.copy_from_slice(if x < w as usize / 4 { &[200, 128] } else { &[60, 128] });
+        }
+    }
     let mut packets = Vec::new();
     let mut sink = |p: VideoPacket| {
         packets.push(p);
         Ok(())
     };
     for i in 0..20 {
-        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26 }, &mut sink).unwrap();
+        encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26, camera: 0 }, &mut sink).unwrap();
     }
     encoder.finish(&mut sink).unwrap();
     assert!(packets.len() == 20 && packets[0].key, "{} packets", packets.len());
@@ -623,16 +657,99 @@ fn the_hardware_camera_encoder_keeps_the_picture_when_there_is_one() {
     let decoded = Command::new(ffmpeg)
         .args(["-v", "error", "-f", "h264", "-i"])
         .arg(&file)
-        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .args(["-f", "rawvideo", "-pix_fmt", "nv12", "-"])
         .output()
         .unwrap();
     let _ = std::fs::remove_file(&file);
     assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
-    let last = &decoded.stdout[19 * (w * h) as usize..];
+    let (luma, chroma) = decoded.stdout[19 * frame.data.len()..].split_at((w * h) as usize);
+    let u = |x: usize| chroma[(h / 4) as usize * w as usize + x];
+    assert!(u(w as usize / 4) > u(3 * w as usize / 4) + 100, "{} {}", u(w as usize / 4), u(3 * w as usize / 4));
+    let last = luma;
     let mean = |x0: usize, x1: usize| {
         let sum: usize = last.chunks(w as usize).map(|r| r[x0..x1].iter().map(|&v| v as usize).sum::<usize>()).sum();
         sum / (h as usize * (x1 - x0))
     };
     let (left, right) = (mean(0, w as usize / 2), mean(w as usize / 2, w as usize));
     assert!(right > left + 100, "left {left}, right {right}");
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MemoryCounters {
+    cb: u32,
+    faults: u32,
+    others: [usize; 8],
+    private: usize,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn K32GetProcessMemoryInfo(process: isize, counters: *mut MemoryCounters, size: u32) -> i32;
+}
+
+fn private_mb() -> usize {
+    let mut c = MemoryCounters::default();
+    unsafe { K32GetProcessMemoryInfo(-1, &mut c, size_of::<MemoryCounters>() as u32) };
+    c.private >> 20
+}
+
+#[test]
+#[ignore = "reads the memory of the whole process: run it alone"]
+fn the_hardware_camera_encoder_memory_stays_flat() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
+    let (w, h) = (1280, 720);
+    let Ok(mut encoder) = HardwareMft::open((w, h), 30) else { return }; // no hardware encoder here
+    let mut frame = Nv12::new(w, h);
+    let mut sink = |_: VideoPacket| Ok(());
+    let mut run = |frames: std::ops::Range<i64>| {
+        for i in frames {
+            frame.data.fill(i as u8);
+            encoder.encode(&frame, i * 33_333_333, FrameHint { key: i == 0, qp: 26, camera: 0 }, &mut sink).unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    run(0..10);
+    let before = private_mb();
+    run(10..160);
+    let after = private_mb();
+    assert!(after < before + 30, "{before} MB after 10 pictures, {after} MB after 160");
+}
+
+/// An encoder that wants another picture before it returns the first gets one, instead of a ten second stall.
+#[test]
+fn an_encoder_that_holds_every_picture_gets_one_more() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
+    let Ok(mut hardware) = HardwareMft::open((640, 360), 30) else { return }; // no hardware encoder here
+    let encoder = &mut hardware.encoder;
+    let begin = Instant::now();
+    let mut given = 0;
+    // Taken and never encoded, as if the encoder kept them.
+    while given < 4 {
+        encoder.acquire(&mut |_| Ok(())).unwrap();
+        given += 1;
+    }
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
+}
+
+#[test]
+fn the_screen_and_the_camera_file_get_one_device_per_adapter() {
+    let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
+    let Some(output) = device::outputs().ok().and_then(|o| o.into_iter().next()) else { return }; // no display
+    let Ok(first) = Gpu::shared(&output.adapter) else { return eprintln!("skipped: no graphics card with video") };
+    let second = thread::scope(|s| s.spawn(|| Gpu::shared(&output.adapter).unwrap()).join().unwrap());
+    assert!(Arc::ptr_eq(&first, &second));
+    // One whose encoder stopped responding is not handed out again.
+    first.stalled.store(true, Relaxed);
+    let third = Gpu::shared(&output.adapter).unwrap();
+    assert!(!Arc::ptr_eq(&first, &third));
+    // Nothing else holds it: after a recording the device goes, and with it the driver's memory.
+    // Tests that make smaller copies meanwhile may still be using it.
+    let weak = Arc::downgrade(&first);
+    drop((first, second));
+    let begin = Instant::now();
+    while weak.strong_count() > 0 && begin.elapsed() < Duration::from_secs(60) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(weak.upgrade().is_none());
 }

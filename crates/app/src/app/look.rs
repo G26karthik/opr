@@ -250,7 +250,9 @@ impl App {
                         *RECORD_KEYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(record);
                         app.desktop_shortcuts();
                     }
-                    Err(e) => app.notice(&format!("Global shortcuts are unavailable: {e}")),
+                    Err(e) => app.notice(&format!(
+                        "The keyboard shortcuts do not work right now. Use the buttons in the OPR window instead - {e}"
+                    )),
                 });
             };
             let pressed = |id: &str| {
@@ -263,7 +265,9 @@ impl App {
                 }
             };
             if let Err(e) = opr_engine::platform::bind_shortcuts(ask.into(), bound, pressed) {
-                self.notice(&format!("Global shortcuts are unavailable: {e}"));
+                self.notice(&format!(
+                    "The keyboard shortcuts do not work right now. Use the buttons in the OPR window instead - {e}"
+                ));
             }
         }
     }

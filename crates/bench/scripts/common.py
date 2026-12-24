@@ -1,5 +1,5 @@
 """Shared helpers for the OPR compression experiments (stdlib only)."""
-import csv, json, os, re, subprocess, sys, threading, time
+import csv, hashlib, json, os, re, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -12,6 +12,28 @@ W, H, FPS, SECS = 1920, 1080, 30, 20
 SCENES = ["staticdoc", "codetyping", "slides", "browserscroll", "desktop", "rapidmotion", "webcamoverlay"]
 COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
 _lock = threading.Lock()
+
+
+def file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def script_version(*paths):
+    """One hash of the scripts (and tools) that produce a row."""
+    return hashlib.sha256("".join(map(file_sha256, paths)).encode()).hexdigest()
+
+
+def git_rev():
+    """Commit of this repository now (the benchmark code, not necessarily what built the binary)."""
+    git = lambda *a: subprocess.run(["git", "-C", str(HERE), *a], capture_output=True, text=True).stdout.strip()
+    return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
+
+
+def identity(binary_sha256, version, rev, config):
+    """The columns that say what produced a row. Rows whose "identity" differs are never resumed, merged or averaged."""
+    digest = lambda o: hashlib.sha256(json.dumps(o, sort_keys=True).encode()).hexdigest()
+    row = dict(recorder_sha256=binary_sha256, recorder_version=version, opr_commit=rev, config_sha256=digest(config))
+    return dict(row, identity=digest(row))
 
 
 def ref_path(scene, rng="limited", w=W, h=H, fps=FPS, secs=SECS):

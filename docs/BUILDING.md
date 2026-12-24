@@ -17,9 +17,9 @@ On macOS make the bundle (below) and start that: the bare program records other 
 
 ## Release files
 
-- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 0.1.3 -Arch x64 -OutDir dist`
-- macOS: `sh packaging/macos/bundle.sh target/release/opr 0.1.3 arm64 dist`
-- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 0.1.3 x86_64 dist`
+- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 1.0.0 -Arch x64 -OutDir dist`
+- macOS: `sh packaging/macos/bundle.sh target/release/opr 1.0.0 arm64 dist`
+- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 1.0.0 x86_64 dist`
 
 The Linux AppImage explains which libraries it leaves to the system. Releases themselves: [PUBLISHING.md](PUBLISHING.md).
 
@@ -34,6 +34,22 @@ On Linux, run the tests under a virtual X server: `xvfb-run -a -s "-screen 0 128
 keeps `/tmp/.X11-unix` read-only, so the X11 tests fail to connect). Tests that decode a recording need `ffmpeg`. Some tests need
 a live PipeWire source or a tone to play; they are skipped unless their environment variable is set (see the
 test code). The GitHub workflows in `.github/workflows` run these checks on Windows, macOS and Linux.
+
+## The patched parley
+
+`vendor/parley` is crates.io parley with one line changed: its `complex-scripts` feature is empty, which leaves out
+about 3 MB of Thai, Lao, Khmer and Burmese word-break data that Slint asks for (the cost: those scripts wrap only at
+spaces; see the workspace `Cargo.toml`). Its tests are left out. CI fails if anything else differs from crates.io.
+On each Slint or parley upgrade:
+
+1. Look for `complex-scripts` in the new `i-slint-core` and `parley` manifests. If Slint can turn it off, delete
+   `vendor/parley` and the `[patch.crates-io]` entry.
+2. Otherwise copy the parley version `i-slint-core` now needs from `~/.cargo/registry/src/*/parley-<version>`,
+   delete `src/tests`, `.cargo-ok`, `.cargo_vcs_info.json`, `Cargo.lock` and `Cargo.toml.orig`, and change only
+   `complex-scripts = ["parley_engine/complex-scripts"]` to `complex-scripts = []` (keep the comment above it).
+3. Run `cargo update -p parley`, `cargo deny check`, regenerate the licence list and compare the release program
+   size with a stock build (about 3 MB smaller). `cargo tree -e features -i parley_engine` must not show
+   `complex-scripts`.
 
 To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
 To regenerate the third-party licence list, install `cargo-about` 0.9.3 (with `--features cli`) and run

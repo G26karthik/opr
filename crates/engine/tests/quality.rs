@@ -93,8 +93,13 @@ fn field(text: &str, key: &str) -> f64 {
         .unwrap_or_else(|| panic!("{key} in {text}"))
 }
 
-/// Records two and a half seconds; None when this computer cannot.
+/// Records two and a half seconds of the display; None when this computer cannot, or when the display may be somebody's:
+/// only a CI machine or `OPR_TEST_DEVICES=1` lets it.
 fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio: Option<u32>) -> Option<Clip> {
+    if ["GITHUB_ACTIONS", "OPR_TEST_DEVICES"].iter().all(|v| std::env::var_os(v).is_none()) {
+        eprintln!("skipped: recording this display needs OPR_TEST_DEVICES=1");
+        return None;
+    }
     if Command::new("ffprobe").arg("-version").output().is_err() {
         return None;
     }
@@ -116,7 +121,15 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
             let pictures: Vec<_> = (0..8)
                 .map(|_| {
                     let data: Vec<u8> = (0..w * h).flat_map(|_| noise.next().to_le_bytes()).collect();
-                    Arc::new(CameraFrame { format: PixelFormat::Bgra, w, h, stride: w as usize * 4, data })
+                    Arc::new(CameraFrame {
+                        at: 0,
+                        format: PixelFormat::Bgra,
+                        color: Default::default(),
+                        w,
+                        h,
+                        stride: w as usize * 4,
+                        data,
+                    })
                 })
                 .collect();
             for picture in pictures.iter().cycle() {
@@ -146,7 +159,7 @@ fn record(name: &str, quality: Quality, resolution: Resolution, fps: u32, audio:
         countdown: Duration::ZERO,
         video: Box::new(move || platform::open_video(&request)),
         camera: Some(camera),
-        layout: CameraLayout::default(),
+        layout: CameraLayout::default().into(),
         microphone: Some(Box::new(|| Ok(Box::new(Hiss { next: platform::now(), noise: Noise(12345) })))),
         system_audio: None,
         aac: {

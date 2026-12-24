@@ -7,7 +7,7 @@
 use crate::{
     Error, Result,
     audio::Codec,
-    mp4::{AudioTrack, Mp4Writer, Reader, Source, VideoTrack},
+    mp4::{AudioTrack, Mp4Writer, Reader, Source, VideoTrack, complete},
     timeline::SECOND,
 };
 use std::{collections::VecDeque, fs, path::Path, time::Duration};
@@ -153,9 +153,9 @@ pub struct Clip {
 impl Clip {
     /// Writes a new MP4 at `path`; an existing file is never replaced, and a failed save leaves nothing behind.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mp4 = Mp4Writer::create_from(path, self.video, self.tracks.clone(), self.reader.entry().to_vec())?;
-        self.write(mp4).inspect_err(|_| {
-            let _ = fs::remove_file(path);
+        complete(path, |part| {
+            let mp4 = Mp4Writer::create_from(part, self.video, self.tracks.clone(), self.reader.entry().to_vec())?;
+            self.write(mp4).inspect_err(|_| drop(fs::remove_file(part)))
         })
     }
 

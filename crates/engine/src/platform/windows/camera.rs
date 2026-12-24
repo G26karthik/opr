@@ -3,9 +3,9 @@
 use super::{MediaFoundation, pack};
 use crate::{
     Error, Result,
-    frame::PixelFormat,
-    platform::Device,
-    video::{Camera, CameraFrame, Latest},
+    frame::{PixelFormat, Yuv},
+    platform::{Device, now},
+    video::{Camera, CameraFrame, Latest, capture_time},
 };
 use std::{
     ptr, slice,
@@ -30,15 +30,16 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 /// Opens the camera and waits for its first picture, so that permission and availability
 /// problems are reported here. An empty `id` is the first camera. Afterwards the camera is
-/// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped.
+/// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped; only the camera
+/// opened first comes back.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     let shared = Arc::new(Latest::default());
     let (stop, stopped) = mpsc::channel();
     let (first, opened) = mpsc::sync_channel(1);
     let thread = {
-        let (id, shared) = (id.to_owned(), shared.clone());
+        let (mut id, shared) = (id.to_owned(), shared.clone());
         thread::Builder::new().name("camera".into()).spawn(move || match startup() {
-            Ok(_startup) => run(|| Stream::open(&id), &shared, &stopped, first, RETRY),
+            Ok(_startup) => run(|| Stream::open(&mut id), &shared, &stopped, first, RETRY),
             Err(e) => drop(first.send(Err(e))),
         })?
     };
@@ -58,6 +59,9 @@ struct Webcam {
 impl Camera for Webcam {
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)> {
         self.shared.get()
+    }
+    fn delay(&self) -> Option<i64> {
+        self.shared.delay()
     }
 }
 
@@ -129,6 +133,7 @@ fn startup() -> Result<MediaFoundation> {
 /// What the reader delivers.
 struct Output {
     format: PixelFormat,
+    color: Yuv,
     w: u32,
     h: u32,
     /// Bytes from one row to the next when the buffer does not say; negative for bottom-up pictures.
@@ -141,15 +146,18 @@ struct Stream {
     source: IMFMediaSource,
     activate: IMFActivate,
     out: Output,
+    /// The last capture time taken from the device.
+    last: i64,
 }
 
 impl Stream {
-    fn open(id: &str) -> Result<Self> {
-        let activate =
-            devices()?.into_iter().find(|d| id.is_empty() || symlink(d) == id).ok_or(Error::DeviceLost("camera"))?;
+    fn open(id: &mut String) -> Result<Self> {
+        let devices = devices()?;
+        let ids: Vec<String> = devices.iter().map(symlink).collect();
+        let activate = choose(&ids, id).and_then(|i| devices.into_iter().nth(i)).ok_or(Error::DeviceLost("camera"))?;
         let source: IMFMediaSource = unsafe { activate.ActivateObject() }.map_err(to_error)?;
         match negotiate(&source) {
-            Ok((reader, out)) => Ok(Self { reader, source, activate, out }),
+            Ok((reader, out)) => Ok(Self { reader, source, activate, out, last: 0 }),
             Err(e) => {
                 let _ = unsafe { source.Shutdown() };
                 let _ = unsafe { activate.ShutdownObject() };
@@ -172,6 +180,13 @@ impl Reader for Stream {
             self.out = current(&self.reader).map_err(to_error)?;
         }
         let Some(sample) = sample else { return Ok(None) };
+        let arrival = now();
+        // Capture sources put the driver's time on the QPC clock into the attribute; the sample time usually
+        // counts from the start of streaming, which `capture_time` rejects. Both are in 100 ns.
+        let device = unsafe { sample.GetUINT64(&MFSampleExtension_DeviceTimestamp) }
+            .map(|t| t as i64)
+            .or_else(|_| unsafe { sample.GetSampleTime() });
+        let at = capture_time(device.ok().map(|t| t.saturating_mul(100)), arrival, &mut self.last);
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(to_error)?;
         let picture = Locked::new(&buffer, self.out.pitch).map_err(to_error)?;
 
@@ -184,6 +199,7 @@ impl Reader for Stream {
         };
         let i = free_frame(pool, &self.out, stride * rows);
         let frame = Arc::get_mut(&mut pool[i]).expect("free_frame returns a frame nobody else holds");
+        (frame.at, frame.color) = (at, self.out.color);
         for (row, out) in frame.data.chunks_exact_mut(stride).enumerate() {
             // SAFETY: both rows lie inside the locked buffer, which stays locked until `picture` drops.
             out.copy_from_slice(unsafe { picture.row(if row < h { row } else { luma_rows + row - h }, stride) });
@@ -198,6 +214,14 @@ impl Drop for Stream {
         let _ = unsafe { self.source.Shutdown() };
         let _ = unsafe { self.activate.ShutdownObject() };
     }
+}
+
+/// Which of the listed cameras to open. An empty `wanted` takes the first and names it, so that a reopen after an
+/// unplug finds that camera or none.
+fn choose(ids: &[String], wanted: &mut String) -> Option<usize> {
+    let i = ids.iter().position(|id| wanted.is_empty() || id == wanted)?;
+    wanted.clone_from(&ids[i]);
+    Some(i)
 }
 
 /// The row where the chroma plane starts, if a buffer of `buffer_rows` rows holds the whole picture. A decoder
@@ -217,7 +241,15 @@ fn free_frame(pool: &mut Vec<Arc<CameraFrame>>, out: &Output, len: usize) -> usi
         return i;
     }
     let stride = if out.format == PixelFormat::Yuy2 { out.w as usize * 2 } else { out.w as usize };
-    pool.push(Arc::new(CameraFrame { format: out.format, w: out.w, h: out.h, stride, data: vec![0; len] }));
+    pool.push(Arc::new(CameraFrame {
+        at: 0,
+        format: out.format,
+        color: Default::default(),
+        w: out.w,
+        h: out.h,
+        stride,
+        data: vec![0; len],
+    }));
     pool.len() - 1
 }
 
@@ -296,7 +328,13 @@ fn current(reader: &IMFSourceReader) -> windows::core::Result<Output> {
     let (w, h) = ((size >> 32) as u32, size as u32);
     let bytes = if format == PixelFormat::Yuy2 { 2 } else { 1 };
     let pitch = unsafe { t.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(w as isize * bytes, |s| s as i32 as isize);
-    Ok(Output { format, w, h, pitch })
+    // Absent attributes mean what UVC means by saying nothing. Media Foundation's MJPEG decoder states full range.
+    let color = Yuv {
+        bt709: unsafe { t.GetUINT32(&MF_MT_YUV_MATRIX) }.is_ok_and(|m| m as i32 == MFVideoTransferMatrix_BT709.0),
+        full_range: unsafe { t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) }
+            .is_ok_and(|r| r as i32 == MFNominalRange_0_255.0),
+    };
+    Ok(Output { format, color, w, h, pitch })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -385,6 +423,15 @@ fn to_error(e: windows::core::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopen_keeps_to_the_camera_that_was_the_default_at_the_start() {
+        let ids = ["external".to_owned(), "built-in".to_owned()];
+        let mut wanted = String::new();
+        assert_eq!(choose(&ids, &mut wanted), Some(0));
+        assert_eq!(choose(&ids[1..], &mut wanted), None, "unplugged: no other camera takes its place");
+        assert_eq!(choose(&ids, &mut wanted), Some(0));
+    }
     use std::time::Instant;
 
     fn m(codec: Codec, w: u32, h: u32, fps: f32) -> Mode {
@@ -461,7 +508,15 @@ mod tests {
             fn next(&mut self, _: &mut Vec<Arc<CameraFrame>>) -> Result<Option<Arc<CameraFrame>>> {
                 thread::sleep(Duration::from_millis(5));
                 self.0 = self.0.checked_sub(1).ok_or(Error::DeviceLost("camera"))?;
-                let frame = CameraFrame { format: PixelFormat::Nv12, w: 2, h: 2, stride: 2, data: vec![0; 6] };
+                let frame = CameraFrame {
+                    at: 0,
+                    format: PixelFormat::Nv12,
+                    color: Default::default(),
+                    w: 2,
+                    h: 2,
+                    stride: 2,
+                    data: vec![0; 6],
+                };
                 Ok(Some(Arc::new(frame)))
             }
         }

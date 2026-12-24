@@ -1,22 +1,26 @@
 # Known limitations
 
+- Windows, on a second graphics chip's encoder (the display's one failed): about 190 MB more memory with NVENC, H.264 only.
 - Builds are unsigned. Windows and macOS show the first-launch warnings described in [INSTALL.md](INSTALL.md).
 - X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
   there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
-- Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (new in 0.1.3, not yet run on a Wayland desktop; 0.1.2 has none). Without them, stop by opening OPR from the dock, or end the sharing in the
+- Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
+- X11: a window is recorded alone, without the menus, dialogs and tooltips that are windows of their own. Record the display or an area to have them. It needs the COMPOSITE extension, which every current X server has.
+- After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
+- A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
 - X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
 - Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
   With the software encoder, a virtual machine with four processor threads recorded 1080p
   with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
-- Linux sound is Opus (system libopus; without it the recording has no sound). Opus in MP4 decoded in Windows Media Foundation, Edge and macOS AVFoundation when tested (2026-12), and plays in VLC, mpv and Android; the published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
+- Linux sound is Opus (system libopus; without it the recording has no sound). Tested 2026-12: Opus in MP4 decodes in Windows 11 Media Foundation (the latest run a Linux recording, 2026-12-23), in Edge, in macOS 26.7 AVFoundation (read to PCM on a CI runner with no audio device, not listened to) and in ffmpeg. Not tested: Windows 10, QuickTime or Safari playback, Firefox, VLC, mpv, phones. The published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
-- Windows on ARM was built but never run. Real webcams, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
+- Windows on ARM was built but never run. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
 
-## New in 0.1.3
+## Features new since 0.1.2
 
 These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)).
 

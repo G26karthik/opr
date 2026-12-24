@@ -2,11 +2,12 @@
 
 use crate::{
     Result,
-    frame::{FrameView, Layer, Nv12, PixelFormat, Rect},
+    frame::{FrameView, Layer, Nv12, PixelFormat, Rect, Yuv},
     platform::{Quality, Resolution},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -69,6 +70,9 @@ pub struct FrameHint {
     pub key: bool,
     /// H.264 quantiser for this frame, 0..=51, lower is better. The AV1 encoders take the same number.
     pub qp: u8,
+    /// Quantiser change over the camera rectangle, relative to `qp`; 0 where the camera is coded like the rest.
+    /// Only encoders that take a region quantiser use it.
+    pub camera: i8,
 }
 
 /// One encoded video access unit, in decode order. No backend emits B-frames, so pts == dts.
@@ -128,9 +132,20 @@ pub trait VideoPath {
     /// `Error::SourceClosed` ends the recording normally.
     fn update(&mut self) -> Result<Option<Change>>;
 
+    /// Waits before the next `update`: for `poll`, or on a path that is told of new pictures until one comes, but no
+    /// longer than `still`.
+    fn wait(&mut self, poll: Duration, _still: Duration) {
+        std::thread::sleep(poll);
+    }
+
     /// Composes the retained picture with `layers` and encodes the result at media time `pts`
     /// (nanoseconds, strictly increasing). Finished packets may belong to earlier calls.
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
+
+    /// Hands over the packets that are finished by now. Never blocks.
+    fn collect(&mut self, _sink: PacketSink) -> Result<()> {
+        Ok(())
+    }
 
     /// Flushes the remaining packets.
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
@@ -151,6 +166,11 @@ pub trait VideoPath {
         1.0
     }
 
+    /// Something about the picture that the person recording should know; asked after every `update`.
+    fn warning(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Shows only `view` of the screen from the next picture; true if this path can.
     // shortcut: only the Windows GPU path crops; add a crop to the CPU, Linux and macOS paths when wanted.
     fn set_view(&mut self, _view: crate::zoom::View) -> bool {
@@ -163,10 +183,17 @@ pub trait VideoPath {
 pub trait Camera: Send + Sync {
     /// The newest picture with a number that changes with every picture.
     fn latest(&self) -> Option<(u64, Arc<CameraFrame>)>;
+    /// How long after they are taken its pictures arrive, in nanoseconds; `None` until that is known.
+    fn delay(&self) -> Option<i64> {
+        None
+    }
 }
 
 pub struct CameraFrame {
+    /// When the picture was taken, on `platform::now`'s clock; see [`capture_time`].
+    pub at: i64,
     pub format: PixelFormat,
+    pub color: Yuv,
     pub w: u32,
     pub h: u32,
     pub stride: usize,
@@ -175,8 +202,24 @@ pub struct CameraFrame {
 
 impl CameraFrame {
     pub fn view(&self) -> FrameView<'_> {
-        FrameView { format: self.format, w: self.w, h: self.h, stride: self.stride, data: &self.data, dirty: &[] }
+        FrameView {
+            format: self.format,
+            color: self.color,
+            w: self.w,
+            h: self.h,
+            stride: self.stride,
+            data: &self.data,
+            dirty: &[],
+        }
     }
+}
+
+/// The capture time of a camera picture: the device's stamp, already on `platform::now`'s clock, if it is not in
+/// the future, at most a second old and after the previous one that was used (`last`); else the arrival.
+pub(crate) fn capture_time(device: Option<i64>, arrival: i64, last: &mut i64) -> i64 {
+    let used = device.filter(|&d| d <= arrival && arrival - d <= 1_000_000_000 && d > *last);
+    *last = used.unwrap_or(*last);
+    used.unwrap_or(arrival)
 }
 
 /// A frame of this shape that no consumer holds any more, or a new one. Consumers keep a couple of
@@ -191,7 +234,7 @@ pub(crate) fn free_frame(
 ) -> &mut Arc<CameraFrame> {
     pool.retain(|f| (f.format, f.w, f.h, f.stride) == (format, w, h, stride));
     let i = pool.iter_mut().position(|f| Arc::get_mut(f).is_some()).unwrap_or_else(|| {
-        pool.push(Arc::new(CameraFrame { format, w, h, stride, data: Vec::new() }));
+        pool.push(Arc::new(CameraFrame { at: 0, format, color: Default::default(), w, h, stride, data: Vec::new() }));
         pool.len() - 1
     });
     &mut pool[i]
@@ -206,16 +249,32 @@ struct Slot {
     /// Counts pictures for good, also across a `clear`.
     number: u64,
     frame: Option<(Arc<CameraFrame>, Instant)>,
+    /// How long after it was taken each of the latest pictures arrived.
+    delays: VecDeque<i64>,
 }
 
 impl Latest {
     /// A picture older than this is not shown: the device stalled without reporting an error.
     const STALE: Duration = Duration::from_secs(2);
 
+    /// The pictures [`Latest::delay`] looks at, a second of most cameras.
+    const DELAYS: usize = 31;
+
     pub fn publish(&self, frame: Arc<CameraFrame>) {
         let mut slot = self.lock();
+        if slot.delays.len() == Self::DELAYS {
+            slot.delays.pop_front();
+        }
+        slot.delays.push_back(crate::platform::now() - frame.at);
         slot.number += 1;
         slot.frame = Some((frame, Instant::now()));
+    }
+
+    /// [`Camera::delay`]: the median over the latest pictures, once there are five.
+    pub fn delay(&self) -> Option<i64> {
+        let mut delays: Vec<i64> = self.lock().delays.iter().copied().collect();
+        delays.sort_unstable();
+        delays.get(delays.len() / 2).copied().filter(|_| delays.len() >= 5)
     }
 
     /// Hides the overlay instead of freezing it, e.g. when the device is gone.
@@ -238,12 +297,24 @@ impl Latest {
 pub trait CpuCapture {
     /// Lends the newest frame, if there is one since the last call. Never blocks.
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool>;
+    /// As [`VideoPath::wait`].
+    fn wait(&mut self, poll: Duration, _still: Duration) {
+        std::thread::sleep(poll);
+    }
     fn name(&self) -> String;
+    /// As [`VideoPath::warning`].
+    fn warning(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// An encoder fed from system memory, for `SoftwarePath`.
 pub trait Nv12Encoder {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()>;
+    /// As [`VideoPath::collect`].
+    fn collect(&mut self, _sink: PacketSink) -> Result<()> {
+        Ok(())
+    }
     fn finish(&mut self, sink: PacketSink) -> Result<()>;
     fn name(&self) -> String;
     /// What the next `encode` shows beyond the picture: how much of the screen changed since the last
@@ -254,6 +325,9 @@ pub trait Nv12Encoder {
 impl<E: Nv12Encoder + ?Sized> Nv12Encoder for Box<E> {
     fn encode(&mut self, frame: &Nv12, pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         (**self).encode(frame, pts, hint, sink)
+    }
+    fn collect(&mut self, sink: PacketSink) -> Result<()> {
+        (**self).collect(sink)
     }
     fn finish(&mut self, sink: PacketSink) -> Result<()> {
         (**self).finish(sink)
@@ -276,9 +350,74 @@ mod tests {
         assert_eq!(seen_scale((3840, 2160), (1920, 1080), 2.0), 1.0);
     }
 
+    /// The delay is the middle one of the latest pictures, and unknown until a few have come.
+    #[test]
+    fn the_delay_of_the_latest_pictures_is_their_median() {
+        const MS: i64 = 1_000_000;
+        let latest = Latest::default();
+        let publish = |late: i64| {
+            let at = crate::platform::now() - late * MS;
+            let (format, color) = (PixelFormat::Bgra, Default::default());
+            latest.publish(Arc::new(CameraFrame { at, format, color, w: 2, h: 2, stride: 8, data: vec![0; 16] }));
+        };
+        for late in [100, 900, 100, 100] {
+            publish(late);
+        }
+        assert_eq!(latest.delay(), None);
+        publish(100);
+        assert!(latest.delay().is_some_and(|d| (100 * MS..120 * MS).contains(&d)), "{:?}", latest.delay());
+        // Old pictures no longer count.
+        for _ in 0..31 {
+            publish(200);
+        }
+        assert!(latest.delay().is_some_and(|d| (200 * MS..220 * MS).contains(&d)), "{:?}", latest.delay());
+    }
+
+    #[test]
+    fn a_camera_stamp_is_used_only_when_it_is_plausible() {
+        const MS: i64 = 1_000_000;
+        let mut last = 0;
+        let mut at =
+            |device: Option<i64>, arrival: i64| capture_time(device.map(|d| d * MS), arrival * MS, &mut last) / MS;
+        assert_eq!(at(Some(900), 1000), 900);
+        assert_eq!(at(None, 1033), 1033, "no stamp");
+        assert_eq!(at(Some(1100), 1066), 1066, "from the future");
+        assert_eq!(at(Some(950), 1099), 950, "one unstamped picture must not disqualify the next");
+        assert_eq!(at(Some(950), 1900), 1900, "not after the last stamp used");
+        assert_eq!(at(Some(5), 2000), 2000, "another clock: more than a second old");
+        assert_eq!(at(Some(2040), 2070), 2040);
+    }
+
+    /// Prints how old each picture of the real camera is when it shows up. Ages of a few milliseconds mean the
+    /// device's stamp was not usable and the arrival stands in (docs/research/av-sync.md).
+    #[test]
+    #[ignore = "switches the real camera on"]
+    fn a_real_camera_stamps_its_pictures() {
+        let camera = crate::platform::open_camera("").unwrap();
+        let (mut seen, mut ages) = (0, Vec::new());
+        while ages.len() < 90 {
+            std::thread::sleep(Duration::from_millis(1));
+            if let Some((version, frame)) = camera.latest().filter(|l| l.0 != seen) {
+                seen = version;
+                ages.push((crate::platform::now() - frame.at) / 1_000_000);
+            }
+        }
+        println!("age of each picture on arrival, ms: {ages:?}");
+    }
+
     #[test]
     fn a_stale_or_cleared_picture_is_not_shown_and_numbers_keep_growing() {
-        let frame = || Arc::new(CameraFrame { format: PixelFormat::Nv12, w: 2, h: 2, stride: 2, data: vec![0; 6] });
+        let frame = || {
+            Arc::new(CameraFrame {
+                at: 0,
+                format: PixelFormat::Nv12,
+                color: Default::default(),
+                w: 2,
+                h: 2,
+                stride: 2,
+                data: vec![0; 6],
+            })
+        };
         let latest = Latest::default();
         assert!(latest.get().is_none());
         latest.publish(frame());

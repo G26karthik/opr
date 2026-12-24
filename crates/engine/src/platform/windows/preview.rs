@@ -357,7 +357,9 @@ mod tests {
         let _physical = Physical::enter();
         let (w, h) = (640, 360);
         let frame = CameraFrame {
+            at: 0,
             format: PixelFormat::Nv12,
+            color: Default::default(),
             w,
             h,
             stride: w as usize,
