@@ -1,4 +1,4 @@
-use super::{AAC_BITRATE, Made, Plan, Probe, Rate, TARGETS, UNREADABLE_QP, keep, plan};
+use super::{AAC_BITRATE, Made, Plan, Probe, Rate, TARGETS, keep, plan};
 use crate::{
     Error, Result,
     audio::{AAC_FRAME, AacEncoder, CHANNELS, Codec, RATE},
@@ -17,6 +17,8 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
+    sync::mpsc,
+    thread,
 };
 
 /// A key frame at least this often, for seeking: the longest distance of Automatic recordings.
@@ -149,6 +151,42 @@ impl Out {
     }
 }
 
+/// Mean square error below which halving costs nothing one would see (38 dB): measured, a video or game loses
+/// 46 dB, scrolling text 19 dB.
+const SMOOTH: f64 = 10.0;
+
+/// The mean square difference of the luma from the mean of its 2x2 block, which is what halving keeps.
+fn lost_by_halving(picture: &Nv12) -> f64 {
+    let w = picture.w as usize;
+    let luma = &picture.data[..w * picture.h as usize];
+    let mut sum = 0u64;
+    for rows in luma.chunks_exact(w * 2) {
+        let (top, bottom) = rows.split_at(w);
+        for (a, b) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
+            let block = [a[0], a[1], b[0], b[1]].map(i32::from);
+            let mean = (block.iter().sum::<i32>() + 2) / 4;
+            sum += block.iter().map(|v| ((v - mean) * (v - mean)) as u64).sum::<u64>();
+        }
+    }
+    sum as f64 / luma.len() as f64
+}
+
+/// Fills the pictures that come back with the recording's next ones, so that decoding and encoding overlap.
+fn decode(input: &Path, empty: mpsc::Receiver<Nv12>, full: mpsc::SyncSender<Result<Nv12>>) {
+    let run = || -> Result<()> {
+        let mut frames = platform::Frames::open(input)?;
+        for mut picture in empty {
+            if !frames.next(&mut picture)? || full.send(Ok(picture)).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = run() {
+        let _ = full.send(Err(e));
+    }
+}
+
 /// Scales an NV12 picture by area average, plane by plane.
 struct Scaler {
     luma: (Taps, Taps),
@@ -191,12 +229,12 @@ fn peak_fps(times: &[i64]) -> u32 {
 }
 
 /// One pass: writes the whole copy to `part`, aiming the video at `plan`. The mean quantiser of its frames;
-/// None when `may_give_up` and the pass was on course to be unreadable.
+/// None when a smaller way is left and the pass was on course to be unreadable. A pass at the recording's size
+/// sets `plan.smooth` from what it decodes.
 fn encode(
     input: &Path,
     part: &Path,
-    plan: Plan,
-    may_give_up: bool,
+    plan: &mut Plan,
     progress: &mut dyn FnMut(f32) -> bool,
     open_encoder: &mut Open,
     encoder_failed: &mut bool,
@@ -246,52 +284,78 @@ fn encode(
     let rate = Rate::new(plan.qp, plan.video_bytes, total);
     let mut out = Out { writer, sound, pending: VecDeque::new(), rate, quantisers: 0, frames: 0 };
 
-    let mut decoded = platform::Frames::open(input)?;
-    let mut picture = Nv12::new(probe.size.0, probe.size.1);
     let mut scaled =
         (plan.size != probe.size).then(|| (Scaler::new(probe.size, plan.size), Nv12::new(plan.size.0, plan.size.1)));
     let mut key_at = i64::MIN;
-    for (i, &kept_frame) in kept.iter().enumerate() {
-        if !decoded.next(&mut picture)? {
-            return Err(unfit("the recording could not be read to the end"));
+    // Scoped: whichever way the pass ends, the decoder's thread has let go of the recording when it returns.
+    let pass = thread::scope(|scope| -> Result<bool> {
+        let (full, pictures) = mpsc::sync_channel(1);
+        let (back, empty) = mpsc::channel();
+        for _ in 0..2 {
+            let _ = back.send(Nv12::new(probe.size.0, probe.size.1));
         }
-        if !progress(i as f32 / kept.len() as f32) {
-            return Err(unfit("cancelled"));
-        }
-        // A quarter in, the budget has said what it says.
-        if may_give_up && i >= kept.len() / 4 && out.quantisers > u64::from(UNREADABLE_QP) * out.frames {
-            return Ok(None);
-        }
-        if !kept_frame {
-            continue;
-        }
-        let pts = probe.times[i];
-        let key = pts >= key_at;
-        if key {
-            key_at = pts + KEY_EVERY;
-        }
-        let next = kept[i + 1..].iter().position(|&k| k).map_or(probe.times[kept.len()], |n| probe.times[i + 1 + n]);
-        let mut qp = out.rate.qp();
-        if next - pts >= PAUSE {
-            qp = qp.saturating_sub(REST_STEPS).max(super::FINEST_QP as u8);
-        }
-        out.quantisers += u64::from(qp);
-        out.frames += 1;
-        out.pending.push_back(shares[i]);
-        let frame = match &mut scaled {
-            Some((scaler, small)) => {
-                scaler.run(&picture, small);
-                &*small
+        scope.spawn(move || decode(input, empty, full));
+        let (mut lost, mut looked) = (0.0, 0.0);
+        for (i, &kept_frame) in kept.iter().enumerate() {
+            let picture = pictures.recv().map_err(|_| unfit("the recording could not be read to the end"))??;
+            // A picture a second is enough to tell text and windows from video and games.
+            if plan.size == probe.size && i % 30 == 0 {
+                (lost, looked) = (lost + lost_by_halving(&picture), looked + 1.0);
+                plan.smooth = lost < SMOOTH * looked;
             }
-            None => &picture,
-        };
-        // Whose failure it is: the encoder's, unless writing what it gave failed.
-        let mut wrote = true;
-        let encoded = encoder.encode(frame, pts, FrameHint { key, qp, camera: 0 }, &mut |p| {
-            out.video(p).inspect_err(|_| wrote = false)
-        });
-        if let Err(e) = encoded {
-            *encoder_failed = wrote;
+            if !progress(i as f32 / kept.len() as f32) {
+                return Err(unfit("cancelled"));
+            }
+            // A quarter in, the budget has said what it says.
+            if i >= kept.len() / 4
+                && plan.smaller(probe.size).is_some()
+                && out.quantisers > u64::from(plan.limit(probe.size)) * out.frames
+            {
+                return Ok(true);
+            }
+            if !kept_frame {
+                let _ = back.send(picture);
+                continue;
+            }
+            let pts = probe.times[i];
+            let key = pts >= key_at;
+            if key {
+                key_at = pts + KEY_EVERY;
+            }
+            let next =
+                kept[i + 1..].iter().position(|&k| k).map_or(probe.times[kept.len()], |n| probe.times[i + 1 + n]);
+            let mut qp = out.rate.qp();
+            if next - pts >= PAUSE {
+                qp = qp.saturating_sub(REST_STEPS).max(super::FINEST_QP as u8);
+            }
+            out.quantisers += u64::from(qp);
+            out.frames += 1;
+            out.pending.push_back(shares[i]);
+            let frame = match &mut scaled {
+                Some((scaler, small)) => {
+                    scaler.run(&picture, small);
+                    &*small
+                }
+                None => &picture,
+            };
+            // Whose failure it is: the encoder's, unless writing what it gave failed.
+            let mut wrote = true;
+            let encoded = encoder.encode(frame, pts, FrameHint { key, qp, camera: 0 }, &mut |p| {
+                out.video(p).inspect_err(|_| wrote = false)
+            });
+            if let Err(e) = encoded {
+                *encoder_failed = wrote;
+                return Err(e);
+            }
+            let _ = back.send(picture);
+        }
+        Ok(false)
+    });
+    match pass {
+        Ok(false) => {}
+        Ok(true) => return Ok(None),
+        // It may be the encoder that stopped answering, whose release can hang.
+        Err(e) => {
             platform::let_go(encoder);
             return Err(e);
         }
@@ -337,10 +401,9 @@ fn shrink_with<'a>(
         let (mut retries, mut in_software) = (0, false);
         let mut run = || {
             while retries < 3 {
-                let smaller = plan.smaller(probe.size);
                 let open_encoder = if in_software { &mut *software } else { &mut *hardware };
-                let (give_up, mut encoder_failed) = (smaller.is_some(), false);
-                let qp = match encode(input, part, plan, give_up, progress, open_encoder, &mut encoder_failed) {
+                let mut encoder_failed = false;
+                let qp = match encode(input, part, &mut plan, progress, open_encoder, &mut encoder_failed) {
                     Ok(qp) => qp,
                     Err(_) if encoder_failed && !in_software => {
                         fs::remove_file(part)?;
@@ -359,8 +422,9 @@ fn shrink_with<'a>(
                     }
                     _ => fs::remove_file(part)?,
                 }
-                match smaller {
-                    Some(smaller) if qp.is_none_or(|qp| qp > UNREADABLE_QP - 4) => plan = smaller,
+                // Asked after the pass, which says what kind of picture this is.
+                match plan.smaller(probe.size) {
+                    Some(smaller) if qp.is_none_or(|qp| qp > plan.limit(probe.size) - 4) => plan = smaller,
                     _ => {
                         // Less in the proportion it was too large, and a little more.
                         plan.video_bytes = (plan.video_bytes as f64 * target as f64 / bytes as f64 * 0.95) as u64;

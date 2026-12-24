@@ -18,6 +18,9 @@ const MIN_VIDEO_BITRATE: f64 = 50_000.0;
 const SOURCE_QP: f64 = 24.0;
 /// A pass whose mean quantiser goes above this gives up for the next smaller size: text gets hard to read.
 const UNREADABLE_QP: u8 = 40;
+/// The same for the first pass of a smooth picture, which loses less by being smaller than by being coded this
+/// coarsely (VMAF 76 at quantiser 43 and 1080p, 89 at 28 and 720p).
+const COARSE_QP: u8 = 36;
 /// The frame rate of the last resort.
 const LAST_FPS: u32 = 10;
 /// Re-encoding finer than this only copies the original's noise.
@@ -46,6 +49,8 @@ pub struct Plan {
     pub fps: u32,
     /// The quantiser to start from.
     pub qp: u8,
+    /// Video or games rather than text: halving loses next to nothing, found by the first pass.
+    pub smooth: bool,
 }
 
 /// Which frames stay at `fps` a second (0: all): one per interval, and always the one that stays on
@@ -69,16 +74,34 @@ pub fn keep(times: &[i64], fps: u32) -> Vec<bool> {
 }
 
 impl Plan {
-    /// The next smaller way, for a pass that could not fit readably: half the size, then also fewer frames.
-    /// Frames are dropped last: scrolling then moves further from frame to frame than the encoder searches,
-    /// which made a scrolling screen four times larger, not smaller (docs/research/smaller-copy.md). Halving
-    /// keeps every pixel of the copy the mean of four, which motion search still follows; 2/3 does not.
+    /// The mean quantiser above which this plan is given up for `smaller`.
+    pub fn limit(&self, source: (u32, u32)) -> u8 {
+        if self.smooth && self.size == source { COARSE_QP } else { UNREADABLE_QP }
+    }
+
+    /// The next smaller way, for a pass that could not fit readably.
+    ///
+    /// Text and windows: half the size, then also fewer frames. Frames are dropped last: scrolling then moves
+    /// further from frame to frame than the encoder searches, which made a scrolling screen four times larger,
+    /// not smaller (docs/research/smaller-copy.md). Halving keeps every pixel of the copy the mean of four, which
+    /// motion search still follows; 2/3 does not.
+    ///
+    /// Smooth pictures: 2/3, then half, then a third (half where a third is under 360 rows) with fewer frames.
     pub fn smaller(self, source: (u32, u32)) -> Option<Plan> {
-        let half = |v: u32| (v / 4 * 2).max(2);
-        if self.size == source {
-            Some(Plan { size: (half(source.0), half(source.1)), qp: self.qp.saturating_sub(6).max(28), ..self })
+        let part = |n: u32, d: u32| {
+            let side = |v: u32| (v * n / (d * 2) * 2).max(2);
+            (side(source.0), side(source.1))
+        };
+        let next = |size, fps| Some(Plan { size, fps, qp: self.qp.saturating_sub(6).max(28), ..self });
+        if self.fps > 0 {
+            None
+        } else if self.size == source {
+            next(if self.smooth { part(2, 3) } else { part(1, 2) }, 0)
+        } else if self.smooth && self.size == part(2, 3) {
+            next(part(1, 2), 0)
         } else {
-            (self.fps == 0).then_some(Plan { fps: LAST_FPS, ..self })
+            let third = part(1, 3);
+            next(if self.smooth && third.1 >= 360 { third } else { self.size }, LAST_FPS)
         }
     }
 }
@@ -102,7 +125,8 @@ pub fn plan(probe: &Probe, target: u64) -> Option<Plan> {
         return None;
     }
     let qp = (SOURCE_QP + 6.0 * (probe.video_bytes as f64 / video).log2()).clamp(FINEST_QP, f64::from(UNREADABLE_QP));
-    Some(Plan { video_bytes: video as u64, recode_audio, size: probe.size, fps: 0, qp: qp.round() as u8 })
+    let qp = qp.round() as u8;
+    Some(Plan { video_bytes: video as u64, recode_audio, size: probe.size, fps: 0, qp, smooth: false })
 }
 
 /// The quantiser of the frames, steered so that the video ends at its budget. Bytes are compared with the
@@ -217,6 +241,20 @@ mod tests {
         assert_eq!(last.smaller((1920, 1080)), None);
         // Odd halves come out even.
         assert_eq!(Plan { size: (1366, 766), ..first }.smaller((1366, 766)).unwrap().size, (682, 382));
+    }
+
+    #[test]
+    fn a_smooth_picture_gets_smaller_in_more_steps() {
+        let mut plan = Plan { smooth: true, ..plan(&probe(60, 30_000_000), 10_000_000).unwrap() };
+        let mut steps = Vec::new();
+        while let Some(next) = plan.smaller((1920, 1080)) {
+            plan = next;
+            steps.push((plan.size, plan.fps));
+        }
+        assert_eq!(steps, [((1280, 720), 0), ((960, 540), 0), ((640, 360), 10)]);
+        // A third of 720p is too small to show anything.
+        let small = Plan { smooth: true, size: (640, 360), fps: 0, ..plan };
+        assert_eq!(small.smaller((1280, 720)).map(|p| (p.size, p.fps)), Some(((640, 360), 10)));
     }
 
     #[test]

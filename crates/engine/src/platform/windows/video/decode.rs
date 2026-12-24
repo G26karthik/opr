@@ -15,6 +15,10 @@ struct Reader {
     _startup: MediaFoundation,
 }
 
+/// The decoder's threads. Each keeps pictures of its own: with its default, one per CPU thread (16 here), it held
+/// 200 MB at 1080p, with 4 about 90 MB, and still decoded faster than a smaller copy encodes.
+const DECODER_THREADS: u32 = 4;
+
 impl Reader {
     /// Decodes stream `stream` of `path` into `wanted`.
     fn open(path: &Path, stream: i32, wanted: impl FnOnce(&IMFMediaType) -> windows::core::Result<()>) -> Result<Self> {
@@ -55,11 +59,22 @@ pub struct Frames(Reader);
 
 impl Frames {
     pub fn open(path: &Path) -> Result<Self> {
-        Reader::open(path, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0, |t| unsafe {
+        let reader = Reader::open(path, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0, |t| unsafe {
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
-        })
-        .map(Self)
+        })?;
+        // Best effort: a decoder that does not know the setting only takes more memory.
+        if let Ok(all) = reader.reader.cast::<IMFSourceReaderEx>() {
+            let (mut category, mut decoder) = (Default::default(), None);
+            unsafe {
+                if all.GetTransformForStream(reader.stream, 0, Some(&mut category), &mut decoder).is_ok()
+                    && let Some(Ok(settings)) = decoder.map(|d| d.GetAttributes())
+                {
+                    let _ = settings.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, DECODER_THREADS);
+                }
+            }
+        }
+        Ok(Self(reader))
     }
 
     /// Copies the next picture into `into`, which has the size of the video track (the decoder pads to
