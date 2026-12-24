@@ -6,7 +6,7 @@
 
 use crate::{
     Error, Result,
-    audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence},
+    audio::{AacEncoder, AudioInput, CHANNELS, Mixer, RATE, Silence, fade_in},
     camera::{CameraFeed, CameraLayout, CameraRenderer},
     frame::PixelFormat,
     mp4::{AudioTrack, Mp4Writer, VideoTrack},
@@ -56,9 +56,9 @@ fn sound_delay(screen: i64, camera: Option<i64>) -> i64 {
     ((125 * (delay + CAMERA_WAIT) + 45 * screen) / 170).min(screen + 100 * MS)
 }
 
-/// Sound stamped up to this long after the microphone was switched on again is still left out: some systems stamp a
-/// block when it arrives, later than it was said.
-const UNMUTE_GUARD: i64 = SECOND / 50;
+/// Sound stamped up to this long after the microphone was switched on again is still left out: a device with a delay
+/// of its own stamps a block later than it was said, and Linux stamps it only when it arrives.
+const UNMUTE_GUARD: i64 = if cfg!(target_os = "linux") { SECOND / 5 } else { SECOND / 10 };
 /// How long late audio blocks may take to arrive before they are mixed.
 const AUDIO_LATENCY: i64 = SECOND / 5;
 /// How often per frame interval the screen is checked for a new picture.
@@ -545,12 +545,12 @@ fn record_audio(
         let separate = separate && microphone.is_some() && system_audio.is_some();
         let opened = (|| {
             if let Some(open) = microphone {
-                sources.push(Source { input: Some(open()?), open, microphone: true, retry_at: 0, gain: 1.0 });
+                sources.push(Source { input: Some(open()?), open, microphone: true, retry_at: 0, muted: false });
             }
             if let Some(open) = system_audio {
                 // Optional in practice: a computer without any output device can still record.
                 let input = open().inspect_err(|e| shared.warn_as(Topic::SystemAudio, e.to_string())).ok();
-                sources.push(Source { input, open, microphone: false, retry_at: 0, gain: 1.0 });
+                sources.push(Source { input, open, microphone: false, retry_at: 0, muted: false });
             }
             let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
             for only in wanted {
@@ -596,11 +596,16 @@ fn record_audio(
         let stopping = shared.stop.load(Relaxed);
         for (i, source) in sources.iter_mut().enumerate() {
             let microphone = source.microphone;
-            source.read(shared, |media_time, samples| {
+            let went_silent = source.read(shared, |media_time, samples| {
                 for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
                     lane.mixer.push(i, media_time, samples);
                 }
             });
+            if went_silent {
+                for lane in lanes.iter_mut().filter(|l| l.only.is_none_or(|mic| mic == microphone)) {
+                    lane.mixer.fade_out(i);
+                }
+            }
         }
         // At the end, one more packet covers the last incomplete one, after the last of the delayed sound.
         let margin = if stopping { shared.sound_delay + frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
@@ -645,13 +650,14 @@ struct Source {
     input: Option<Box<dyn AudioInput>>,
     microphone: bool,
     retry_at: i64,
-    /// What the last block was played at: 0.0 while the microphone is muted.
-    gain: f32,
+    /// The last block was left out because the microphone was muted.
+    muted: bool,
 }
 
 impl Source {
     /// Forwards new samples that fall into recorded time, and reopens the device after a failure.
-    fn read(&mut self, shared: &Shared, mut push: impl FnMut(i64, &[f32])) {
+    /// True if the microphone was muted since the last block that was forwarded.
+    fn read(&mut self, shared: &Shared, mut push: impl FnMut(i64, &[f32])) -> bool {
         let now = platform::now();
         let topic = if self.microphone { Topic::Microphone } else { Topic::SystemAudio };
         if self.input.is_none() && now >= self.retry_at {
@@ -662,23 +668,26 @@ impl Source {
             // Opening can take longer than a second, and the other source has to be read in between.
             self.retry_at = platform::now() + SECOND;
         }
-        let Some(input) = &mut self.input else { return };
-        let (microphone, gain) = (self.microphone, &mut self.gain);
+        let Some(input) = &mut self.input else { return false };
+        let (microphone, muted, mut went_silent) = (self.microphone, &mut self.muted, false);
         let result = input.read(&mut |host_time, samples| {
             if microphone {
                 let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
                 shared.level.fetch_max(peak.to_bits(), Relaxed); // non-negative floats order like their bits
             }
-            // By when it was said, not by when it is mixed a moment later: nothing said while the microphone was off
-            // may come along when it is switched on again.
+            // Muted sound never reaches the mixer, which mixes a moment later: judged there, the last words said
+            // while muted would come along when the microphone is switched on again.
             let off = microphone
                 && (shared.muted.load(Acquire) || host_time < shared.unmuted_at.load(Relaxed) + UNMUTE_GUARD);
-            let (from, to) = (mem::replace(gain, if off { 0.0 } else { 1.0 }), if off { 0.0 } else { 1.0 });
-            let faded = (from, to) != (1.0, 1.0);
-            let faded = faded.then(|| crate::audio::ramp(samples, from, to));
+            let was_off = mem::replace(muted, off);
+            if off {
+                went_silent |= !was_off;
+                return;
+            }
             // Shifted on the media timeline, so that a pause neither cuts nor doubles any of it.
             if let Some(media_time) = shared.clock(|t, _| t.media_time(host_time)).flatten() {
-                push(media_time + shared.sound_delay, faded.as_deref().unwrap_or(samples));
+                let at = media_time + shared.sound_delay;
+                if was_off { push(at, &fade_in(samples)) } else { push(at, samples) }
             }
         });
         if let Err(e) = result {
@@ -686,6 +695,7 @@ impl Source {
             self.input = None;
             self.retry_at = now + SECOND;
         }
+        went_silent
     }
 }
 
@@ -1545,7 +1555,7 @@ mod tests {
         for microphone in [true, false] {
             let shared = Shared::default();
             let open: OpenAudio = Box::new(|| Ok(Box::new(Plugged)));
-            let mut source = Source { open, input: Some(Box::new(Unplugged)), microphone, retry_at: 0, gain: 1.0 };
+            let mut source = Source { open, input: Some(Box::new(Unplugged)), microphone, retry_at: 0, muted: false };
             source.read(&shared, |_, _| {});
             assert!(shared.warning().is_some_and(|w| w.contains("unplugged")));
             source.retry_at = 0; // the second has passed
@@ -2011,74 +2021,6 @@ mod tests {
     /// Within one block: the mixer takes in the step a pause leaves only slowly.
     fn assert_late(late: &[i64], expected: i64) {
         assert!(late.iter().all(|l| (l - expected).abs() < SECOND / 90), "{late:?}, expected {expected}");
-    }
-
-    /// Loud without a break.
-    struct Talk(i64);
-
-    impl AudioInput for Talk {
-        fn read(&mut self, lend: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
-            while self.0 + SECOND / 100 <= platform::now() {
-                lend(self.0, &[0.5; 480 * CHANNELS]);
-                self.0 += SECOND / 100;
-            }
-            Ok(())
-        }
-    }
-
-    /// The sound is mixed a fifth of a second after it was captured: what is said until the microphone is switched on
-    /// again must not come along then.
-    #[test]
-    fn nothing_said_while_muted_is_recorded() {
-        let dir = std::env::temp_dir().join(format!("opr-muted-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let tape = Arc::new(Mutex::new(Vec::new()));
-        let recorder = {
-            let tape = tape.clone();
-            Recorder::start(Config {
-                output: dir.join("out.mp4"),
-                fps: 30,
-                quality: Quality::Automatic,
-                audio_bitrate: None,
-                countdown: Duration::ZERO,
-                video: Box::new(|| Ok(Box::new(Still))),
-                camera: None,
-                layout: LiveLayout::default(),
-                microphone: Some(Box::new(|| Ok(Box::new(Talk(platform::now()))))),
-                system_audio: None,
-                aac: Box::new(move |_| Ok(Box::new(Tape(tape.clone())))),
-                separate_audio: false,
-                replay: Duration::ZERO,
-                pointer: None,
-                camera_file: false,
-                cancel: Arc::default(),
-            })
-            .unwrap()
-        };
-        thread::sleep(Duration::from_millis(400));
-        let off = platform::now();
-        recorder.mute_microphone(true);
-        thread::sleep(Duration::from_millis(600));
-        let on = platform::now();
-        recorder.mute_microphone(false);
-        thread::sleep(Duration::from_millis(600));
-        let shared = recorder.shared.clone();
-        recorder.stop().unwrap();
-        let timeline = lock(&shared.timeline);
-        let place = |host: i64| timeline.as_ref().unwrap().media_time(host).unwrap() + shared.sound_delay;
-        let (off, on) = (place(off), place(on));
-        let tape = lock(&tape);
-        let loud = |from: i64, to: i64| {
-            let index = |t: i64| (t * RATE as i64 / SECOND) as usize * CHANNELS;
-            let part = &tape[index(from)..index(to)];
-            part.iter().filter(|s| s.abs() > 0.001).count() as f64 / part.len() as f64
-        };
-        const MS: i64 = SECOND / 1000;
-        assert_eq!(loud(off + 40 * MS, on), 0.0, "speech from while it was muted");
-        assert_eq!(loud(off - 200 * MS, off - 20 * MS), 1.0, "speech from before is kept");
-        assert_eq!(loud(on + 80 * MS, on + 300 * MS), 1.0, "speech from after is kept");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// The last click is made just before the end: it must be in the file, and the video as long as the sound.

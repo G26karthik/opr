@@ -160,6 +160,8 @@ const MIN_STRETCH: usize = 64;
 const MAX_BUFFER: i64 = 5 * RATE as i64;
 /// Where the soft limiter starts to act.
 const KNEE: f32 = 0.8;
+/// Frames (5 ms) over which a microphone fades when it is switched off or on.
+const FADE: usize = RATE as usize / 200;
 
 struct Source {
     /// Interleaved samples, starting at frame `start`.
@@ -230,6 +232,13 @@ impl Mixer {
         let late = (self.next - pos).clamp(0, (block.len() / CHANNELS) as i64) as usize;
         let samples: Vec<f32> = block[late * CHANNELS..].iter().map(|&x| if x.is_finite() { x } else { 0.0 }).collect();
         self.sources[source].append(pos + late as i64, &samples);
+    }
+
+    /// Fades out what a source has buffered last, so that it goes silent without a click.
+    pub fn fade_out(&mut self, source: usize) {
+        for (i, x) in self.sources[source].buf.iter_mut().rev().take(FADE * CHANNELS).enumerate() {
+            *x *= (i / CHANNELS) as f32 / FADE as f32;
+        }
     }
 
     /// Fills `out` with the next samples if they all lie before `until` (nanoseconds of media
@@ -305,12 +314,9 @@ pub fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 
     start
 }
 
-/// `block` with a gain that moves from `from` to `to`, so that switching a microphone does not click.
-pub fn ramp(block: &[f32], from: f32, to: f32) -> Vec<f32> {
-    let (frames, _) = block.as_chunks::<CHANNELS>();
-    let n = frames.len() as f32;
-    let gain = |i: usize| from + (to - from) * (i + 1) as f32 / n;
-    frames.iter().enumerate().flat_map(|(i, f)| f.map(|x| x * gain(i))).collect()
+/// `block` with its first frames faded in, for a microphone that was switched on.
+pub fn fade_in(block: &[f32]) -> Vec<f32> {
+    block.iter().enumerate().map(|(i, x)| x * ((i / CHANNELS) as f32 / FADE as f32).min(1.0)).collect()
 }
 
 /// Identity up to `KNEE`; above it the magnitude approaches 1.0 with a matching slope.
@@ -598,14 +604,23 @@ pub mod tests {
     }
 
     #[test]
-    fn muting_ramps_linearly_over_one_block() {
-        let out = ramp(&[0.5; 480 * CHANNELS], 1.0, 0.0);
+    fn switching_a_microphone_fades_over_5_ms() {
+        let mut m = Mixer::new(1);
+        m.push(0, ns(0), &[0.5; 480 * CHANNELS]);
+        m.fade_out(0);
+        m.push(0, ns(1200), &fade_in(&[0.5; 480 * CHANNELS]));
+        let mut out = [0.0_f32; 1680 * CHANNELS];
+        assert!(m.pull(ns(1680), &mut out));
+        let want = |i: usize| match i {
+            0..240 => 0.5,
+            240..480 => 0.5 * (479 - i) as f32 / 240.0,
+            480..1200 => 0.0,
+            1200..1440 => 0.5 * (i - 1200) as f32 / 240.0,
+            _ => 0.5,
+        };
         for (i, f) in out.chunks(CHANNELS).enumerate() {
-            let want = 0.5 * (1.0 - (i as f32 + 1.0) / 480.0);
-            assert!((f[0] - want).abs() < 1e-6 && f[0] == f[1], "frame {i}: {f:?} vs {want}");
+            assert!((f[0] - want(i)).abs() < 1e-6 && f[0] == f[1], "frame {i}: {f:?} vs {}", want(i));
         }
-        assert_eq!(out[out.len() - 1], 0.0);
-        assert!(ramp(&[0.5; 64], 0.0, 0.0).iter().all(|&x| x == 0.0));
     }
 
     #[test]
