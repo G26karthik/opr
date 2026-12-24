@@ -736,7 +736,7 @@ fn an_encoder_that_holds_every_picture_gets_one_more() {
 fn the_screen_and_the_camera_file_get_one_device_per_adapter() {
     let _alone = DESKTOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // these share one device
     let Some(output) = device::outputs().ok().and_then(|o| o.into_iter().next()) else { return }; // no display
-    let first = Gpu::shared(&output.adapter).unwrap();
+    let Ok(first) = Gpu::shared(&output.adapter) else { return eprintln!("skipped: no graphics card with video") };
     let second = thread::scope(|s| s.spawn(|| Gpu::shared(&output.adapter).unwrap()).join().unwrap());
     assert!(Arc::ptr_eq(&first, &second));
     // One whose encoder stopped responding is not handed out again.

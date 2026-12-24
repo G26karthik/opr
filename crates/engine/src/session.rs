@@ -1778,7 +1778,10 @@ mod tests {
         let later: Vec<i64> = times.into_iter().filter(|&t| t > 20_000_000).collect();
         assert!(later.len() >= 6, "{later:?}");
         for t in later {
-            assert!(taken.iter().any(|&c| (t - c).abs() < 20_000_000), "{t} is none of {taken:?}");
+            let at_a_picture = taken.iter().any(|&c| (t - c).abs() < 20_000_000);
+            // Where a sleep of 100 ms takes 200, the picture that stands so long is written once more, sharper.
+            let stood = taken.iter().filter(|&&c| c <= t).max().is_some_and(|c| t - c > LATE);
+            assert!(at_a_picture || stood, "{t} is none of {taken:?}");
         }
         let _ = fs::remove_dir_all(run.path.parent().unwrap());
     }
