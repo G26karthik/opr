@@ -12,7 +12,7 @@ New and better:
 
 - Windows: a video with 60 pictures a second recorded at 30 frames moves evenly; every second picture is taken.
 - Windows: the result page can save a smaller copy of at most 10, 25 or 50 MB for sharing. The recording stays as
-  it is (docs/research/smaller-copy.md).
+  it is (docs/research/smaller-copy.md). Making one takes about 200 MB of memory; fast video at 10 MB is small and coarse.
 - 60 frames a second: a camera picture no longer takes the place of a screen picture, pictures that Windows delivers in pairs
   are both kept, and the software encoder has a thread of its own (up to 12 MB more memory there).
 - Sound and picture: camera pictures carry the time they were taken, and all sound is written later by one value per
