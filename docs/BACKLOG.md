@@ -303,7 +303,8 @@ row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PRO
   candidate until it has run on real recordings.
 
 ## After 1.0.0
-Not needed for 1.0.0; each waits for a later version.
+Not needed for 1.0.0; each waits for a 1.x version, and is done when people ask for it. What comes after 1.x is in [DESIGN.md](DESIGN.md), Roadmap.
+- Window picker: application icons on macOS; pictures on X11 without a compositing manager.
 - Memory below 100 MB with camera and sound (now about 110 mixed, 137 with separate tracks); AppImage below 5 MB (now 6.17).
 - Smaller copies for sharing on Linux and macOS, and better ones of fast video at 10 MB.
 - Frame-accurate cutting (kept on a branch of its own); microphone noise suppression (measured, not good enough).

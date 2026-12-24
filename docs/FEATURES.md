@@ -33,6 +33,9 @@ The check column says how far a new feature was checked. Details and numbers are
 | Another graphics chip's encoder takes over when the display's one fails (Windows) | New in 1.0.0 | One laptop (AMD display, NVIDIA beside it), with a failure made on purpose |
 | Sound while the microphone is muted, a camera hidden during the countdown, and whatever covers a recorded window on X11 stay out of the recording | Fixed in 1.0.0 | Tests on the finished file with a synthetic microphone, camera and windows; muting and hiding also by hand with a real microphone and webcam on Windows |
 
+On the `dev` line, not released yet: "Customize camera" below the preview, a window picker with pictures, a camera shadow and Settings in plain
+words ([CHANGELOG.md](../CHANGELOG.md), Unreleased). Checked with synthetic windows and cameras on Windows and on Linux with X11; on macOS only compiled.
+
 ## What is recorded, and where it goes
 
 - The screen, a window or an area that you choose.
@@ -64,7 +67,7 @@ What has never run on real hardware, and how to help: [USER-TESTS.md](USER-TESTS
 
 ## Quality, resolution, frame rate and sound
 
-Settings has a "Recording and quality" group. Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
+Settings has these in the groups "Recording" and "Sound", and the picture size under "Advanced" (in 1.0.0 all of them are under "Recording and quality"). Each choice is remembered; "Restore defaults" resets only quality, AV1, resolution, frame rate and sound quality.
 
 - **Quality:** Automatic (the default, adapts to the computer), Compact, High, Maximum and Custom. Maximum uses a fixed, low
   quantiser (16) at the screen's own size up to the encoder limit, with no bitrate cap and no quality drop under heavy motion;

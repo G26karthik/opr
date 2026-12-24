@@ -355,18 +355,21 @@ fn a_window_is_recorded_without_what_covers_it() {
 #[test]
 fn a_window_picture_leaves_out_what_covers_the_window() {
     let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
-    let win = x.window("OPR pictured", rect(300, 200, 160, 120), BLUE);
+    // As under a window manager: the window sits in a frame with a title bar, and the frame is what is composited.
+    let frame = x.window("OPR frame", rect(290, 180, 180, 150), BLUE);
+    let win = x.window("OPR pictured", rect(0, 0, 160, 120), BLUE);
+    x.conn.reparent_window(win, frame, 10, 20).unwrap();
     assert!(matches!(window_picture(win), Err(Error::Unsupported(_))), "no compositing manager runs");
     let manager = x.conn.intern_atom(false, b"_NET_WM_CM_S0").unwrap().reply().unwrap().atom;
-    x.conn.set_selection_owner(win, manager, x11rb::CURRENT_TIME).unwrap();
-    x.conn.composite_redirect_window(win, Redirect::AUTOMATIC).unwrap();
+    x.conn.set_selection_owner(frame, manager, x11rb::CURRENT_TIME).unwrap();
+    x.conn.composite_redirect_window(frame, Redirect::AUTOMATIC).unwrap();
     x.fill(win, rect(0, 0, 160, 120), GREEN);
     let above = x.window("OPR above", rect(340, 230, 160, 120), RED);
     let picture = window_picture(win).unwrap();
     assert_eq!((picture.w, picture.h), (160, 120));
     assert!(picture.data.chunks(4).all(|p| p == [BGR_GREEN[0], BGR_GREEN[1], BGR_GREEN[2], 255]));
     x.destroy(above);
-    x.destroy(win);
+    x.destroy(frame);
     assert!(window_picture(win).is_err());
 }
 

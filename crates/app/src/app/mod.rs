@@ -202,7 +202,10 @@ impl App {
                     app.refresh_displays();
                     app.push_source();
                     // Back from opening the window that is to be recorded.
-                    if app.state().get_page() == Page::Windows {
+                    let none = app.devices.borrow().window_state() == devices::WindowState::NoneFound;
+                    if app.state().get_page() == Page::Windows
+                        || none && app.settings.borrow().source == SourceKind::Window
+                    {
                         app.refresh(List::Windows);
                     }
                 });

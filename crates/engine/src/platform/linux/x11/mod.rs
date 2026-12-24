@@ -164,19 +164,30 @@ fn text(conn: &RustConnection, window: u32, property: u32, kind: u32) -> Result<
 /// One picture of the window alone, whatever covers it. Only under a compositing manager, which every current desktop
 /// has: without one the server keeps no picture of a window, and asking for one makes the window draw itself anew.
 pub fn window_picture(id: u32) -> Result<Image> {
-    let (conn, _) = connect()?;
+    let (conn, root) = connect()?;
     let manager = Atoms::new(&conn).map_err(fail)?.reply().map_err(fail)?._NET_WM_CM_S0;
     if conn.get_selection_owner(manager).map_err(fail)?.reply().map_err(fail)?.owner == x11rb::NONE {
         return Err(Error::Unsupported("there is no compositing manager".into()));
     }
     let closed = |_| Error::SourceClosed;
     conn.composite_query_version(0, 4).map_err(fail)?.reply().map_err(fail)?;
+    // The window manager puts a window into a frame, and it is the frame that has the picture.
+    let mut frame = id;
+    loop {
+        let parent = conn.query_tree(frame).map_err(fail)?.reply().map_err(closed)?.parent;
+        if parent == root || parent == x11rb::NONE {
+            break;
+        }
+        frame = parent;
+    }
     let window = conn.get_geometry(id).map_err(fail)?.reply().map_err(closed)?;
+    let at = conn.translate_coordinates(id, frame, 0, 0).map_err(fail)?.reply().map_err(closed)?;
+    let border = conn.get_geometry(frame).map_err(fail)?.reply().map_err(closed)?.border_width as i16;
     let pixmap = conn.generate_id().map_err(fail)?;
-    conn.composite_name_window_pixmap(id, pixmap).map_err(fail)?.check().map_err(closed)?;
-    let (border, w, h) = (window.border_width as i16, window.width, window.height);
+    conn.composite_name_window_pixmap(frame, pixmap).map_err(fail)?.check().map_err(closed)?;
+    let (x, y, w, h) = (at.dst_x + border, at.dst_y + border, window.width, window.height);
     // The connection ends here, and the pixmap with it.
-    let picture = conn.get_image(ImageFormat::Z_PIXMAP, pixmap, border, border, w, h, !0).map_err(fail)?.reply();
+    let picture = conn.get_image(ImageFormat::Z_PIXMAP, pixmap, x, y, w, h, !0).map_err(fail)?.reply();
     opaque(picture.map_err(closed)?.data, w.into(), h.into())
 }
 
