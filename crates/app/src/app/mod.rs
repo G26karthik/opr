@@ -409,6 +409,8 @@ impl App {
             Field::Source => {
                 let kind = SOURCES[st.get_source().clamp(0, 2) as usize];
                 self.update(|s| s.source = kind);
+                // The row with the choice of the source is under the camera's choices.
+                st.set_strip_open(false);
                 match kind {
                     SourceKind::Window => self.refresh(List::Windows),
                     SourceKind::Area if self.settings.borrow().area.is_none() => self.pick_area(false),

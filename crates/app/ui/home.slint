@@ -125,6 +125,9 @@ component Marks inherits Rectangle {
 }
 
 export component Home inherits VerticalLayout {
+    // The choices of the camera take the place of the source and the devices, so that the window stays as tall as it is:
+    // on a laptop's screen there is no room for both above the Record bar.
+    property <bool> customizing: State.strip-open && State.camera-on;
     padding: Theme.margin;
     spacing: 16px;
     alignment: start;
@@ -147,7 +150,7 @@ export component Home inherits VerticalLayout {
         Marks { }
     }
     if State.camera-on: Customize { }
-    HorizontalLayout {
+    if !root.customizing: HorizontalLayout {
         height: 40px;
         spacing: 12px;
         if State.source == 2: Text { color: Theme.ink;
@@ -218,7 +221,7 @@ export component Home inherits VerticalLayout {
             IconButton { glyph: Glyph.close; label: "Dismiss"; size: 32px; cross-axis-self-alignment: start; clicked => { State.dismiss-notice(); } }
         }
     }
-    VerticalLayout {
+    if !root.customizing: VerticalLayout {
         spacing: 8px;
         HorizontalLayout {
             spacing: 8px;

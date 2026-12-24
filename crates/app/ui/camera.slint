@@ -42,38 +42,15 @@ component Choice inherits Button {
     accessible-checked: on;
 }
 
-// Under the stage while the camera is on: the way in, and what it opens.
+// Under the stage while the camera is on: the way in, and what it opens in place of the rows below it.
 export component Customize inherits VerticalLayout {
     spacing: 12px;
-    if State.camera-hint && State.bubble-visible: Rectangle {
-        background: Theme.surface;
-        border-radius: 12px;
-        HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
-            Text {
-                text: "Click your camera in the preview to change how it looks. Drag it to move it, scroll on it to resize it.";
-                color: Theme.ink;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                accessible-role: text;
-            }
-            Button {
-                text: "Got it";
-                cross-axis-self-alignment: center;
-                clicked => {
-                    State.camera-hint = false;
-                    State.edited(Field.camera-hint);
-                }
-            }
-        }
-    }
     HorizontalLayout {
-        alignment: start;
+        height: 32px;
+        spacing: 8px;
         Pressable {
             height: 32px;
+            horizontal-stretch: 0;
             radius: 16px;
             background: self.pressed || self.hovered ? Theme.hover : transparent;
             accessible-role: button;
@@ -90,6 +67,28 @@ export component Customize inherits VerticalLayout {
                 Icon { glyph: State.strip-open ? Glyph.chevron-up : Glyph.chevron; size: 12px; color: Theme.ink-soft; cross-axis-self-alignment: center; }
             }
         }
+        // Once, until it was done or dismissed. Beside the button, so that the window is no taller for it.
+        if State.camera-hint && State.bubble-visible && !State.strip-open: Text {
+            text: "Or click it in the preview. Drag to move it, scroll to resize it.";
+            color: Theme.ink-soft;
+            font-size: 12px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+        if State.camera-hint && State.bubble-visible && !State.strip-open: IconButton {
+            glyph: Glyph.close;
+            label: "Dismiss the hint";
+            size: 28px;
+            cross-axis-self-alignment: center;
+            clicked => {
+                State.camera-hint = false;
+                State.edited(Field.camera-hint);
+            }
+        }
+        if State.strip-open || !State.camera-hint || !State.bubble-visible: Rectangle { horizontal-stretch: 1; }
+        if State.strip-open: Button { text: "Done"; accessible-label: "Done customizing the camera"; height: 32px; radius: 16px; clicked => { State.strip-open = false; } }
     }
     if State.strip-open: VerticalLayout {
         spacing: 12px;

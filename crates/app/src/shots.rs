@@ -215,18 +215,24 @@ fn every_view_renders() {
         st.on_edited(move |field| told.set(told.get() || field == Field::CameraHint));
         st.set_camera_hint(true);
         shoot("home-camera-hint", 1.0);
+        // What a 1080p laptop at 150 % leaves below its title bar and above its taskbar.
+        let fits = |what: &str| assert!(main.get_content_height() <= 640.0, "{what}: {}", main.get_content_height());
+        fits("the camera with its hint");
         click(356.0, 252.0);
         assert!(
             st.get_strip_open() && !st.get_camera_hint() && hinted.get(),
             "the first click on the camera opens its choices"
         );
         shoot("home-camera", 1.0);
+        fits("the camera's choices");
         click(90.0, 337.0);
         assert!(!st.get_strip_open(), "Customize camera closes them");
         render(main.window(), &adapter, (440, 1100), 1.0, ground);
         click(90.0, 337.0);
         assert!(st.get_strip_open(), "and opens them");
         shoot("home-camera-125", 1.25);
+        click(388.0, 337.0);
+        assert!(!st.get_strip_open(), "Done closes them too");
 
         st.set_source(1);
         st.set_source_name("Lecture 7: Eigenvalues and eigenvectors of symmetric matrices, final version (2)".into());
@@ -277,6 +283,7 @@ fn every_view_renders() {
         st.set_source_current(1);
         st.set_page(Page::Windows);
         shoot("windows", 1.0);
+        fits("the window picker");
         shoot("windows-125", 1.25);
         click(120.0, 400.0);
         assert_eq!(picked.get(), 2, "a click on the third card");

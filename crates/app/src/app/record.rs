@@ -409,6 +409,7 @@ impl App {
             self.hide_main();
             self.show_toolbar(1, "Starting\u{2026}");
         }
+        self.state().set_strip_open(false);
         // Hiding the camera is a moment in one recording, not a setting for the next.
         self.update(|s| s.layout.visible = true);
         let (s, source, camera) = {

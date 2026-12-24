@@ -49,7 +49,8 @@ so there is one layout to learn:
 
 - **Stage.** A still miniature of the chosen display, window or area, taken when the window is activated or the
   choice changes. The camera bubble sits on it at its true place and size: drag it, scroll to resize, click it to
-  open its choices (shapes, size, border, shadow, mirror) directly below the stage. The bubble shows the live camera.
+  open its choices (shapes, size, border, shadow, mirror) directly below the stage. They take the place of the source and the
+  devices until "Done", so that the window fits a small laptop's screen. The bubble shows the live camera.
   Clicking a picture is not something people try, so "Customize camera" stands below the stage while the camera is on
   and opens the same choices, and a hint says once what the bubble can do.
 - **Window picker.** A page of cards in place of a list: a picture of the window, its icon, its title and program; the chosen

@@ -80,7 +80,7 @@ export component Windows inherits VerticalLayout {
     Text { text: "Only the window you choose is recorded. Recording starts when you press Record."; color: Theme.ink-soft; font-size: 13px; wrap: word-wrap; accessible-role: text; }
     if State.windows.length == 0: Text { text: State.windows-note; color: Theme.ink-soft; height: 160px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; accessible-role: text; }
     if State.windows.length > 0: FocusScope {
-        height: min(sheet.content-height, 500px);
+        height: min(sheet.content-height, 440px);
         accessible-role: list;
         accessible-label: "Open windows";
         accessible-item-count: State.windows.length;
