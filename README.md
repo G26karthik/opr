@@ -72,9 +72,9 @@ Every number below comes from a file in this repository. They were measured on 1
 - **No account, no upload.** OPR has no account and uploads nothing. The only network use is optional: on Linux, the download of Cisco's OpenH264 library, and only when you press Download.
 - **Windows, macOS and Linux from one code base.** How each was tested is below.
 
-One newer measurement, of the packaged app itself (23 December 2026, the same laptop, a synthetic 1920x1080 window at 30
-frames per second, no camera or sound): peak memory while recording 125 to 129.5 MB in 0.1.3 and 91 to 94 MB in the candidate for 1.0.0;
-between recordings 58 to 73 MB in 0.1.3 and 22 to 25 MB in that candidate ([docs/BACKLOG.md](docs/BACKLOG.md), section 3).
+One newer measurement, of the packaged app itself (24 December 2026, the same laptop, a synthetic 1920x1080 window at 30
+frames per second, no camera or sound): peak memory while recording 114 to 130 MB in 0.1.3 and 89 to 91 MB in 1.0.0;
+between recordings 60 to 72 MB in 0.1.3 and 22 to 25 MB in 1.0.0 ([docs/research/v1-comparison.md](docs/research/v1-comparison.md)).
 
 | Platform | How it was tested |
 |---|---|

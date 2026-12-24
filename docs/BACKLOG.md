@@ -302,6 +302,16 @@ row-by-row reads; preadv; PGO, a second frame copy and capture-area changes (PRO
   recordings, NVIDIA and Intel, above 1080p, quality of the re-encoded head, non-Windows build. Kept out of the release
   candidate until it has run on real recordings.
 
+## After 1.0.0
+Not needed for 1.0.0; each waits for a later version.
+- Memory below 100 MB with camera and sound (now about 110 mixed, 137 with separate tracks); AppImage below 5 MB (now 6.17).
+- Smaller copies for sharing on Linux and macOS, and better ones of fast video at 10 MB.
+- Frame-accurate cutting (kept on a branch of its own); microphone noise suppression (measured, not good enough).
+- A camera slower than about 150 ms is still visibly late; Bluetooth microphones were not measured.
+- NVENC on a Direct3D device instead of CUDA (about 190 MB less on the fallback route); AV1 there.
+- Linux: windows as a source on Wayland, NVENC without a copy, less polling. macOS: less polling, cameras on real Macs.
+- Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
+
 ## Release
 Release candidate (2026-12-23): draft PR #7 dev -> main, candidate commit b0f204c62f257474b563f5a5ba58cbe244f9d325.
 - CI source checks: PR CI run 51381305543 (fmt; clippy and tests on windows-latest, macos-latest, ubuntu-latest;
