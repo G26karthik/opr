@@ -1,6 +1,6 @@
 """Second marker reader, written apart from workload.py: packet timestamps, full gray frames, one pixel block at
 each cell centre. python -I indep.py FILE.mp4 [LOG.csv]"""
-import json, subprocess, sys
+import collections, json, subprocess, sys
 import numpy as np
 
 def probe(path, *a):
@@ -29,5 +29,11 @@ def counts(frames):
                 duplicates=sum(a == b for a, b in zip(ns, ns[1:])), backwards=sum(b < a for a, b in zip(ns, ns[1:])),
                 missing_numbers=(max(seen) - min(seen) + 1 - len(seen)) if seen else 0, first=min(seen, default=0), last=max(seen, default=0))
 
+def steps(frames):
+    """How many source pictures the output advances from frame to frame: {advance: count}. Even motion is one value."""
+    ns = [n for _, n in frames if n is not None]
+    return dict(sorted(collections.Counter(b - a for a, b in zip(ns, ns[1:])).items()))
+
 if __name__ == "__main__":
-    print(counts(read(sys.argv[1])))
+    frames = read(sys.argv[1])
+    print(counts(frames), "steps", steps(frames))
