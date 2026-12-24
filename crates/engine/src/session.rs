@@ -1774,8 +1774,8 @@ mod tests {
         run.shared.stop.store(true, Relaxed);
         run.thread.join().unwrap();
         let times = lock(&run.times).clone();
-        // Frames at the very start show pictures taken before the clock began.
-        let later: Vec<i64> = times.into_iter().filter(|&t| t > 20_000_000).collect();
+        // Frames before the first of these show the picture the camera had when the clock began.
+        let later: Vec<i64> = times.into_iter().filter(|&t| t > taken[0] - 20_000_000).collect();
         assert!(later.len() >= 6, "{later:?}");
         for t in later {
             let at_a_picture = taken.iter().any(|&c| (t - c).abs() < 20_000_000);
