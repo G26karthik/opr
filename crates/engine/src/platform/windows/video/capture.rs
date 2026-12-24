@@ -158,6 +158,8 @@ pub(super) struct Capture {
     waiting: Vec<(i64, Direct3D11CaptureFrame)>,
     /// A frame of the recording.
     step: i64,
+    /// The capture time of the picture taken last.
+    taken: i64,
     /// Views of the pool surfaces, which the pool reuses.
     views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     pub screen: Screen,
@@ -255,6 +257,7 @@ impl Capture {
             held: None,
             waiting: Vec::new(),
             step: SECOND / i64::from(fps.max(1)),
+            taken: 0,
             views: Vec::new(),
             screen: Screen::new(gpu, if cpu { size } else { Screen::BLANK }, cpu)?,
             regions,
@@ -329,7 +332,7 @@ impl Capture {
         // the one before may show a window that has not painted itself in its new size yet.
         let pool = (self.pool_size.Width, self.pool_size.Height);
         let resized = self.waiting.iter().any(|(_, f)| f.ContentSize().is_ok_and(|s| (s.Width, s.Height) != pool));
-        let skip = if resized { times.len() - 1 } else { choose(&times, self.step) };
+        let skip = if resized { times.len() - 1 } else { choose(self.taken, &times, self.step) };
         for (_, old) in self.waiting.drain(..skip).collect::<Vec<_>>() {
             self.note(&old); // what a skipped picture changed is still to be shown
             let _ = old.Close();
@@ -337,7 +340,8 @@ impl Capture {
         if self.waiting.is_empty() {
             return Ok(None);
         }
-        let (_, frame) = self.waiting.remove(0);
+        let (time, frame) = self.waiting.remove(0);
+        self.taken = time;
         self.note(&frame);
         let content = frame.ContentSize().map_err(&err)?;
         // A minimised window reports an empty picture; the last one stays.
@@ -491,13 +495,26 @@ impl Drop for Capture {
     }
 }
 
-/// Which of the pictures that wait, by their capture times (oldest first), to take now: the newest, or the
-/// one before it when the two are a frame apart, so that each gets a frame of its own.
-fn choose(times: &[i64], step: i64) -> usize {
-    match times {
-        [.., before, last] if last - before >= step * 3 / 4 => times.len() - 2,
-        _ => times.len().saturating_sub(1),
-    }
+/// Which of the pictures that wait, by their capture times (oldest first), to take now: the newest, or the one
+/// before it, which leaves the newest for the next frame. `taken` is the time of the picture taken last.
+///
+/// Two that are a frame apart each get a frame of their own.
+///
+/// At 30 fps a source at twice the rate needs more. Taking the newest of its two pictures by turns advances one
+/// source picture, then three, when the recording looks at about the moment one arrives. So when three wait, the
+/// newest stays: two and two, whenever the recording looks. And two that are a frame apart only count when the
+/// picture taken before them was as far back, since two of 60 a second arrive that far apart under load.
+/// Not at 60 fps, where the source would have to run at 120: a 60 a second one then loses more pictures, and a
+/// 144 a second one gets 10 ms older (simulated, docs/research/frame-delivery.md).
+fn choose(taken: i64, times: &[i64], step: i64) -> usize {
+    let half_rate = step > SECOND / 45;
+    let older = match times {
+        // Not for a much faster source: the pool has no room for a picture that is kept back.
+        [.., first, _, last] if half_rate && last - first >= step * 5 / 8 => true,
+        [.., before, last] => last - before >= step * 3 / 4 && (!half_rate || last - taken >= step * 3 / 2),
+        _ => false,
+    };
+    times.len().saturating_sub(1 + usize::from(older))
 }
 
 /// Whether an area recording's display changed its size: the area keeps its pixels and may now show something else.
@@ -512,11 +529,65 @@ mod tests {
     #[test]
     fn pictures_that_arrive_in_pairs_each_get_a_frame() {
         let step = 16_666_667;
-        assert_eq!(choose(&[0], step), 0);
-        assert_eq!(choose(&[0, step], step), 0, "a slot apart: the older now, the newer next");
-        assert_eq!(choose(&[0, step, 2 * step], step), 1, "never more than one behind");
-        assert_eq!(choose(&[0, 6_900_000], step), 1, "a source faster than the recording: the newest");
-        assert_eq!(choose(&[0, step], 2 * step), 1, "60 pictures a second into 30 frames");
+        assert_eq!(choose(-step, &[0], step), 0);
+        assert_eq!(choose(-step, &[0, step], step), 0, "a slot apart: the older now, the newer next");
+        assert_eq!(choose(-step, &[0, step, 2 * step], step), 1, "never more than one behind");
+        assert_eq!(choose(-step, &[0, 6_900_000], step), 1, "a source faster than the recording: the newest");
+        assert_eq!(choose(-step, &[0, step], 2 * step), 1, "60 pictures a second into 30 frames");
+        // Two of those can still be nearly a frame apart; the picture taken before them says how fast the source is.
+        assert_eq!(choose(-step, &[0, 27_800_000], 2 * step), 1, "a late one, not a slow source");
+        assert_eq!(choose(-2 * step, &[0, 2 * step], 2 * step), 0, "30 pictures a second into 30 frames");
+        assert_eq!(choose(-step, &[0, 6_900_000, 13_900_000], step), 2, "at 60 fps, 144 a second: the newest");
+    }
+
+    /// Looks once per frame, from `phase` on, at a source with a picture every `every` ns that reaches the capture on
+    /// a 144 Hz grid, up to 5 ms late. Returns the numbers of the pictures taken and the greatest age of one, in ms.
+    fn sample(every: i64, fps: i64, phase: i64) -> (Vec<i64>, i64) {
+        let (step, grid) = (SECOND / fps, 6_944_444);
+        let arrival = |n: i64| (n * every + n * 7919 % 97 * 5_000_000 / 97 + grid - 1) / grid * grid;
+        let (mut waiting, mut taken, mut next, mut age) = (Vec::<(i64, i64)>::new(), 0, 0, 0);
+        let mut pictures = Vec::new();
+        for frame in 1..600 {
+            let now = frame * step + phase + frame * 104_729 % 89 * 2_000_000 / 89;
+            while arrival(next) <= now {
+                // The pool has four buffers, one of them holding the screen.
+                if waiting.len() < 3 {
+                    waiting.push((arrival(next), next));
+                }
+                next += 1;
+            }
+            if waiting.is_empty() {
+                continue;
+            }
+            let times: Vec<i64> = waiting.iter().map(|w| w.0).collect();
+            let skip = choose(taken, &times, step);
+            let (time, n) = waiting.drain(..=skip).next_back().expect("one is taken");
+            taken = time;
+            age = age.max((now - time) / 1_000_000);
+            pictures.push(n);
+        }
+        (pictures, age)
+    }
+
+    #[test]
+    fn a_60_a_second_source_in_a_30_fps_recording_advances_two_pictures_a_frame_from_any_phase() {
+        for phase in 0..67 {
+            let (pictures, age) = sample(16_666_667, 30, phase * 500_000);
+            let uneven = pictures.windows(2).filter(|p| p[1] - p[0] != 2).count();
+            assert!(uneven * 20 < pictures.len(), "phase {phase}: {uneven} of {} steps uneven", pictures.len());
+            assert!(age < 50, "phase {phase}: {age} ms old");
+        }
+    }
+
+    #[test]
+    fn a_source_at_or_below_the_recording_rate_keeps_every_picture_from_any_phase() {
+        for (every, fps) in [(33_333_333, 30), (40_000_000, 30), (41_666_667, 30), (33_333_333, 60)] {
+            for phase in 0..34 {
+                let (pictures, _) = sample(every, fps, phase * 500_000);
+                let lost = pictures.windows(2).map(|p| p[1] - p[0] - 1).sum::<i64>();
+                assert_eq!(lost, 0, "{every} at {fps}, phase {phase}");
+            }
+        }
     }
 
     #[test]

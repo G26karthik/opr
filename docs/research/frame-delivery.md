@@ -197,8 +197,61 @@ of a motion is held until two frame times have passed since that picture, plus u
 polling: about 35 ms at 60 fps and 69 ms at 30 fps, for one picture per stop. A camera at 30 a second may lose that
 one picture at most. Not changed.
 
+## 30 per second recordings of 60 per second motion (2026-12-24)
+
+The motion measure for this case (62 in the release candidate, 119.5 on v1) turned out to be chance, not a change
+in the code. Six interleaved runs of each of four builds (rc, v1's first fix, pairs, v1) spread from 19 to 234
+motion errors within one build; medians 57, 133, 92, 126, ranges overlapping. The pictures were not lost: the
+output advanced by one source picture, then three.
+
+**Mechanism** (trace of every waiting and chosen capture time, four runs): the recording looks once per 33.3 ms and
+took the newest of the two pictures that had come. Their capture times sit on the display's 144 Hz grid and the
+painter was irregular under load (capture minus paint 3 to 14 ms, p5 to p95), so whenever the look fell near an
+arrival, jitter decided which of the two was newest. Where it fell was set by chance at the start of a recording.
+
+**Change** (`capture::choose`, recordings below 45 fps only): when three pictures wait and span most of a frame, the
+newest stays for the next frame; and two that are a frame apart only both count when the picture before them was
+as far back. Replayed on the traces, motion errors came to 55, 49, 50 and 123 where the painter's own jitter alone
+gives 54, 25, 40 and 110. Unit tests simulate the arrivals from every phase. At 60 fps the selection is unchanged:
+the same rule there made a 144 per second source 10 ms older and lost more of a 60 per second one (simulated).
+
+**Seeing the measure** (`verify/motion.py`, planted 60 into 30 sequences): `motion_errors` is what a viewer sees, a
+step of motion that does not match the time it is shown for. It counts slips, alternating phase and wrong output
+times, and not a freeze followed by a jump (that is in `stale_repeats`). `indep.py` now also counts how many source
+pictures each output frame advances, from the picture numbers alone; "uneven" below is the advances other than two.
+
+Recorded, v1 (`05e3d35`) against the change, interleaved, AMD H.264, camera and speech, machine at 49 to 100 % load.
+Median (all runs). Presentation error is the median against the paint time, per run.
+
+| video60 at 30, painter at 56 to 60/s, 6 runs | before | after |
+|---|---|---|
+| motion errors | 214.5 (225, 138, 231, 204, 195, 265) | 47 (105, 40, 49, 75, 45, 29) |
+| uneven advances | 201.5 (208, 126, 221, 195, 188, 249) | 16.5 (71, 8, 13, 42, 16, 17) |
+| pictures shown | 538 (539, 536, 538, 536, 540, 539) | 538 (536, 539, 538, 536, 538, 538) |
+| classifier's lost | 4 (3, 10, 2, 5, 0, 7) | 9.5 (29, 5, 12, 13, 3, 7) |
+| repeats | 0 | 0 |
+| presentation error ms | 30 (32, 30, 31, 27, 23, 33) | 41 (35, 43, 42, 36, 45, 40) |
+
+The same pictures with the machine saturated, so that the painter managed only 42 to 55/s (an irregular source,
+4 runs): motion errors 313.5 (334, 366, 293, 266) / 255 (302, 254, 256, 129), shown 535 / 534.5, lost 11.5
+(11, 12, 37, 10) / 34 (38, 42, 30, 9). A 30 per second video at 30 (3 runs): lost 5 / 3, repeats 1 / 0, motion
+errors 217 (270, 217, 90) / 215 (58, 215, 222). Software encoder, 3 runs, saturated: lost 473 (329, 473, 516) /
+294 (294, 95, 484); too unstable to say anything about.
+
+SHA-256 of the presenters: v1 `c4915db9076e5f445ff431a0b46da25e4071a9807ded2b0099ebdb5d2528a38d`, the six-run "after"
+(without the 45 fps condition, the same selection at 30) `88e04c817c64c13c87c51e145b8c85b6a647422f23a3668540d0651a1155e796`,
+the other runs `dbe8e2bc2d52e831df99485b7f7b5c9593b0e569f7e9bc0cc1c0cbffbb1ebb27`.
+
+
+**Cost:** the chosen picture is one source picture older for part of the time: the screen is stamped about 10 ms
+later against the sound than before (median error of presentation times, below). The classifier's "lost" can rise,
+because a skipped picture that the painter had left up for 25 ms or more counts as lost although the output
+advances by two as it should; the number of different pictures shown did not change.
+
 ## What remains
 
+- At 60 fps, two pictures that arrive less than three quarters of a frame apart share a frame: the older one is
+  dropped (simulated with jittered arrivals; not traced in a recording, not changed).
 - The software encoder at 60 under load still loses about 5 to 8 % of full-motion pictures (above). Next: map the
   screen copy one tick after it was issued.
 - Screen frames are stamped about 20 ms (hardware) to 40 ms (software) after their pictures were painted. Capture
