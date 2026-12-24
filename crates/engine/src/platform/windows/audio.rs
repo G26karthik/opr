@@ -78,6 +78,10 @@ impl Capture {
     }
 
     fn start(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
+        #[cfg(test)]
+        if !crate::platform::real_devices() {
+            return Err(Error::DeviceLost(what));
+        }
         init_com();
         let fail = |e| to_error(e, what, "Opening the audio device");
         let enumerator = enumerator()?;

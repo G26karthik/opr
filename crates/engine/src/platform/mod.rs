@@ -229,6 +229,13 @@ mod test_devices;
 #[cfg(feature = "test-devices")]
 pub use test_devices::{cameras, microphones, open_camera, open_microphone, open_system_audio, screenshot};
 
+/// The tests may open the real microphone, system sound and display only where they are nobody's, on a CI machine, or
+/// when told to with `OPR_TEST_DEVICES=1`.
+#[cfg(test)]
+pub(crate) fn real_devices() -> bool {
+    ["GITHUB_ACTIONS", "OPR_TEST_DEVICES"].iter().any(|v| std::env::var_os(v).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

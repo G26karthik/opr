@@ -120,6 +120,10 @@ struct Capture {
 
 impl Capture {
     fn open(pick: Pick) -> Result<Self> {
+        #[cfg(test)]
+        if !crate::platform::real_devices() {
+            return Err(Error::DeviceLost(pick.what()));
+        }
         let queue = Arc::new(Mutex::new(Queue::default()));
         let (stop, stopped) = mpsc::channel();
         let (ready, started) = mpsc::channel();
@@ -250,12 +254,12 @@ mod tests {
         (begin, blocks, left)
     }
 
-    /// Needs a sound server whose default output may be played to, so it is opt-in:
-    /// `OPR_TEST_TONE=1`. Without a server it skips.
+    /// Needs a sound server whose default output may be played to, so it is opt-in: `OPR_TEST_DEVICES=1`. Without a
+    /// server it skips.
     #[test]
     fn system_audio_hears_the_tone_played_to_the_default_output() {
-        if std::env::var_os("OPR_TEST_TONE").is_none() {
-            return eprintln!("skipped: set OPR_TEST_TONE=1 to play a test tone");
+        if std::env::var_os("OPR_TEST_DEVICES").is_none() {
+            return eprintln!("skipped: set OPR_TEST_DEVICES=1 to play a test tone");
         }
         let mut input = match open_system_audio() {
             Err(Error::Unsupported(why)) => return eprintln!("skipped: {why}"),
@@ -294,7 +298,7 @@ mod tests {
             other => other.unwrap(),
         };
         assert!(list.iter().all(|d| !d.id.ends_with(MONITOR) && !d.name.is_empty()), "{list:?}");
-        if let Some(first) = list.first() {
+        if let Some(first) = list.first().filter(|_| crate::platform::real_devices()) {
             let mut mic = open_microphone(&first.id, false).unwrap();
             record(&mut *mic, 200);
         }
