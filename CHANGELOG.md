@@ -21,6 +21,8 @@ New and better:
 - Every recording that still needs repair is remembered, also after a second crash, a new recording or a new name; repair no
   longer cuts off footage after a damaged part; a failed final write still shows the files.
 - A graphics driver that hangs no longer ends the video: it goes on in a new file.
+- Windows: when the display's graphics chip cannot encode, or fails twice in quick succession, another chip's hardware
+  encoder takes over before the processor does (on a laptop with an NVIDIA chip beside the display's chip: NVENC).
 - Linux and macOS: a recording pauses when the computer sleeps, and a second copy of OPR does not start.
 - A still screen wakes the processor about 40 to 50 % less often on Windows.
 - Linux AppImage: about 0.2 MB smaller (the interface is compiled for size, recording is not).

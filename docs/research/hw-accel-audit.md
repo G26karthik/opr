@@ -53,8 +53,51 @@ item is a lead with a measurement to run first. "Found" = in the code, "document
     platforms would help small-file targets (patents and compatibility: docs/CODEC-PATENTS.md).
 
 ## Hybrid-GPU caveats
-- The Windows camera encoder and the AV1 probe use the first display adapter, not the recorded one.
+- The AV1 probe uses the first display adapter, not the recorded one; so does the camera file's first choice.
 - Linux takes the first render node that can encode but DMA-BUF modifiers from the first node with video processing.
 - NVENC always uses CUDA device 0.
 
 Not checked: every line of the larger files, the audio encoders and muxer, the software converter's SIMD.
+
+## Fallback to the other chip (2026-12-24)
+
+Laptop: Ryzen 9 8945HS, Radeon 780M drives the display, RTX 4060 has none. Probes used generated pictures only.
+
+| Encoder (1080p / 4K, D3D11 input, ms per picture, one run) | H.264 | AV1 |
+|---|---|---|
+| AMD Media Foundation | 2.9 / 10.3 | 4.8 / 17.9 |
+| NVIDIA Media Foundation | does not open (0x8000FFFF) | does not open |
+| NVIDIA NVENC through CUDA, no export needed | 4.2 / 15.2 | not tried |
+
+Decoded streams matched their sources (luma PSNR 27.0-27.2 dB for every encoder that opened, at QP 24).
+
+NVIDIA's transform opens only in a process that Optimus has put on the NVIDIA chip (`NvOptimusEnablement`, or
+`SHIM_MCCOMPAT` in the environment at start; setting it later does nothing). That moves the display output to the
+NVIDIA adapter in DXGI for the whole process, so it is not used. NVENC needs neither.
+
+Now: display adapter's Media Foundation encoder; then, per other chip, NVENC (NVIDIA) or Media Foundation, fed one
+NV12 readback of the picture composed on the display adapter; then the processor. A route that fails while recording
+may be tried once more; failing again within 30 s it is left out for 5 minutes.
+
+Flip-model harness (15 s, moving picture, synthetic camera and sound), 3 interleaved runs each, medians [range].
+The machine was busy with other work (processor 49-97 %, RTX 4060 up to 100 % from another program). "Lost" counts
+pictures lost without the output rate explaining it.
+
+| Route | fps | Lost | Stale repeats | Processor, % of a core | Private memory peak, MB |
+|---|---|---|---|---|---|
+| AMD (as before) | 30 | 12 [0-18] | 0 | 17 [17-22] | 191 [176-198] |
+| NVENC | 30 | 6 [2-8] | 0 | 20 [18-20] | 382 [380-383] |
+| software | 30 | 17 [4-19] | 0 | 125 [125-126] | 259 [257-262] |
+| AMD (as before) | 60 | 1 [1-5] | 0 [0-1] | 25 [24-27] | 197 [195-197] |
+| NVENC | 60 | 6 [0-17] | 0 | 25 [23-26] | 381 [381-383] |
+| software | 60 | 48 [17-64] | 0 [0-1] | 163 [156-200] | 397 [261-398] |
+
+The NVENC route costs about 190 MB more than the AMD one. To try next: an NVENC session on a Direct3D device
+instead of a CUDA context.
+
+GPU thread priority 7, alone or with a frame latency of 1, under a generated compute load on the 780M (60 fps, 4
+runs each): stale repeats 14 [7-17] without, 8.5 [5-19] with priority, 15 [7-27] with both; unexplained losses 10.5
+[8-11], 9 [8-16], 15 [13-18]. No clear gain, so neither is set.
+
+Not tried: a real driver stall (only an injected failure: the recording went AMD, AMD, NVENC, three files, no
+dropped frames), Intel graphics, a display on the NVIDIA chip, an external GPU, a remote session, 4K live.

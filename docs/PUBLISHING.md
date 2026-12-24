@@ -42,7 +42,7 @@ The engine uses only encoders it does not ship, except on Linux:
 
 | Download | H.264 encoder | Ships codec code? | Beta? |
 |---|---|---|---|
-| Windows x64 / ARM64 | Media Foundation (OS) | No | Yes |
+| Windows x64 / ARM64 | Media Foundation (OS); NVENC (system driver) as a fallback | No | Yes |
 | macOS x64 / ARM64 | VideoToolbox (OS) | No | Yes |
 | Linux x86_64 / ARM64 | VA-API or NVENC (system driver) when present; else OpenH264 loaded at run time (system library, or Cisco's binary downloaded by the user's choice) | No (no H.264 or AAC encoder in the binary) | Yes, from v0.1.2 |
 
