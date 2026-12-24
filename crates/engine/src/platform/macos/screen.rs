@@ -88,10 +88,26 @@ pub fn windows() -> Result<Vec<Window>> {
         .collect())
 }
 
-/// One frame of the display, as ScreenCaptureKit's screenshot manager needs macOS 14.
+/// An opaque copy of the display as it looks now.
 pub fn screenshot(display: &str) -> Result<Image> {
+    still(&Source::Display(display.into()))
+}
+
+/// One picture of the window alone, whatever covers it.
+pub fn window_picture(id: u64) -> Result<Image> {
+    still(&Source::Window(id))
+}
+
+// shortcut: the picker shows the first letter of the application instead; NSRunningApplication has the icon, to be
+// added with a Mac to look at it on.
+pub fn window_icon(_: u64) -> Option<Image> {
+    None
+}
+
+/// One frame of a stream, as ScreenCaptureKit's screenshot manager needs macOS 14.
+fn still(source: &Source) -> Result<Image> {
     let content = sck::content()?;
-    let target = Target::resolve(&Source::Display(display.into()), &content)?;
+    let target = Target::resolve(source, &content)?;
     let mut capture = SckCapture::open(&target, target.pixels, 30, false, false)?;
     let deadline = Instant::now() + SCREENSHOT_TIMEOUT;
     loop {

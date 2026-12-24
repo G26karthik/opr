@@ -15,6 +15,7 @@ use x11rb::{
     COPY_DEPTH_FROM_PARENT,
     protocol::{
         Event,
+        composite::{ConnectionExt as _, Redirect},
         xproto::{
             AtomEnum, ChangeGCAux, ChangeWindowAttributesAux, ConfigureWindowAux, CreateGCAux, CreateWindowAux,
             PropMode, Rectangle, WindowClass,
@@ -348,6 +349,36 @@ fn a_window_is_recorded_without_what_covers_it() {
     }
     x.destroy(above);
     x.destroy(win);
+}
+
+/// What the window picker shows: the window itself, and only while a compositing manager keeps its picture.
+#[test]
+fn a_window_picture_leaves_out_what_covers_the_window() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR pictured", rect(300, 200, 160, 120), BLUE);
+    assert!(matches!(window_picture(win), Err(Error::Unsupported(_))), "no compositing manager runs");
+    let manager = x.conn.intern_atom(false, b"_NET_WM_CM_S0").unwrap().reply().unwrap().atom;
+    x.conn.set_selection_owner(win, manager, x11rb::CURRENT_TIME).unwrap();
+    x.conn.composite_redirect_window(win, Redirect::AUTOMATIC).unwrap();
+    x.fill(win, rect(0, 0, 160, 120), GREEN);
+    let above = x.window("OPR above", rect(340, 230, 160, 120), RED);
+    let picture = window_picture(win).unwrap();
+    assert_eq!((picture.w, picture.h), (160, 120));
+    assert!(picture.data.chunks(4).all(|p| p == [BGR_GREEN[0], BGR_GREEN[1], BGR_GREEN[2], 255]));
+    x.destroy(above);
+    x.destroy(win);
+    assert!(window_picture(win).is_err());
+}
+
+#[test]
+fn the_icon_nearest_above_32_pixels_is_taken_and_nonsense_is_not() {
+    let icon = |side: u32, argb: u32| [vec![side, side], vec![argb; (side * side) as usize]].concat();
+    let sizes = [icon(16, 1), icon(128, 2), icon(48, 0x80ff_0000), icon(64, 3)].concat();
+    let best = best_icon(&sizes).unwrap();
+    assert_eq!((best.w, best.h, &best.data[..4]), (48, 48, &[0, 0, 128, 128][..]), "premultiplied BGRA");
+    assert_eq!(best_icon(&[icon(16, 1), icon(24, 1)].concat()).unwrap().w, 24);
+    assert_eq!(best_icon(&[icon(16, 1), vec![u32::MAX, u32::MAX, 7]].concat()).unwrap().w, 16);
+    assert!(best_icon(&[]).is_none() && best_icon(&[0, 0]).is_none() && best_icon(&[9, 9, 1]).is_none());
 }
 
 #[test]

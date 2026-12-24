@@ -125,6 +125,15 @@ pub fn screenshot(display: &str) -> Result<Image> {
     x11::screenshot(display)
 }
 
+/// Wayland lists no windows: its dialog has pictures of its own.
+pub fn window_picture(id: u64) -> Result<Image> {
+    if wayland() { Err(Error::SourceClosed) } else { x11::window_picture(id as u32) }
+}
+
+pub fn window_icon(id: u64) -> Option<Image> {
+    if wayland() { None } else { x11::window_icon(id as u32) }
+}
+
 enum Screen {
     X11(Box<x11::Capture>),
     Portal(portal::Capture),

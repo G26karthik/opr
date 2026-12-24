@@ -119,21 +119,47 @@ fn check_structure(src: &str, doc: &usvg::roxmltree::Document) -> Result<()> {
     Ok(())
 }
 
+/// Room around a shape with a shadow, as a fraction of the sprite's shorter side.
+const SHADOW_ROOM: f32 = 0.06;
+/// Opacity of the shadow right at the edge of the shape.
+const SHADOW: f32 = 0.5;
+
+/// The shape drawn a little smaller, so that a soft shadow, falling slightly downwards, has room around it within the
+/// same `w` x `h`: the mask of the shape and the opacity of the black under it.
+pub fn with_shadow(shape: &Shape, w: usize, h: usize) -> Result<(Vec<u8>, Vec<u8>)> {
+    let room = (SHADOW_ROOM * w.min(h) as f32).round() as usize;
+    if room < 2 {
+        return Ok((build(shape, w, h)?, Vec::new())); // a few pixels across: nothing would be seen of it
+    }
+    let (iw, ih) = (w - 2 * room, h - 2 * room);
+    let mut mask = vec![0; w * h];
+    for (y, row) in build(shape, iw, ih)?.chunks_exact(iw).enumerate() {
+        mask[(y + room) * w + room..][..iw].copy_from_slice(row);
+    }
+    let drop = room / 4;
+    let reach = (room - drop) as f32;
+    let dist = distance(w, h, FAR, |i| i >= drop * w && mask[i - drop * w] >= 128);
+    let shade = dist.into_iter().map(|d| (255.0 * SHADOW * (1.0 - d / reach).max(0.0).powi(2)).round() as u8).collect();
+    Ok((mask, shade))
+}
+
 /// Coverage of a border `width` pixels wide along the inside of the mask's edge.
 pub fn ring(mask: &[u8], w: usize, h: usize, width: f32) -> Vec<u8> {
-    let dist = distance_to_outside(mask, w, h);
+    // Everything beyond the picture counts as transparent.
+    let dist = distance(w, h, 0, |i| mask[i] < 128);
     mask.iter().zip(dist).map(|(&m, d)| (m as f32 * (width - d + 1.0).clamp(0.0, 1.0)).round() as u8).collect()
 }
 
-/// Euclidean distance from each pixel centre to the nearest pixel that is mostly transparent;
-/// everything beyond the picture counts as transparent.
-fn distance_to_outside(mask: &[u8], w: usize, h: usize) -> Vec<f32> {
-    const FAR: i32 = 1 << 26;
+const FAR: i32 = 1 << 26;
+
+/// Euclidean distance from each pixel centre to the nearest pixel that is a `target`. `beyond` is the squared distance
+/// of the pixels around the picture: 0 makes them targets, `FAR` does not.
+fn distance(w: usize, h: usize, beyond: i32, target: impl Fn(usize) -> bool) -> Vec<f32> {
     let (pw, ph) = (w + 2, h + 2);
-    let mut grid = vec![0i32; pw * ph];
+    let mut grid = vec![beyond; pw * ph];
     for y in 0..h {
         for x in 0..w {
-            grid[(y + 1) * pw + x + 1] = if mask[y * w + x] >= 128 { FAR } else { 0 };
+            grid[(y + 1) * pw + x + 1] = if target(y * w + x) { 0 } else { FAR };
         }
     }
     let mut line = Line::default();

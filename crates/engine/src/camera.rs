@@ -78,6 +78,8 @@ pub struct CameraLayout {
     pub pan: (f32, f32),
     pub mirror: bool,
     pub border: Option<Border>,
+    /// A soft shadow around the shape, which is drawn a little smaller to make room. Not with a `frame`.
+    pub shadow: bool,
     /// A PNG drawn over the camera. Its transparent outside also clips the camera, and the
     /// camera shows through its enclosed transparent areas.
     pub frame: Option<PathBuf>,
@@ -95,6 +97,7 @@ impl Default for CameraLayout {
             pan: (0.0, 0.0),
             mirror: true,
             border: None,
+            shadow: false,
             frame: None,
         }
     }
@@ -107,8 +110,8 @@ pub struct CameraRenderer {
     layout: Option<CameraLayout>,
     /// Sprite size in pixels.
     size: (usize, usize),
-    /// Mask of the shape with what it was drawn for. Moving, zooming or panning never touches it.
-    mask: Option<(Shape, (usize, usize), Vec<u8>)>,
+    /// Moving, zooming or panning never touches it.
+    mask: Option<Mask>,
     png: Option<(PathBuf, Png)>,
     look: Option<Look>,
     /// Where the camera shows: the shape, minus the outside of the frame.
@@ -122,6 +125,16 @@ pub struct CameraRenderer {
     scratch: Scratch,
     /// Temporal noise reduction of the camera picture; see [`denoise`].
     denoise: bool,
+}
+
+/// The mask of the shape, and what it was drawn for.
+struct Mask {
+    shape: Shape,
+    size: (usize, usize),
+    shadow: bool,
+    cover: Vec<u8>,
+    /// Opacity of the shadow under the camera; empty without one.
+    shade: Vec<u8>,
 }
 
 /// What `clip` and `over` are drawn for.
@@ -175,15 +188,17 @@ impl CameraRenderer {
         let size = ((h * layout.aspect).round().max(2.0) as usize, h as usize);
 
         // Everything that can fail happens before anything is replaced.
+        let shadow = layout.shadow && layout.frame.is_none();
         let mask = match &self.mask {
-            Some((shape, s, _)) if *shape == layout.shape && *s == size => None,
-            _ => Some(mask::build(&layout.shape, size.0, size.1)?),
+            Some(m) if m.shape == layout.shape && m.size == size && m.shadow == shadow => None,
+            _ if shadow => Some(mask::with_shadow(&layout.shape, size.0, size.1)?),
+            _ => Some((mask::build(&layout.shape, size.0, size.1)?, Vec::new())),
         };
         let reload = layout.frame.as_ref().filter(|p| self.png.as_ref().is_none_or(|(loaded, _)| loaded != *p));
         let png = reload.map(|p| Png::load(p).map(|png| (p.clone(), png))).transpose()?;
 
-        if let Some(mask) = mask {
-            self.mask = Some((layout.shape.clone(), size, mask));
+        if let Some((cover, shade)) = mask {
+            self.mask = Some(Mask { shape: layout.shape.clone(), size, shadow, cover, shade });
             self.look = None;
         }
         self.png = if layout.frame.is_none() { None } else { png.or(self.png.take()) };
@@ -199,7 +214,7 @@ impl CameraRenderer {
 
     fn build_look(&mut self, border: Option<&Border>) {
         let (w, h) = self.size;
-        let shape = &self.mask.as_ref().expect("set_layout builds the mask first").2;
+        let Mask { cover: shape, shade, .. } = self.mask.as_ref().expect("set_layout builds the mask first");
         self.over = border.map_or_else(Vec::new, |b| {
             let ring = mask::ring(shape, w, h, b.width * h as f32);
             ring.iter().flat_map(|&a| [mul255(b.rgb[2], a), mul255(b.rgb[1], a), mul255(b.rgb[0], a), a]).collect()
@@ -216,6 +231,16 @@ impl CameraRenderer {
                     let keep = 255 - s[3];
                     o.iter_mut().zip(s).for_each(|(o, s)| *o = s + mul255(*o, keep));
                 }
+            }
+        }
+        // The shadow lies under the camera and the border: it adds opacity but no light, so it goes into the alpha of
+        // `over`, and the camera's coverage makes up for what that takes away at the soft edge.
+        if !shade.is_empty() {
+            self.over.resize(w * h * 4, 0);
+            for ((o, c), &s) in self.over.as_chunks_mut::<4>().0.iter_mut().zip(&mut self.clip).zip(shade) {
+                let seen = mul255(255 - *c, s);
+                o[3] += mul255(seen, 255 - o[3]);
+                *c = (u32::from(*c) * 255 / u32::from(255 - seen)).min(255) as u8;
             }
         }
     }
@@ -852,11 +877,11 @@ mod tests {
     #[test]
     fn moving_resizing_aside_keeps_the_cached_mask() {
         let mut r = renderer(&base());
-        let before = r.mask.as_ref().unwrap().2.as_ptr();
+        let before = r.mask.as_ref().unwrap().cover.as_ptr();
         r.set_layout(&CameraLayout { center: (0.2, 0.3), zoom: 2.0, pan: (0.5, 0.0), mirror: true, ..base() }).unwrap();
-        assert_eq!(r.mask.as_ref().unwrap().2.as_ptr(), before);
+        assert_eq!(r.mask.as_ref().unwrap().cover.as_ptr(), before);
         r.set_layout(&CameraLayout { size: 0.4, ..base() }).unwrap();
-        assert_ne!(r.mask.as_ref().unwrap().2.as_ptr(), before);
+        assert_ne!(r.mask.as_ref().unwrap().cover.as_ptr(), before);
     }
 
     fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
@@ -898,6 +923,32 @@ mod tests {
         assert_eq!(pixel(&layer, 5, 5), [0; 4], "outside is clipped");
         assert_eq!(pixel(&layer, 45 + 7, 90), [0, 0, 255, 255], "the ring is drawn over the camera");
         assert_eq!(pixel(&layer, 90, 90), [255; 4], "the camera shows in the hole");
+    }
+
+    #[test]
+    fn a_shadow_darkens_around_the_shape_within_the_same_sprite_and_leaves_the_camera_alone() {
+        let data = [235u8, 128].repeat(64 * 36);
+        let camera = view(PixelFormat::Yuy2, (64, 36), &data);
+        let plain = CameraLayout { shape: Shape::Rect { radius: 0.0 }, size: 0.5, ..base() };
+        let without = renderer(&plain).render(&camera).unwrap();
+        let with = renderer(&CameraLayout { shadow: true, ..plain.clone() }).render(&camera).unwrap();
+        // 180 x 180 with 11 pixels of room.
+        assert_eq!((with.x, with.y, with.image.w, with.image.h), (without.x, without.y, 180, 180));
+        assert_eq!(pixel(&with, 90, 90), pixel(&without, 90, 90));
+        assert_eq!(pixel(&with, 11, 90)[3], 255, "the camera starts where its room ends");
+        let shade = |x, y| {
+            let [b, g, r, a] = pixel(&with, x, y);
+            assert_eq!([b, g, r], [0; 3], "a shadow has no light of its own");
+            a
+        };
+        assert!(shade(9, 90) > shade(5, 90) && shade(5, 90) > 0, "it fades outwards");
+        assert_eq!(shade(0, 0), 0, "nothing is cut off at the corner");
+        assert!(shade(90, 172) > shade(90, 7), "it falls downwards");
+        // A frame brings its own look.
+        let path = temp("opr-shadow.png", &png(1, 1, &[0, 0, 0, 0]));
+        let framed = renderer(&CameraLayout { shadow: true, frame: Some(path.clone()), ..plain });
+        assert!(framed.mask.unwrap().shade.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

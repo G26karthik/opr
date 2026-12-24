@@ -10,7 +10,7 @@ use std::{collections::HashMap, mem, ptr, slice};
 use windows::{
     Win32::{
         Devices::Display::*,
-        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::*,
@@ -167,6 +167,14 @@ pub fn window_picture(id: u64) -> Result<Image> {
     if unsafe { IsIconic(hwnd) }.as_bool() {
         return Err(Error::Unsupported("the window is minimised".into()));
     }
+    // A window that does not answer would hold this thread for as long.
+    if unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+        return Err(Error::Unsupported("the window does not answer".into()));
+    }
+    let mut affinity = 0;
+    if unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity != WDA_NONE.0 {
+        return Err(Error::Unsupported("the window does not allow pictures of it".into()));
+    }
     let frame = frame_bounds(hwnd).filter(|r| r.w > 0 && r.h > 0).ok_or(Error::SourceClosed)?;
     let mut outer = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|e| Error::platform("Capturing the window", e))?;
@@ -187,6 +195,32 @@ pub fn window_picture(id: u64) -> Result<Image> {
     }
     data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255); // GDI leaves alpha at zero
     Ok(Image { w, h, data })
+}
+
+/// The icon of the window, or of its class, as premultiplied BGRA; `None` if it has none or does not answer.
+pub fn window_icon(id: u64) -> Option<Image> {
+    const SIDE: u32 = 32;
+    let hwnd = HWND(id as _);
+    let ask = |kind: u32| {
+        let mut icon = 0;
+        let (kind, wait) = (WPARAM(kind as usize), SMTO_ABORTIFHUNG);
+        unsafe { SendMessageTimeoutW(hwnd, WM_GETICON, kind, LPARAM(0), wait, 100, Some(&mut icon)) };
+        Some(icon).filter(|&i| i != 0)
+    };
+    let class = |index| Some(unsafe { GetClassLongPtrW(hwnd, index) }).filter(|&i| i != 0);
+    let icon =
+        ask(ICON_BIG).or_else(|| class(GCLP_HICON)).or_else(|| ask(ICON_SMALL2)).or_else(|| class(GCLP_HICONSM))?;
+    let mut copy = Dib::new(SIDE, SIDE).ok()?;
+    let side = SIDE as i32;
+    unsafe { DrawIconEx(copy.dc, 0, 0, HICON(icon as _), side, side, 0, None, DI_NORMAL) }.ok()?;
+    let _ = unsafe { GdiFlush() };
+    let mut data = copy.pixels().to_vec();
+    let pixels = data.as_chunks_mut::<4>().0;
+    // Old icons have a mask instead of an alpha channel.
+    if pixels.iter().all(|p| p[3] == 0) {
+        pixels.iter_mut().filter(|p| p[..3] != [0; 3]).for_each(|p| p[3] = 255);
+    }
+    Some(Image { w: SIDE, h: SIDE, data })
 }
 
 /// A top-down 32-bit bitmap in memory, for GDI to draw into and for the layered window to show.
@@ -378,6 +412,7 @@ fn description(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::LRESULT;
 
     #[test]
     fn primary_display_is_first_and_in_physical_pixels() {
@@ -409,6 +444,34 @@ mod tests {
         let moved = source_rect(&Source::Region(display.id.clone(), r)).unwrap();
         assert_eq!((moved.x, moved.y, moved.w, moved.h), (display.rect.x + 10, display.rect.y + 20, 30, 40));
         assert_eq!(source_rect(&Source::Window(0xDEAD_BEEF)), None);
+    }
+
+    #[test]
+    fn a_window_has_its_icon_and_one_that_refuses_pictures_gives_none() {
+        // A window of this test that is never shown.
+        let icon = unsafe { LoadIconW(None, IDI_INFORMATION) }.unwrap();
+        let (class, zero) = (w!("OPR icon test"), Default::default());
+        let window = unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpszClassName: class,
+                lpfnWndProc: Some(answer),
+                hIcon: icon,
+                ..Default::default()
+            });
+            CreateWindowExW(zero, class, w!("icon"), WS_POPUP, 0, 0, 64, 48, None, None, None, None).unwrap()
+        };
+        unsafe extern "system" fn answer(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let id = window.0 as u64;
+        let picture = window_icon(id).unwrap();
+        let alpha = |x: usize, y: usize| picture.data[(y * 32 + x) * 4 + 3];
+        assert_eq!((picture.w, picture.h, alpha(0, 0), alpha(16, 16) > 250), (32, 32, 0, true), "a round sign");
+        assert!(window_icon(0xDEAD_BEEF).is_none());
+
+        unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) }.unwrap();
+        assert!(matches!(window_picture(id), Err(Error::Unsupported(_))));
+        unsafe { DestroyWindow(window) }.unwrap();
     }
 
     #[test]

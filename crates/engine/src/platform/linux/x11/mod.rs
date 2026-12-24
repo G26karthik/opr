@@ -20,6 +20,7 @@ use x11rb::{
     atom_manager,
     connection::Connection,
     protocol::{
+        composite::ConnectionExt as _,
         randr::ConnectionExt as _,
         xproto::{AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState},
     },
@@ -29,6 +30,8 @@ use x11rb::{
 atom_manager! {
     Atoms: AtomsCookie {
         _NET_CLIENT_LIST,
+        _NET_WM_CM_S0,
+        _NET_WM_ICON,
         _NET_WM_NAME,
         _NET_WM_PID,
         _NET_WM_WINDOW_TYPE,
@@ -158,6 +161,63 @@ fn text(conn: &RustConnection, window: u32, property: u32, kind: u32) -> Result<
     Ok(reply.reply().ok().filter(|r| !r.value.is_empty()).map(|r| String::from_utf8_lossy(&r.value).into_owned()))
 }
 
+/// One picture of the window alone, whatever covers it. Only under a compositing manager, which every current desktop
+/// has: without one the server keeps no picture of a window, and asking for one makes the window draw itself anew.
+pub fn window_picture(id: u32) -> Result<Image> {
+    let (conn, _) = connect()?;
+    let manager = Atoms::new(&conn).map_err(fail)?.reply().map_err(fail)?._NET_WM_CM_S0;
+    if conn.get_selection_owner(manager).map_err(fail)?.reply().map_err(fail)?.owner == x11rb::NONE {
+        return Err(Error::Unsupported("there is no compositing manager".into()));
+    }
+    let closed = |_| Error::SourceClosed;
+    conn.composite_query_version(0, 4).map_err(fail)?.reply().map_err(fail)?;
+    let window = conn.get_geometry(id).map_err(fail)?.reply().map_err(closed)?;
+    let pixmap = conn.generate_id().map_err(fail)?;
+    conn.composite_name_window_pixmap(id, pixmap).map_err(fail)?.check().map_err(closed)?;
+    let (border, w, h) = (window.border_width as i16, window.width, window.height);
+    // The connection ends here, and the pixmap with it.
+    let picture = conn.get_image(ImageFormat::Z_PIXMAP, pixmap, border, border, w, h, !0).map_err(fail)?.reply();
+    opaque(picture.map_err(closed)?.data, w.into(), h.into())
+}
+
+/// The window's icon as premultiplied BGRA: the smallest that is at least 32 pixels wide, else the largest.
+pub fn window_icon(id: u32) -> Option<Image> {
+    let (conn, _) = connect().ok()?;
+    let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
+    let sizes = conn.get_property(false, id, atoms._NET_WM_ICON, AtomEnum::CARDINAL, 0, 1 << 20).ok()?.reply().ok()?;
+    best_icon(&sizes.value32()?.collect::<Vec<_>>())
+}
+
+/// `_NET_WM_ICON`: width, height and that many ARGB pixels, then the next size.
+fn best_icon(mut sizes: &[u32]) -> Option<Image> {
+    let mut best: Option<(u32, u32, &[u32])> = None;
+    while let &[w, h, ref rest @ ..] = sizes {
+        let len = (w as usize).checked_mul(h as usize).filter(|&n| n > 0 && n <= rest.len());
+        let Some(len) = len else { break }; // cut off, or not an icon
+        let better = |b: u32| if b < 32 { w > b } else { (32..b).contains(&w) };
+        if best.is_none_or(|(b, ..)| better(b)) {
+            best = Some((w, h, &rest[..len]));
+        }
+        sizes = &rest[len..];
+    }
+    let (w, h, pixels) = best?;
+    let premultiplied = |p: &u32| {
+        let [b, g, r, a] = p.to_le_bytes();
+        let times = |c: u8| (u32::from(c) * u32::from(a) / 255) as u8;
+        [times(b), times(g), times(r), a]
+    };
+    Some(Image { w, h, data: pixels.iter().flat_map(premultiplied).collect() })
+}
+
+/// What the server sent for a picture of 32 bits a pixel, with its unused byte as full opacity.
+fn opaque(mut data: Vec<u8>, w: u32, h: u32) -> Result<Image> {
+    if data.len() != w as usize * h as usize * 4 {
+        return Err(Error::Unsupported("the X screen is not 32 bits per pixel".into()));
+    }
+    data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    Ok(Image { w, h, data })
+}
+
 /// An opaque copy of a display, for the region selector.
 pub fn screenshot(display: &str) -> Result<Image> {
     let (conn, root) = connect()?;
@@ -168,7 +228,5 @@ pub fn screenshot(display: &str) -> Result<Image> {
         .map_err(fail)?
         .reply()
         .map_err(fail)?;
-    let mut data = reply.data;
-    data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-    Ok(Image { w: rect.w, h: rect.h, data })
+    opaque(reply.data, rect.w, rect.h)
 }
