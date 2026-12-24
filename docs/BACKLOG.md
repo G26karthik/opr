@@ -321,6 +321,7 @@ Release candidate (2026-12-23): draft PR #7 dev -> main, candidate commit b0f204
 - Hardware: the presenter workflow ran in a release-equivalent build with the test-devices feature (synthetic camera,
   microphone and system sound; section 8). Not run: real cameras or microphones, macOS packages on a Mac, Linux
   packages on real hardware or Wayland, Windows on ARM.
+
 v0.1.3 (tag 3cd2046) stays as it is. The next candidate is v0.1.4 from dev when a coherent set is done; CHANGELOG.md
 "Unreleased" lists what dev has over v0.1.3. No merge, tag
 or publication without the owner's approval.
