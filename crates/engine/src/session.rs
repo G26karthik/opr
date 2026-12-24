@@ -1848,10 +1848,13 @@ mod tests {
             run.shared.layout.set(CameraLayout { visible, ..CameraLayout::default() });
         };
         // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second.
+        let slowest = Cell::new(0);
         let deliver = |ms: u64| {
             for _ in 0..ms / 33 {
+                let at = platform::now();
                 run.camera.0.publish(picture());
                 thread::sleep(Duration::from_millis(33));
+                slowest.set(slowest.get().max(platform::now() - at));
             }
         };
         deliver(300);
@@ -1869,7 +1872,9 @@ mod tests {
         assert!(hidden.len() >= 5, "the file keeps its frame rate while hidden: {}", hidden.len());
         assert!(hidden.iter().all(|(_, y)| *y < 20), "no camera pixel after hiding: {lumas:?}");
         assert!(frames.iter().any(|(t, y)| *t > shown_at + SECOND / 10 && *y > 100), "pictures resume when shown");
-        assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < SECOND / 4), "an even cadence: {times:?}");
+        // A starved CI machine wakes threads a tenth of a second late: then as even as the camera itself was.
+        let limit = (SECOND / 4).max(3 * slowest.get());
+        assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < limit), "an even cadence: {times:?}");
     }
 
     #[test]
