@@ -21,7 +21,7 @@
   <a href="https://g26karthik.github.io/opr/#film"><img src="docs/media/film.jpg" width="830" alt="A frame of the OPR film: a thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142. Click to watch the film"></a>
 </p>
 
-Screen recorders got heavy. This is what you download on Windows, drawn to scale: one pixel is one megabyte.
+Screen recorders got heavy. This is what you download on Windows, in megabytes, drawn to scale:
 
 <p align="center">
   <picture>
@@ -50,11 +50,11 @@ This page describes version 1.2.0. Checksums, libraries for Linux and updating: 
 ## What you can do with it
 
 <p align="center">
-  <img src="docs/media/ui/1.2-windows.png" width="270" alt="Choosing a window: a card with a picture for each open window">
+  <img src="docs/media/ui/1.2-windows.png" width="262" alt="Choosing a window: a card with a picture for each open window">
   &nbsp;
-  <img src="docs/media/ui/1.2-camera.png" width="270" alt="The camera picture in the corner of the preview, with its shapes, size, border and shadow">
+  <img src="docs/media/ui/1.2-camera.png" width="262" alt="The camera picture in the corner of the preview, with its shapes, size, border and shadow">
   &nbsp;
-  <img src="docs/media/ui/1.2-cut.png" width="270" alt="A finished recording with two handles that mark what to keep">
+  <img src="docs/media/ui/1.2-cut.png" width="262" alt="A finished recording with two handles that mark what to keep">
 </p>
 
 **Record one window and leave the rest out.** Pick it from pictures of your open windows. Whatever pops up in front of it stays out of the video. Or take the whole screen, or draw an area.
