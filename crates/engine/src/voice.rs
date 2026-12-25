@@ -1,6 +1,6 @@
 //! Brings a voice to one level, whatever the microphone delivers: a laptop's microphone is often 20 dB too quiet, and a
-//! headset close to the mouth too loud. The correction follows the loudness of the speech over seconds, so it changes
-//! the volume, not the way somebody speaks, and it does not lift a silent room.
+//! headset close to the mouth too loud. The correction follows the loudness of the speech from phrase to phrase, so it
+//! changes the volume, not the way somebody speaks, and it does not lift a silent room.
 
 use crate::{
     Result,
@@ -21,11 +21,14 @@ const ABOVE: f32 = 10.0;
 const FAINTEST: f32 = -65.0;
 /// Below this no microphone is on, dB.
 const SILENCE: f32 = -95.0;
-/// Seconds of speech that the level is an average of, and those needed for a first judgement.
-const MEMORY: f32 = 6.0;
+/// Seconds that count as one moment: longer than a syllable, shorter than a phrase.
+const MOMENT: f32 = 0.2;
+/// Seconds of speech that the level is an average of, those when it rises, and those needed for a first judgement.
+const MEMORY: f32 = 1.0;
+const RISE: f32 = 0.3;
 const FIRST: f32 = 0.25;
 /// How fast the correction changes, dB per second.
-const UP: f32 = 8.0;
+const UP: f32 = 12.0;
 const DOWN: f32 = 30.0;
 /// Peaks are kept below this, so that the limiter behind it has next to nothing to do.
 const PEAK: f32 = 0.9;
@@ -45,7 +48,10 @@ fn db(power: f32) -> f32 {
 /// first word the right volume.
 #[derive(Debug)]
 pub struct Voice {
-    /// Mean power of the speech, and the seconds it is taken from (at most `MEMORY`).
+    /// Power of this moment.
+    moment: f32,
+    /// Level of the speech, dB, and the seconds it is taken from (at most `MEMORY`). An average of dB, not of power: there a
+    /// loud word outweighs a hundred quiet ones, and the phrase after it would stay as quiet as it is.
     speech: f32,
     heard: f32,
     /// The least power of this second so far and of the one before: speech has gaps, the noise of a room has none.
@@ -64,7 +70,16 @@ pub type SharedVoice = Arc<Mutex<Voice>>;
 
 impl Default for Voice {
     fn default() -> Self {
-        Self { speech: 0.0, heard: 0.0, least: [f32::MAX; 2], second: 0.0, room: f32::MAX, gain: 0.0, last: 1.0 }
+        Self {
+            moment: 0.0,
+            speech: 0.0,
+            heard: 0.0,
+            least: [f32::MAX; 2],
+            second: 0.0,
+            room: f32::MAX,
+            gain: 0.0,
+            last: 1.0,
+        }
     }
 }
 
@@ -81,9 +96,11 @@ impl Voice {
         self.least[0] = self.least[0].min(now);
         let quietest = self.least[0].min(self.least[1]);
         self.room = quietest.min(self.room * power(2.0 * seconds));
+        self.moment += (now - self.moment) * (seconds / MOMENT);
         if now > power(FAINTEST).max(quietest * power(ABOVE)) {
             self.heard = (self.heard + seconds).min(MEMORY);
-            self.speech += (now - self.speech) * (seconds / self.heard);
+            let off = db(self.moment) - self.speech;
+            self.speech += off * (seconds / if off > 0.0 { self.heard.min(RISE) } else { self.heard });
         }
     }
 
@@ -92,7 +109,7 @@ impl Voice {
         if self.heard < FIRST {
             return self.gain;
         }
-        let gain = (TARGET - db(self.speech)).clamp(LEAST, MOST);
+        let gain = (TARGET - self.speech).clamp(LEAST, MOST);
         gain.min((QUIET - db(self.room)).max(0.0))
     }
 
@@ -211,6 +228,19 @@ mod tests {
         let mut first = talk(1, -40.0, -75.0);
         voice.level(&mut first);
         assert!((heard(&first, 1).0 - TARGET).abs() < 3.0, "{:?}", heard(&first, 1));
+    }
+
+    /// The loud words once ruled the average for many seconds: the quiet ones after them came out 6 dB lower than without
+    /// any correction.
+    #[test]
+    fn a_quiet_phrase_after_a_loud_one_is_lifted() {
+        let mut voice = Voice::default();
+        voice.level(&mut talk(8, -10.0, -75.0));
+        let mut phrase = talk(4, -34.0, -75.0);
+        voice.level(&mut phrase);
+        let (first, then) = (heard(&phrase[..2 * CHANNELS * RATE as usize], 2).0, heard(&phrase, 2).0);
+        assert!(first > -34.0, "its first two seconds come out at {first} dB");
+        assert!((then - TARGET).abs() < 4.0, "the next two at {then} dB");
     }
 
     #[test]
