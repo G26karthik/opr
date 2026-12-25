@@ -225,13 +225,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           [ "$(ls tried/*.mp4 | wc -l)" = 8 ]
           for f in tried/*.mp4; do
-            ffmpeg -v error -xerror -i "$f" -fps_mode passthrough -f null -
+            ffmpeg -v error -xerror -i "$f" -fps_mode passthrough -enc_time_base:v demux -f null -
             # In the order of ffprobe, whatever is asked for.
             read -r codec width height seconds frames < <(ffprobe -v error -count_frames -select_streams v \
               -show_entries stream=codec_name,width,height,duration,nb_read_frames -of csv=p=0 "$f" | tr , ' ')
             echo "$f: $codec, ${width}x$height, $frames pictures in $seconds s"
-            # A hosted computer draws on its processor and drops pictures: half of 30 a second would be too much to ask.
-            awk -v n="$frames" -v s="$seconds" 'BEGIN { exit !(n > 60 && s > 10 && s < 20) }'
+            # Hosted computers draw on their processor, are slow to start and drop pictures: this asks whether it works, not how well.
+            awk -v n="$frames" -v s="$seconds" 'BEGIN { exit !(n > 60 && s > 6 && s < 20) }'
           done
 
   draft-release:

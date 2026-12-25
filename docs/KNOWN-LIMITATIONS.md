@@ -9,7 +9,7 @@
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
 - Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
-- X11: a window is recorded alone, without the menus, dialogs and tooltips that are windows of their own. Record the display or an area to have them. It needs the COMPOSITE extension, which every current X server has.
+- A window is recorded alone, without the menus, dialogs and tooltips that are windows of their own (tested on X11, expected on Windows). Record the display or an area to have them. On X11 it needs the COMPOSITE extension, which every current X server has.
 - After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
 - A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
 - Window picker: on macOS the cards show the first letter of the application in place of its icon. A window that is minimised, does not answer or refuses pictures has no picture, on X11 neither has any window without a compositing manager (current desktops have one). Wayland keeps the desktop's own dialog.
@@ -20,7 +20,7 @@
 - Linux sound is Opus (system libopus; without it the recording has no sound). Tested 2026-12: Opus in MP4 decodes in Windows 11 Media Foundation (the latest run a Linux recording, 2026-12-23), in Edge, in macOS 26.7 AVFoundation (read to PCM on a CI runner with no audio device, not listened to) and in ffmpeg. Not tested: Windows 10, QuickTime or Safari playback, Firefox, VLC, mpv, phones. The published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
-- Windows on ARM was built but never run. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
+- Windows on ARM: the package starts and records on a hosted computer; it was never run on a real one. Windows 10 and macOS 13 and 14 were never tried. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Features new since 0.1.2
@@ -39,8 +39,8 @@ These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)
 - The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut took 0.4 to 2.4 seconds on the laptop,
   because everything from the last key frame up to the cut is decoded. The picture ends at the chosen end, the sound up to about 43 ms (two
   audio packets) before it, and it can begin up to 21 ms after the picture. The file holds no video or sound from before its start.
-- "Even out my voice" follows the voice within about a second. Music played into the microphone changes in volume, and a room as loud as -50 dB
-  is not lifted, so a quiet voice in it stays quiet. It is off by default.
+- "Even out my voice" follows the voice within about a second. Music played into the microphone changes in volume, and room noise
+  is never turned up past -50 dB, so a quiet voice in a loud room stays quiet. It is off by default.
 - Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting

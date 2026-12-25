@@ -32,7 +32,7 @@ def values(rel):
         v[key], v[key + "_mb"] = url, f"{size / 1e6:.1f}"
     v["sums"] = f"https://github.com/{REPO}/releases/download/v{rel['version']}/SHA256SUMS"
     v["measured"] = fill((HERE / "measured.html").read_text(encoding="utf-8"), v)
-    v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which comes out on 28 December 2026. Today\'s download is {rel["version"]}, which doesn\'t have the new cutting page and "Even out my voice" yet.</p>' if older else ""
+    v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which isn\'t out yet. Today\'s download is {rel["version"]}: it cuts at key frames instead of the exact frame, and it has no "Even out my voice".</p>' if older else ""
     return v
 
 

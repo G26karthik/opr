@@ -10,7 +10,7 @@ description: Keep mail, chats and notifications out of a screen recording. How t
 <p>A quick test for any program: start recording a window, drag your file manager across it, stop, and look.</p>
 <h2>With OPR</h2>
 <ol><li>Click <b>Window</b>. OPR shows a picture of every open window.</li><li>Click the one you want.</li><li>Press the red button, or Ctrl+Alt+R.</li></ol>
-<p>OPR takes the picture of the window, so popups in front of it stay out. Two things to know. Menus and dialogs that are windows of their own stay out as well on Linux with X11; record the area when you need them. And on Wayland, your desktop asks which window to share, OPR can't.</p>
+<p>OPR takes the picture of the window, so popups in front of it stay out. Two things to know. Menus, tooltips and dialogs are often small windows of their own, and then they're missing from the picture too. If you need them, record the area. And on Wayland OPR can't show you the windows: your desktop asks which one to share.</p>
 <h2>With OBS Studio</h2>
 <p>Add a <b>Window Capture</b> source instead of Display Capture. On Windows, choose the capture method "Windows 10 (1903 and up)" if the picture stays black. If the window is smaller than your canvas, right-click the source and pick Transform, Fit to screen.</p>
 <h2>With what you already have</h2>
