@@ -1,7 +1,7 @@
 # Benchmarks
 
-Measured on 13 December 2026 on one Windows laptop, and [on 25 December](#without-a-graphics-chip-against-obs-25-december-2026) on hosted computers without a graphics chip (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
-Linux. All 158 runs are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
+Measured on 13 December 2026 on one Windows laptop (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)), and [on 25 December](#without-a-graphics-chip-against-obs-25-december-2026) with 1.2.0 on hosted computers without a graphics chip. They say nothing about other graphics cards, macOS or
+Linux. All 158 runs of 13 December are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
 
 ## Method
@@ -193,7 +193,7 @@ Windows encoder at Automatic, OBS Studio 33.0.3 with x264 at CRF 23 veryfast, an
 The same comparison on a second, slower hosted computer ([hosted_raw_2.csv](../crates/bench/results/hosted_raw_2.csv)): files 43 % smaller, sharpness
 within 0.001 of OBS or better, processor 23 to 42 % against 345 to 359 %, memory 166 to 172 MB against 430 MB.
 
-**This version against 1.1.0.** In the runs above 1.1.0 seemed to need 5 % of a thread less on still scenes, but it always ran after OPR and the
+**1.2.0 against 1.1.0** (a build from before its last two fixes: a very short pause, and the levelling of the voice). In the runs above 1.1.0 seemed to need 5 % of a thread less on still scenes, but it always ran after OPR and the
 new version after OBS. Taking turns alone, eight times on three scenes ([hosted_pair_raw.csv](../crates/bench/results/hosted_pair_raw.csv)), they are
 the same: processor 19, 27 and 44 % against 20, 29 and 43 %, memory 167 to 169 MB for both, file sizes within 0.5 %. On the laptop of this page, five
 alternating runs of the engine alone gave the same answer with the hardware encoder at 30 and 60 frames per second and with the software one.
@@ -229,7 +229,7 @@ Medians, `dev` / v0.1.2:
 
 ## Not measured
 
-Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
+OPR 1.2.0 against OBS on a computer with a graphics chip (the laptop's figures are from before 0.1.2), Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
 recordings of the competitors, and any recorder on macOS. On Linux there is only a check that recording keeps up:
 see [PROGRESS](PROGRESS.md).
 

@@ -1,6 +1,6 @@
 # Install and first start
 
-Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.1.1 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
+Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.2.0 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.

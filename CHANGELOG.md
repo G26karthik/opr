@@ -3,15 +3,15 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## 1.2.0 (release candidate, not published)
+## 1.2.0 (2026-12-28)
 
-- "Even out my voice" (Settings, Sound; off until you turn it on): a quiet microphone is made louder and a loud one softer, slowly, and the noise of the room is
-  not lifted. The level meter already learns the voice before a recording starts.
-- The page of a finished recording shows the recording itself, not the last preview.
+- Cut starts at exactly the time you ask for (H.264; on Linux with Cisco's OpenH264). Before, it moved to the next key frame, on a still screen
+  up to half a minute later. Every frame after the start is the recorded one, bit for bit, and still nothing from before the cut is in the
+  file. An AV1 recording can only be cut at key frames, and the page now says so before you save.
 - Cut shows what it does: two handles on the length of the recording, and the picture at the one you move. The times can still be typed.
-- Cut starts at exactly the time you ask for (H.264). Before, it moved to the next key frame, on a still screen up to half a minute later.
-  Every frame after the start is the recorded one, bit for bit, and still nothing from before the cut is in the file. An AV1 recording can
-  only be cut at key frames, and the page now says so before you save.
+- The page of a finished recording shows the recording itself, not the last preview.
+- "Even out my voice" (Settings, Sound; off until you turn it on): quiet speech is made louder and loud speech softer, from phrase to phrase,
+  and the noise of the room is not lifted. The level meter already learns the voice before a recording starts.
 - Fixed: after a very short pause the first frame could come too early.
 - Linux without a hardware encoder: recordings are 12 to 28 % smaller at the same quality.
 

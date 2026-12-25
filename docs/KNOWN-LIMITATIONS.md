@@ -34,17 +34,21 @@ These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)
 - The redesigned window was checked on Windows 11 only.
 - A cut of an AV1 recording starts at the first key frame after the chosen time (5, 10 or 20 seconds apart while the picture changes, about
   31 seconds on a still screen). The page says so before the cut and the result says where. On Linux an exact cut needs Cisco's OpenH264 to
-  decode, also where a graphics chip records; OPR offers it in Settings. Recordings that OpenH264 itself made before this version can only be
+  decode, also where a graphics chip records; OPR offers it in Settings. Recordings that OpenH264 itself made before 1.2.0 can only be
   cut at key frames.
-- The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut takes 0.4 to 2.4 seconds,
+- The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut took 0.4 to 2.4 seconds on the laptop,
   because everything from the last key frame up to the cut is decoded. The picture ends at the chosen end, the sound up to about 43 ms (two
   audio packets) before it, and it can begin up to 21 ms after the picture. The file holds no video or sound from before its start.
-- "Even out my voice" follows speech over seconds. Music played into the microphone changes in volume. It is off by default: it has
-  been judged with a synthesised voice only.
+- "Even out my voice" follows the voice within about a second. Music played into the microphone changes in volume, and a room as loud as -50 dB
+  is not lifted, so a quiet voice in it stays quiet. It is off by default.
 - Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting
 
+- **Quiet words sound thin, muffled or are missing (Windows).** Many laptops send the microphone through the maker's own noise suppression before
+  any program gets the sound, and it takes quiet speech for noise. OPR records what arrives; it has no noise suppression of its own (checked: with
+  the same sound going in, words at -40 dB come out at -40 dB, and what carries speech, up to 8 kHz, changes by at most 0.5 dB). Turn the effects off in Windows:
+  Settings > System > Sound, choose the microphone, **Audio enhancements: Off**, and compare. Some makers have their own switch in their own app.
 - **The AppImage does not start.** Check that `libpipewire-0.3`, `libasound` and `fontconfig` are installed. Without FUSE, run
   `./OPR-...AppImage --appimage-extract-and-run`.
 - **Linux: "cannot record" without a graphics-card encoder.** OPR needs OpenH264; accept the download in the app or install the system's `libopenh264` (2.6 or later).

@@ -1,7 +1,7 @@
 # Publishing OPR: checks, codec terms and releases
 
-Status on 2026-12-25: 1.1.1 (tag `v1.1.1`) is the latest stable release, with eight files: Windows zips, macOS disk images, Linux
-AppImages and Linux `.tar.xz` archives. The stable ones before it are 1.1.0 and 1.0.0. Published before it, as pre-releases: v0.1.0 (Windows and macOS only) and v0.1.2 (the first
+Status on 2026-12-28: 1.2.0 (tag `v1.2.0`) is the latest stable release, with eight files: Windows zips, macOS disk images, Linux
+AppImages and Linux `.tar.xz` archives. The stable ones before it are 1.1.1, 1.1.0 and 1.0.0. Published before it, as pre-releases: v0.1.0 (Windows and macOS only) and v0.1.2 (the first
 with Linux files; owner decision, section 4). Never published: v0.1.1 (draft deleted 2026-12-19, tag kept), v0.1.3 (stays an
 unpublished draft) and 0.1.4 (skipped, no tag).
 

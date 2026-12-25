@@ -366,6 +366,17 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
 
+## Session 2026-12-25 (evening: speech after the owner's test of 1.2.0-rc.1)
+- Two real recordings had quiet words that were thin, muffled or gone. With the levelling off as well as on, the pauses between words are digital
+  silence, nothing lies above 9 kHz, and quiet words keep their 80 to 300 Hz while everything above 1 kHz is 50 to 60 dB lower: the work of a noise
+  suppressor. The laptop's microphone has the maker's effects in Windows' default mode; OPR has no gate and no filter.
+- OPR's own path, same sound in and out (100 ppm clock drift, jittering stamps, mixer, AAC at 96 and 128 kbit/s): phrases from -14 to -40 dB keep their
+  level within 0.2 dB and every band up to 8 kHz within 0.5 dB; the noise of the room (-68 dB) is still there in the pauses.
+- One fault was OPR's: the levelling averaged the power of the last six seconds of speech, where one loud word outweighs a hundred quiet ones. A
+  phrase at -34 dB after loud ones came out at -40, so quieter than without levelling. It now averages dB over about a second, faster upwards, as
+  WebRTC's gain control does: the same phrase comes out at -25, the next at -20. `voice::tests::a_quiet_phrase_after_a_loud_one_is_lifted`.
+- Not done: raw capture (see BACKLOG), any noise suppression or gain by default.
+
 ## Session 2026-12-25 (after 1.1.0, branch `v1x-engineering`)
 - Exact cuts without an encoder: every H.264 decoder reconstructs the same pixels, so the picture at the cut is decoded and stored again, and
   the slice headers after it are written anew for the new frame numbers and references. `mp4/splice.rs`; replaces `smart-cut-wip`, which
