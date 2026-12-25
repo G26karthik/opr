@@ -122,7 +122,7 @@ jobs:
           New-Item -ItemType Directory D:\obs-out -Force | Out-Null
           Push-Location crates/bench/scripts
           python -c "from live_obs import Obs; from pathlib import Path; Obs('default', r'D:\live', tray=False).prepare(Path(r'D:\obs-out'), 30)"
-          python footprint.py D:\results\footprint.csv "OPR=$((Get-ChildItem D:\package -Recurse -Filter opr.exe).DirectoryName)|opr.exe|" "OBS=D:\live\obs|bin\64bit\obs64.exe|--disable-shutdown-check --disable-updater --profile default --collection livebench" "ShareX=$($share.DirectoryName)|ShareX.exe|" "Cap=$($cap.DirectoryName)|$($cap.Name)|"
+          python footprint.py D:\results\footprint.csv "OPR=$((Get-ChildItem D:\package -Recurse -Filter opr.exe).DirectoryName)|opr.exe|" "OBS=D:\live\obs|bin\64bit\obs64.exe|--multi --disable-shutdown-check --disable-updater --disable-missing-files-check --profile default --collection livebench" "ShareX=$($share.DirectoryName)|ShareX.exe|" "Cap=$($cap.DirectoryName)|$($cap.Name)|"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

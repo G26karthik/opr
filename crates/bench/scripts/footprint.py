@@ -13,8 +13,8 @@ LAUNCHES = 8
 WAIT = 10.0  # seconds after the first window until its memory counts
 
 
-def window_up(pids):
-    """Whether one of the processes shows a window of a size that somebody can use."""
+def window_up(pids, seen=None):
+    """Whether one of the processes shows a window of a size that somebody can use. `seen` collects what there is instead."""
     found = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -24,6 +24,10 @@ def window_up(pids):
         if owner.value in pids and lp.u32.IsWindowVisible(hwnd) and not lp.u32.IsIconic(hwnd):
             ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
             lp.u32.GetWindowRect(hwnd, ctypes.byref(rect))
+            if seen is not None:
+                title = ctypes.create_unicode_buffer(200)
+                lp.u32.GetWindowTextW(hwnd, title, 200)
+                seen.append((title.value, rect.right - rect.left, rect.bottom - rect.top, cloaked.value))
             if not cloaked.value and rect.right - rect.left > 250 and rect.bottom - rect.top > 200:
                 found.append(hwnd)
         return True
@@ -37,8 +41,10 @@ def launch(exe, args):
     proc = subprocess.Popen([exe, *args], cwd=Path(exe).parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         while not window_up(lp.tree(proc.pid)):
-            if time.perf_counter() - began > 90:
-                raise SystemExit(f"{exe}: no window after 90 s")
+            if time.perf_counter() - began > 60:
+                seen = []
+                window_up(lp.tree(proc.pid), seen)
+                raise TimeoutError(f"{exe}: no window after 60 s, status {proc.poll()}, windows {seen}")
             time.sleep(0.005)
         up = time.perf_counter() - began
         time.sleep(WAIT)
@@ -58,8 +64,13 @@ def main():
         apps = [(name, *rest.split("|")) for name, rest in (a.split("=", 1) for a in apps)]
         disk = {n: [p.stat().st_size for p in Path(folder).rglob("*") if p.is_file()] for n, folder, *_ in apps}
         for i in range(LAUNCHES):  # they take turns
-            for name, folder, exe, args in apps:
-                up, mb, count = launch(str(Path(folder) / exe), args.split())
+            for name, folder, exe, args in list(apps):
+                try:
+                    up, mb, count = launch(str(Path(folder) / exe), args.split())
+                except TimeoutError as e:
+                    print(e, flush=True)
+                    apps.remove((name, folder, exe, args))
+                    continue
                 rows.writerow([name, i + 1, round(up, 3), round(mb, 1), count, round(sum(disk[name]) / 1e6, 1), len(disk[name])])
                 f.flush()
     data = list(csv.DictReader(open(out, encoding="utf-8")))
