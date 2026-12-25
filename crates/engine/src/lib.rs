@@ -10,6 +10,9 @@
 //! system ─┴► audio thread: mixer + AAC ──────────────────┘
 //! ```
 
+// A build with synthetic devices cannot reach the code for the real ones (platform/test_devices.rs).
+#![cfg_attr(feature = "test-devices", allow(dead_code, unused_imports))]
+
 pub mod audio;
 pub mod camera;
 mod color;

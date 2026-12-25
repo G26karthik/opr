@@ -175,6 +175,7 @@ class OprApp:
         self.settings = f"the application (opr.exe) with its toolbar on screen, {quality}, system audio, cursor off, countdown off"
 
     def launch(self, out, fps):
+        lp.require_test_devices(TARGET / "opr.exe")
         self.dir = Path(out).parent / "opr"
         self.dir.mkdir()
         self.config = self.dir / "settings.json"

@@ -1,9 +1,11 @@
 """Windows process measurements for live.py (stdlib + ctypes): input idle time, process trees,
 CPU time / private memory / handles, and GPU engine utilisation through PDH."""
 import ctypes
+import os
 import threading
 import time
 from ctypes import wintypes as wt
+from pathlib import Path
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 u32 = ctypes.WinDLL("user32")
@@ -22,6 +24,13 @@ def idle_seconds():
     info = LII(ctypes.sizeof(LII), 0)
     u32.GetLastInputInfo(ctypes.byref(info))
     return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+def require_test_devices(exe):
+    """Ends the script before a build of the application starts that could open this computer's camera or microphone.
+    A build with the feature test-devices has no code for that; a CI machine has no devices."""
+    if "GITHUB_ACTIONS" not in os.environ and b"opr-test-camera" not in Path(exe).read_bytes():
+        raise SystemExit(f"{exe} could open the real camera and microphone: build it with --features test-devices")
 
 
 def press_record(pid):
