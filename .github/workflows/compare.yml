@@ -1,0 +1,59 @@
+# Compares this version, the published one and OBS Studio on a hosted Windows computer. It has no camera, no microphone
+# and no graphics chip, so everybody renders and encodes on four processor threads: these numbers say nothing about a
+# computer with a hardware encoder. Start it by hand, or with the label "compare" on a pull request.
+name: Comparison
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare'
+    runs-on: windows-latest
+    timeout-minutes: 200
+    env:
+      CARGO_TARGET_DIR: D:\target
+      CARGO_INCREMENTAL: 0
+      LIVE_WORK: D:\live
+      LIVE_RESULTS: D:\results
+      LIVE_OLD_OPR: D:\old\opr.exe
+      FFMPEG: C:\ProgramData\chocolatey\bin\ffmpeg.exe
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This version and the benchmark, as released
+        run: |
+          cargo build --release --locked -p opr
+          cargo build --release --locked --manifest-path crates/bench/Cargo.toml
+      - name: The published version, OBS Studio and ffmpeg
+        run: |
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          gh release download --repo ${{ github.repository }} --pattern '*windows-x64.zip' --dir D:\dl
+          gh release download --repo obsproject/obs-studio --pattern '*-Windows-x64.zip' --dir D:\dl-obs
+          Get-ChildItem D:\dl, D:\dl-obs | ForEach-Object { "$($_.Name) $((Get-FileHash $_).Hash)" }
+          Expand-Archive (Get-Item D:\dl\*.zip) D:\dl\opr
+          New-Item -ItemType Directory D:\old | Out-Null
+          Copy-Item (Get-ChildItem D:\dl\opr -Recurse -Filter opr.exe) D:\old\opr.exe
+          Expand-Archive (Get-Item D:\dl-obs\*.zip) D:\live\obs
+          New-Item D:\live\obs\portable_mode.txt | Out-Null
+      - name: A display of 1920 x 1080
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 3
+          Get-CimInstance Win32_VideoController | Format-List Name, CurrentHorizontalResolution, CurrentVerticalResolution
+      - name: Record the same scenes with each
+        run: >
+          python crates/bench/scripts/live.py run --recorders app,app-old,obs-x264,obs-default
+          --scenes staticdoc,codetyping,browserscroll,desktop --seconds 20 --reps 3 --budget-min 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: comparison
+          path: D:\results

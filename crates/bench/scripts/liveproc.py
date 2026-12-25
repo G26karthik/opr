@@ -146,11 +146,14 @@ class GpuCounter:
         self.query = ctypes.c_void_p()
         self.counter = ctypes.c_void_p()
         assert pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) == 0
-        assert pdh.PdhAddEnglishCounterW(self.query, r"\GPU Engine(*)\Utilization Percentage", 0, ctypes.byref(self.counter)) == 0
+        # A computer without a graphics chip has no such counter.
+        self.there = pdh.PdhAddEnglishCounterW(self.query, r"\GPU Engine(*)\Utilization Percentage", 0, ctypes.byref(self.counter)) == 0
         pdh.PdhCollectQueryData(self.query)
 
     def read(self):
         """[(pid, 'luid_engine-type', percent)] since the previous call."""
+        if not self.there:
+            return []
         pdh.PdhCollectQueryData(self.query)
         size, count = wt.DWORD(0), wt.DWORD(0)
         pdh.PdhGetFormattedCounterArrayW(self.counter, 0x200, ctypes.byref(size), ctypes.byref(count), None)  # PDH_FMT_DOUBLE
