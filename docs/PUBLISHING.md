@@ -74,14 +74,17 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 1. Merge `dev` into `main` by pull request once CI is green on it.
 2. Set the version in `Cargo.toml`, add it to `CHANGELOG.md`, tag `vX.Y.Z` on `main` and push the tag.
    The release workflow runs CI again on the tag, builds eight downloads and opens a draft.
-3. Download one file per platform from the draft, check it against SHA256SUMS and record a short clip.
+3. The release workflow has started each of the eight files on a hosted computer of its own kind, recorded with it and decoded the recording before
+   it made the draft, and has compared the draft's files with SHA256SUMS. Look at the pictures it kept (`tried-*`): a green job alone is not proof.
+   Compare the Windows program with the one that was tested by hand: two builds of the same source differ only in the time and number of the build.
+   Started by hand with the number of an earlier run (`gh workflow run release.yml -f run=<number>`), the workflow tries that run's files again.
 4. Publish the draft by hand, as the latest release. Publish a security advisory for it right after, not before.
 
 5. Publish the website again, so its download buttons follow the release: `sh site/publish.sh`. It makes the built pages the only commit
    of the branch `gh-pages`, which GitHub Pages serves. It is one commit on purpose: the film in it is 18 MB.
 
-Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it
-and leaves the previous release the newest; keep its tag. Fix on `dev` and release the next patch
+Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it, make the previous one the
+latest (`gh release edit vA.B.C --latest`) and publish the website again (step 5): it then gives out the previous one and says so. Keep the tag. Fix on `dev` and release the next patch
 version. Never move or delete a published tag.
 
 ## 7. Remaining before public
