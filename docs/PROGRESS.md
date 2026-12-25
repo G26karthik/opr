@@ -366,6 +366,23 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   size and for AV1. Release A/B under load: 30 fps held 11/11 with it on at less than half the video engine time; 60 fell
   once in 6 with it on, never with it off. Details: research/windows.md.
 
+## Session 2026-12-25 (after 1.1.0, branch `v1x-engineering`)
+- Exact cuts without an encoder: every H.264 decoder reconstructs the same pixels, so the picture at the cut is decoded and stored again, and
+  the slice headers after it are written anew for the new frame numbers and references. `mp4/splice.rs`; replaces `smart-cut-wip`, which
+  needed an encoder that makes the file's own parameter sets.
+- Lossless in an ordinary profile (`mp4/exact.rs`). At quantiser 0 the values a 4x4 block can decode to lie closer together than whole
+  numbers, so for every block there are levels that round to exactly its pixels: the nearest ones for 90 to 99 % of the blocks, a neighbour
+  after a short search for the rest. 0.2 to 1 MB for a 1080p picture; as raw blocks (I_PCM) the same pictures took 1.3 to 3.1 MB.
+- Close is not enough: coding that picture anew at quantiser 4 (62 dB) looked right in still scenes, but where the picture moves the frames
+  after it drifted from 61 to 39 dB within 230 frames.
+- The Windows decoder with MF_LOW_LATENCY works on one frame at a time. Without it a cut and its preview take about half the time.
+- The feature `test-devices` replaces the real camera, microphone and system sound instead of adding to them, and the scripts that drive the
+  application refuse a build without it outside CI. Before, a scripted click could reach the owner's webcam, and once did.
+- NVIDIA's encoder marks long-term pictures without max_long_term_frame_idx_plus1. OpenH264 stops there; the file writer now adds it.
+- Tried and dropped: H.264 without the deblocking filter (x264, seven scenes, quantiser 22 and 28: 5 % smaller to 3 % larger, edge SSIM the
+  same or slightly worse), although its strong filter puts grey pixels beside text in key frames; sharpening the camera after its area average
+  (farther from Lanczos at every strength, and more bytes).
+
 ## Session 2026-12-25 (1.1.0)
 - Usability after the owner's own use of 1.0.0: "Customize camera", a window picker with pictures, a camera shadow, settings in plain words.
 - The first click or drag on the camera in the preview was lost: a Slint FocusScope over a TouchArea keeps the first press for itself. The

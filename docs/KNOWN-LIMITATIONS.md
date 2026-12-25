@@ -30,7 +30,14 @@ These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)
 - AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
 - Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
 - The redesigned window was checked on Windows 11 only.
-- A cut does not re-encode, so it starts at the first key frame at or after the chosen time (key frames are 5, 10 or 20 seconds apart while the picture changes, depending on quality, and about 31 seconds apart on a still screen) and the result screen shows the actual start. If no key frame lies between start and end, the cut fails. The cut ends at the chosen end: the picture stops there, the sound up to about 43 ms (two audio packets) before it, and the pointer log keeps only the events up to it. The file holds no video or audio from before its start. When the cut starts within a few hundredths of a second of a key frame, the sound can run up to about 21 ms (one audio packet) ahead of the picture, and cutting a cut again can add up to that much again.
+- A cut of an AV1 recording starts at the first key frame after the chosen time (5, 10 or 20 seconds apart while the picture changes, about
+  31 seconds on a still screen). The page says so before the cut and the result says where. On Linux an exact cut needs Cisco's OpenH264 to
+  decode, also where a graphics chip records; OPR offers it in Settings.
+- The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut takes 0.4 to 2.4 seconds,
+  because everything from the last key frame up to the cut is decoded. The picture ends at the chosen end, the sound up to about 43 ms (two
+  audio packets) before it, and it can begin up to 21 ms after the picture. The file holds no video or sound from before its start.
+- "Even out my voice" follows speech over seconds. Music played into the microphone changes in volume. It is off by default: it has
+  been judged with a synthesised voice only.
 - Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting

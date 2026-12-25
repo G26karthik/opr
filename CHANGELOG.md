@@ -5,6 +5,13 @@ so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
 ## Unreleased
 
+- "Even out my voice" (Settings, Sound; off until you turn it on): a quiet microphone is made louder and a loud one softer, slowly, and the noise of the room is
+  not lifted. The level meter already learns the voice before a recording starts.
+- The page of a finished recording shows the recording itself, not the last preview.
+- Cut shows what it does: two handles on the length of the recording, and the picture at the one you move. The times can still be typed.
+- Cut starts at exactly the time you ask for (H.264). Before, it moved to the next key frame, on a still screen up to half a minute later.
+  Every frame after the start is the recorded one, bit for bit, and still nothing from before the cut is in the file. An AV1 recording can
+  only be cut at key frames, and the page now says so before you save.
 - Recordings made with NVIDIA's encoder announce their long-term pictures, as the H.264 standard asks. Players that use OpenH264 stopped
   after a few frames.
 
