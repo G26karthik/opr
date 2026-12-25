@@ -1,19 +1,26 @@
 # Compares this version, the published one and OBS Studio on a hosted Windows computer. It has no camera, no microphone
 # and no graphics chip, so everybody renders and encodes on four processor threads: these numbers say nothing about a
 # computer with a hardware encoder. Start it by hand, or with the label "compare" on a pull request.
+# With the number of a release run it checks that run's Windows x64 package instead: a program that can open a camera is
+# driven by a script only where there is none.
 name: Comparison
 
 on:
   workflow_dispatch:
+    inputs:
+      packages:
+        description: Number of a release run whose Windows x64 package to check instead
+        default: ''
   pull_request:
     types: [labeled]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare'
+    if: inputs.packages == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
     runs-on: windows-latest
     timeout-minutes: 200
     env:
@@ -62,4 +69,44 @@ jobs:
         if: always()
         with:
           name: comparison
+          path: D:\results
+
+  package:
+    if: inputs.packages != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: D:\target
+      LIVE_WORK: D:\live
+      LIVE_RESULTS: D:\results
+      LIVE_OLD_OPR: D:\opr\opr.exe
+      FFMPEG: C:\ProgramData\chocolatey\bin\ffmpeg.exe
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ inputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The package
+        run: |
+          gh run download $env:RUN --name dist-x86_64-pc-windows-msvc --dir D:\dl
+          Get-ChildItem D:\dl | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_).Hash.ToLower())" }
+          Expand-Archive (Get-Item D:\dl\*.zip) D:\package
+          Get-ChildItem D:\package -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length)" }
+          New-Item -ItemType Directory D:\opr | Out-Null
+          Copy-Item (Get-ChildItem D:\package -Recurse -Filter opr.exe) D:\opr\opr.exe
+          "version $((Get-Item D:\opr\opr.exe).VersionInfo.ProductVersion), signature $((Get-AuthenticodeSignature D:\opr\opr.exe).Status)"
+      - name: The benchmark and ffmpeg
+        run: |
+          cargo build --release --locked --manifest-path crates/bench/Cargo.toml
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Record with it
+        run: |
+          python crates/bench/scripts/live.py run --recorders app-old --scenes staticdoc,desktop --seconds 10 --reps 2 --budget-min 10
+          python -c "import csv; r = list(csv.DictReader(open(r'D:\results\live_raw.csv', encoding='utf-8'))); print([(x['id'], x['status'], x['video_frames'], x['ssim_edge_t']) for x in r]); assert len(r) == 4 and all(x['status'] == 'ok' for x in r)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: package-check
           path: D:\results
