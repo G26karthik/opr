@@ -315,6 +315,9 @@ Each is done when people ask for it. What comes after 1.x is in [DESIGN.md](DESI
 - Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
 
 ## Release
+1.2.0 is a release candidate (1.2.0-rc.1) on branch `v1x-engineering`, pull request #12: not merged, tagged or published. Before it is: the owner
+tries the Windows package, the version loses "-rc.1", and README, FEATURES, INSTALL and PUBLISHING name 1.2.0.
+
 1.1.1 (2026-12-25): tag `v1.1.1` on main, 1.1.0 with the NVIDIA fix alone, from branch `release-1.1.1` through dev.
 
 1.1.0 (2026-12-25): tag `v1.1.0` on main, from branch `v1x-usability` through dev. The hashes that count are in `SHA256SUMS` on the release page.

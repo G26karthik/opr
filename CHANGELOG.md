@@ -3,7 +3,7 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## Unreleased
+## 1.2.0 (release candidate, not published)
 
 - "Even out my voice" (Settings, Sound; off until you turn it on): a quiet microphone is made louder and a loud one softer, slowly, and the noise of the room is
   not lifted. The level meter already learns the voice before a recording starts.
