@@ -196,6 +196,19 @@ jobs:
           Get-Process -Name WWAHost, WebExperienceHostApp, CloudExperienceHostBroker, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru
           Start-Sleep 3
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
+      - name: What Microsoft Defender says about it
+        if: runner.os == 'Windows'
+        run: |
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $scanner -SignatureUpdate
+          Expand-Archive (Get-Item dist\*.zip) unpacked
+          foreach ($folder in 'dist', 'unpacked') {
+            $said = & $scanner -Scan -ScanType 3 -File "$PWD\$folder" -DisableRemediation | Out-String
+            $said
+            if ($said -notmatch 'found no threats') { throw "Defender did not call $folder clean" }
+          }
+          (Get-MpComputerStatus).AntivirusSignatureLastUpdated
+          exit 0
       - name: Start and record
         shell: bash
         run: |
