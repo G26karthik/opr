@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://g26karthik.github.io/opr/sitemap.xml
