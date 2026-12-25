@@ -77,6 +77,10 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 3. Download one file per platform from the draft, check it against SHA256SUMS and record a short clip.
 4. Publish the draft by hand, as the latest release. Publish a security advisory for it right after, not before.
 
+5. Publish the website again, so its download buttons follow the release: `python site/build.py`, then make the content of `_site` the only commit of the
+   branch `gh-pages` (`cd _site && git init -b gh-pages && git add -A && git commit -m "Website" && git push -f https://github.com/G26karthik/opr gh-pages`).
+   GitHub Pages serves that branch. It is one commit on purpose: the film in it is 18 MB.
+
 Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it
 and leaves the previous release the newest; keep its tag. Fix on `dev` and release the next patch
 version. Never move or delete a published tag.

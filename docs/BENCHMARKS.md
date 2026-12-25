@@ -4,6 +4,24 @@ Measured on 13 December 2026 on one Windows laptop (the commit under Method, bef
 Linux. All 158 runs of 13 December are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
 
+## Before the first recording
+
+What a recorder costs before it records, on one hosted Windows computer of GitHub (four threads, no graphics chip, camera or microphone), 25 December 2026. Eight starts each,
+taking turns; the time is the median of starts two to eight until a window was up, the memory (private) what the program holds ten seconds after that. OBS Studio and ShareX as their
+portable packages, Cap as its installer leaves it. All starts: [footprint.csv](../crates/bench/results/footprint.csv), made by [footprint.py](../crates/bench/scripts/footprint.py)
+in [compare.yml](../.github/workflows/compare.yml) (run 51796682478).
+
+| | OPR 1.2.0 | OBS Studio 33.0.3 | ShareX 22.5.0 | Cap 0.7.1 |
+|---|---|---|---|---|
+| Download, Windows x64 | **4.1 MB** | 193.8 MB | 168.2 MB | 148.1 MB |
+| On the disk | **9.4 MB**, 4 files | 617 MB, 2,298 files | 542 MB, 852 files | 440 MB, 147 files |
+| First start | **0.07 s** | 3.9 s | 1.1 s | 0.17 s |
+| Later starts | **0.07 s** | 0.30 s | 0.91 s | 0.11 s |
+| Memory, waiting | **6 MB** | 113 MB | 99 MB | 183 MB |
+
+The first window counts, whatever it shows: nobody looked, and on a fresh installation it may be a welcome page. With a camera preview or a microphone level on the screen every one of them needs more. Not measured: Loom (its terms
+forbid publishing measurements of the free plan), Camtasia (the same for its trial), ShareX's recordings (its new recorder wants a hardware encoder, which this computer has not).
+
 ## Method
 
 `opr-bench play` shows an animated scene on the whole display. Every picture carries a machine-readable

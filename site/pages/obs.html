@@ -1,0 +1,29 @@
+path: /obs-alternative/
+title: A lighter alternative to OBS Studio, if you only want to record
+description: OBS Studio is built for streaming. If you just want a screen recording with your voice, here is when OPR is the better fit, when OBS is, and what we measured.
+
+<article class="text">
+<h1>OPR or OBS Studio?</h1>
+<p>OBS Studio is one of the best pieces of free software there is. It's also a television studio. If you came here because you wanted to record your screen for five minutes and ended up reading about scenes, sources and bitrates, OPR was made for that afternoon.</p>
+<h2>Take OBS if</h2>
+<ul><li>you stream to Twitch or YouTube,</li><li>you switch between scenes, or mix several cameras and images,</li><li>you need filters, plugins or virtual cameras.</li></ul>
+<p>OPR does none of that, and won't.</p>
+<h2>Take OPR if</h2>
+<ul><li>you want to pick a window, press one button and get a file,</li><li>your laptop gets warm or runs on battery while you record,</li><li>you record long, mostly quiet things: lectures, code, documents, meetings you're allowed to record,</li><li>you want to cut the start and the end without a second program.</li></ul>
+<h2>The difference in numbers</h2>
+<p>One Windows laptop, the same scenes, 1080p at 30 frames a second:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Measurements"><table>
+<thead><tr><td></td><th scope="col">OPR</th><th scope="col">OBS, constant quality</th><th scope="col">OBS, as installed</th></tr></thead>
+<tbody>
+<tr><th scope="row">Typing code</th><td><b>66 kbit/s</b></td><td>157 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Slides</th><td><b>257 kbit/s</b></td><td>326 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Scrolling a page</th><td><b>1,469 kbit/s</b></td><td>2,080 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Processor, one thread</th><td><b>4 to 7 %</b></td><td>21 to 27 %</td><td>17 to 22 %</td></tr>
+<tr><th scope="row">Memory</th><td><b>111 to 120 MB</b>, later about 145 MB</td><td>283 to 286 MB</td><td>501 to 508 MB</td></tr>
+<tr><th scope="row">First picture after pressing record</th><td>0.17 s</td><td><b>0.07 s</b></td><td><b>0.07 s</b></td></tr>
+</tbody></table></div>
+<p>OBS as installed also gave the sharpest picture in five of six scenes, though on documents and code the difference is small. OPR's column is the build of 13 December 2026. All tables, and the scenes where OPR is the softer one, are on the <a href="{{docs}}/BENCHMARKS.md">benchmark page</a>.</p>
+<h2>If you stay with OBS</h2>
+<p>One setting helps a lot with file size. In Settings, Output, switch the output mode to Advanced, open Recording and change the rate control from a fixed bitrate to constant quality (CQP or CRF). Values around 20 to 24 are a good start. Your lecture recordings will shrink to a fraction.</p>
+<p><a class="button" href="{{root}}#download">Get OPR<small>{{win_mb}} MB for Windows, also for macOS and Linux</small></a></p>
+</article>
