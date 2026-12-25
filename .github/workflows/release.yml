@@ -190,6 +190,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb xauth xdotool tk libfuse2 fuse3 libpipewire-0.3-0 libfontconfig1 libasound2 libopus0 libxkbcommon-x11-0 libegl1 libgl1 fonts-dejavu-core
+      - name: Close the page that Windows shows to a new user, which covers everything on this image
+        if: matrix.os == 'windows-11-arm'
+        run: |
+          Get-Process -Name WWAHost, WebExperienceHostApp, CloudExperienceHostBroker, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru
+          Start-Sleep 3
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
       - name: Start and record
         shell: bash
         run: |
@@ -219,9 +225,10 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
           [ "$(ls tried/*.mp4 | wc -l)" = 8 ]
           for f in tried/*.mp4; do
-            ffmpeg -v error -xerror -i "$f" -f null -
-            read -r codec width height frames seconds < <(ffprobe -v error -count_frames -select_streams v \
-              -show_entries stream=codec_name,width,height,nb_read_frames,duration -of csv=p=0 "$f" | tr , ' ')
+            ffmpeg -v error -xerror -i "$f" -fps_mode passthrough -f null -
+            # In the order of ffprobe, whatever is asked for.
+            read -r codec width height seconds frames < <(ffprobe -v error -count_frames -select_streams v \
+              -show_entries stream=codec_name,width,height,duration,nb_read_frames -of csv=p=0 "$f" | tr , ' ')
             echo "$f: $codec, ${width}x$height, $frames pictures in $seconds s"
             # A hosted computer draws on its processor and drops pictures: half of 30 a second would be too much to ask.
             awk -v n="$frames" -v s="$seconds" 'BEGIN { exit !(n > 60 && s > 10 && s < 20) }'

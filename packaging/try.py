@@ -13,7 +13,7 @@ SECONDS = 12
 # Something that moves, so that there is something to record.
 MOVING = """
 import time, tkinter as tk
-root = tk.Tk(); root.geometry("640x360+40+40"); root.attributes("-topmost", True)
+root = tk.Tk(); root.geometry("640x360+40+40")
 canvas = tk.Canvas(root, width=640, height=360, bg="white"); canvas.pack()
 box = canvas.create_rectangle(0, 150, 60, 210, fill="red"); text = canvas.create_text(320, 60, font=("Helvetica", 40))
 def step():
