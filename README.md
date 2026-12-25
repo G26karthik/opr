@@ -35,7 +35,7 @@
 
 <p align="center"><sub>The three pages of version 1.1.0, drawn by OPR's own interface test with made-up content.</sub></p>
 
-This page describes version **1.1.0**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
+This page describes version **1.1.1**. The builds are not code-signed, so Windows and macOS ask you to confirm the first start (see below).
 
 ## What it is for
 
@@ -46,7 +46,7 @@ This page describes version **1.1.0**. The builds are not code-signed, so Window
 
 ## Download
 
-Get the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest) and check it against SHA256SUMS. This page describes version 1.1.0. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
+Get the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest) and check it against SHA256SUMS. This page describes version 1.1.1. To try changes made after it, build the `dev` branch (see [Build from source](#build-from-source)).
 
 | System | File | Open it |
 |---|---|---|
@@ -100,6 +100,8 @@ In 1.1.0:
   Ctrl+Alt+C camera, Ctrl+Alt+S save replay (Control+Option on a Mac; on Wayland only after you turn them on in Settings).
 - MP4 with H.264 video and AAC audio (Opus on Linux).
 - Quality: Automatic, Compact, High, Maximum or Custom. Resolution, 24, 30 or 60 frames per second, and sound quality can be set too.
+
+New in 1.1.1: recordings made with NVIDIA's encoder also play where Cisco's OpenH264 decodes. Recordings made before stay as they are.
 
 New in 1.1.0: the window picker with pictures, "Customize camera", a camera shadow, and settings in plain words.
 

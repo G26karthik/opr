@@ -24,6 +24,7 @@ mod index;
 mod live;
 mod recover;
 pub mod shrink;
+mod slice;
 mod sps;
 mod trim;
 
@@ -36,6 +37,7 @@ use avc::Params;
 use boxes::{FTYP_LEN, Kind, MOVIE_SCALE, Run, Track};
 use index::{Sample, Samples};
 use live::Live;
+use slice::Stream;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Seek, SeekFrom, Write},
@@ -234,6 +236,8 @@ struct Started {
     tracks: Vec<Track>,
     /// None when the samples come ready-made from another recording (`create_from`).
     config: Option<Config>,
+    /// How to read its slice headers; None for AV1.
+    stream: Option<Stream>,
 }
 
 /// Where a sample went: byte `at` in the file, `size` bytes. `lane` 0 is video, then the audio tracks.
@@ -352,6 +356,11 @@ impl Mp4Writer {
             }
             Some(_) => {}
         }
+        let stream = self.started.as_ref().and_then(|s| s.stream.as_ref());
+        if let Some(stated) = stream.and_then(|s| s.stated(&self.lanes[0].data[mark..])) {
+            self.lanes[0].data.truncate(mark);
+            self.lanes[0].data.extend(stated);
+        }
         self.add(packet.pts, packet.key, mark)
     }
 
@@ -461,7 +470,8 @@ impl Mp4Writer {
             return Err(self.fail(e));
         }
         self.end = header.len() as u64;
-        self.started = Some(Started { tracks, config });
+        let stream = tracks[0].entry.get(86..).and_then(|boxes| recover::child(boxes, b"avcC")).and_then(Stream::new);
+        self.started = Some(Started { tracks, config, stream });
         Ok(())
     }
 

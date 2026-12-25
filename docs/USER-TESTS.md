@@ -40,7 +40,7 @@ the frame rate you used. Short recordings are fine except where a length is give
 Open an issue on the repository with:
 
 ```text
-OPR version:        (file name you downloaded, e.g. OPR-1.1.0-windows-x64.zip)
+OPR version:        (file name you downloaded, e.g. OPR-1.1.1-windows-x64.zip)
 System:             (e.g. Windows 11 24H2, macOS 14.5, Ubuntu 24.04 GNOME/Wayland)
 Computer:           (processor and graphics, if you know them)
 What I did:         1. ... 2. ... 3. ...

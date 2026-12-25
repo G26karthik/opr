@@ -21,6 +21,23 @@ struct Layout {
     vui_at: usize,
     /// video_signal_type_present_flag to the end of the colour description, if the SPS has a VUI.
     signal: Option<Signal>,
+    coding: Option<Coding>,
+}
+
+/// What is needed to read and write slice headers.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Coding {
+    /// Bits of a frame number.
+    pub number_bits: usize,
+    /// Bits of the display order; None when it is the order in the stream.
+    pub order_bits: Option<usize>,
+    /// Pictures a decoder keeps to refer to.
+    pub refs: usize,
+}
+
+/// None for what no encoder here produces: fields, other than 4:2:0 with 8 bits, pictures out of order.
+pub(super) fn coding(sps: &[u8]) -> Option<Coding> {
+    layout(sps)?.coding
 }
 
 struct Signal {
@@ -76,6 +93,7 @@ fn layout(sps: &[u8]) -> Option<Layout> {
     let last = rbsp.iter().rposition(|&b| b != 0)?;
     let end = last * 8 + 7 - rbsp[last].trailing_zeros() as usize;
     let mut r = Bits { data: &rbsp, end, pos: 0 };
+    let mut plain = true;
     let profile = r.u(8)?;
     r.u(16)?; // constraint flags, level_idc
     r.ue()?; // seq_parameter_set_id
@@ -84,9 +102,7 @@ fn layout(sps: &[u8]) -> Option<Layout> {
         if chroma == 3 {
             r.u(1)?;
         }
-        r.ue()?;
-        r.ue()?;
-        r.u(1)?;
+        plain = (chroma, r.ue()?, r.ue()?, r.u(1)?) == (1, 0, 0, 0);
         if r.u(1)? == 1 {
             for i in 0..if chroma == 3 { 12 } else { 8 } {
                 if r.u(1)? == 1 {
@@ -103,12 +119,12 @@ fn layout(sps: &[u8]) -> Option<Layout> {
             }
         }
     }
-    r.ue()?; // log2_max_frame_num_minus4
+    let number_bits = r.ue()? as usize + 4;
+    let mut order_bits = None;
     match r.ue()? {
-        0 => {
-            r.ue()?;
-        }
+        0 => order_bits = Some(r.ue()? as usize + 4),
         1 => {
+            plain = false;
             r.u(1)?;
             r.se()?;
             r.se()?;
@@ -118,21 +134,24 @@ fn layout(sps: &[u8]) -> Option<Layout> {
         }
         _ => {}
     }
-    r.ue()?; // max_num_ref_frames
+    let refs = r.ue()?.max(1) as usize;
     r.u(1)?;
     r.ue()?;
     r.ue()?;
     if r.u(1)? == 0 {
+        plain = false;
         r.u(1)?; // mb_adaptive_frame_field_flag
     }
     r.u(1)?; // direct_8x8_inference_flag
+    let small = number_bits <= 16 && order_bits.is_none_or(|b| b <= 16) && refs <= 16;
+    let coding = (plain && small).then_some(Coding { number_bits, order_bits, refs });
     if r.u(1)? == 1 {
         for _ in 0..4 {
             r.ue()?;
         }
     }
     let vui_at = r.pos;
-    let mut layout = Layout { rbsp: Vec::new(), end, vui_at, signal: None };
+    let mut layout = Layout { rbsp: Vec::new(), end, vui_at, signal: None, coding };
     if r.u(1)? == 1 {
         if r.u(1)? == 1 && r.u(8)? == 255 {
             r.u(32)?; // Extended_SAR
@@ -156,14 +175,18 @@ fn layout(sps: &[u8]) -> Option<Layout> {
     Some(layout)
 }
 
-struct Bits<'a> {
+pub(super) struct Bits<'a> {
     data: &'a [u8],
     end: usize,
-    pos: usize,
+    pub pos: usize,
 }
 
-impl Bits<'_> {
-    fn u(&mut self, n: usize) -> Option<u32> {
+impl<'a> Bits<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, end: data.len() * 8, pos: 0 }
+    }
+
+    pub fn u(&mut self, n: usize) -> Option<u32> {
         let mut v = 0;
         for _ in 0..n {
             if self.pos >= self.end {
@@ -175,7 +198,7 @@ impl Bits<'_> {
         Some(v)
     }
 
-    fn ue(&mut self) -> Option<u32> {
+    pub fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.u(1)? == 0 {
             zeros += 1;
@@ -186,20 +209,32 @@ impl Bits<'_> {
         Some(((1u64 << zeros) - 1 + u64::from(self.u(zeros)?)) as u32)
     }
 
-    fn se(&mut self) -> Option<i32> {
+    pub fn se(&mut self) -> Option<i32> {
         let k = i64::from(self.ue()?);
         Some(if k % 2 == 1 { (k + 1) / 2 } else { -(k / 2) } as i32)
     }
 }
 
 #[derive(Default)]
-struct BitWriter {
-    bytes: Vec<u8>,
-    bits: usize,
+pub(super) struct BitWriter {
+    pub bytes: Vec<u8>,
+    pub bits: usize,
 }
 
 impl BitWriter {
-    fn put(&mut self, value: u32, n: usize) {
+    pub fn ue(&mut self, v: u32) {
+        let n = u64::from(v) + 1;
+        let len = 64 - n.leading_zeros() as usize;
+        self.put(0, len - 1);
+        self.put((n >> 1) as u32, len - 1);
+        self.put(n as u32 & 1, 1);
+    }
+
+    pub fn se(&mut self, v: i32) {
+        self.ue(if v > 0 { v as u32 * 2 - 1 } else { v.unsigned_abs() * 2 });
+    }
+
+    pub fn put(&mut self, value: u32, n: usize) {
         for i in (0..n).rev() {
             if self.bits.is_multiple_of(8) {
                 self.bytes.push(0);
@@ -223,7 +258,7 @@ impl BitWriter {
 }
 
 /// Removes the emulation prevention bytes (00 00 03 -> 00 00).
-fn unescape(nal: &[u8]) -> Vec<u8> {
+pub(super) fn unescape(nal: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(nal.len());
     let mut zeros = 0;
     for &b in nal {
@@ -238,7 +273,7 @@ fn unescape(nal: &[u8]) -> Vec<u8> {
 }
 
 /// Inserts them again (00 00 0x -> 00 00 03 0x for x up to 3).
-fn escape(rbsp: &[u8]) -> Vec<u8> {
+pub(super) fn escape(rbsp: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rbsp.len() + 2);
     let mut zeros = 0;
     for &b in rbsp {
@@ -257,10 +292,7 @@ mod tests {
     use super::*;
 
     fn ue(w: &mut BitWriter, v: u32) {
-        let n = v + 1;
-        let len = 32 - n.leading_zeros() as usize;
-        w.put(0, len - 1);
-        w.put(n, len);
+        w.ue(v);
     }
 
     /// What the VUI carries besides the colour: aspect ratio, overscan, chroma location, timing and a
