@@ -99,6 +99,8 @@ pub struct Settings {
     pub audio_bitrate: Option<u32>,
     /// Besides the mixed sound, a track each for the microphone and the system sound.
     pub separate_audio: bool,
+    /// Bring the voice at the microphone to one level (see `opr_engine::voice`).
+    pub even_voice: bool,
     /// Ask Windows to cancel the speaker sound out of the microphone. Ignored on other systems.
     pub reduce_echo: bool,
     /// Write `<recording>.pointer.csv` beside the recording: pointer movement and button presses. Off unless asked.
@@ -161,6 +163,7 @@ impl Default for Settings {
             fps: 30,
             audio_bitrate: None,
             separate_audio: false,
+            even_voice: false,
             reduce_echo: false,
             pointer: false,
             click_zoom: false,
@@ -374,6 +377,7 @@ mod tests {
         fs::write(dir.join("settings.json"), r#"{"separate_audio": true}"#).unwrap();
         assert!(Settings::load(&dir).separate_audio);
         assert!(!old.reduce_echo, "echo reduction is opt-in");
+        assert!(!old.even_voice, "until real speech has been judged");
         fs::write(dir.join("settings.json"), r#"{"reduce_echo": true}"#).unwrap();
         assert!(Settings::load(&dir).reduce_echo);
         assert!(!old.pointer, "the pointer log is opt-in");

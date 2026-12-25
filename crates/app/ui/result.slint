@@ -3,6 +3,7 @@ import { Glyph } from "glyphs.slint";
 import { Button, Field, IconButton, Pressable } from "widgets.slint";
 import { Page, State } from "state.slint";
 import { Stage } from "stage.slint";
+import { TrimBar } from "trim.slint";
 
 component Cell inherits Rectangle {
     // Up to five cells share the 400 px between the margins.
@@ -37,9 +38,14 @@ export component Result inherits VerticalLayout {
     property <bool> renaming;
     property <bool> confirming;
     property <string> draft;
-    property <bool> trimming;
     property <string> from;
     property <string> to;
+    property <float> starts: State.seconds(root.from, 0);
+    property <float> ends: State.seconds(root.to, State.length);
+    // Dragged or typed: the picture is what the cut starts or ends with.
+    changed from => { if (State.cutting) { State.cut-at(root.starts); } }
+    changed to => { if (State.cutting) { State.cut-at(max(root.ends - 0.001, 0)); } }
+    function save() { State.trim(root.from, root.to); }
     padding: Theme.margin;
     spacing: 16px;
     alignment: start;
@@ -65,22 +71,37 @@ export component Result inherits VerticalLayout {
         Button { text: "Save"; kind: 1; clicked => { State.rename(root.draft); root.renaming = false; } }
         IconButton { glyph: Glyph.close; label: "Cancel renaming"; clicked => { root.renaming = false; } }
     }
-    Text { text: State.file-info; color: Theme.ink-soft; accessible-role: text; }
-    if root.trimming: HorizontalLayout {
-        spacing: 8px;
-        Field { horizontal-stretch: 1; label: "From"; placeholder: "0:00"; text <=> root.from; }
-        Field {
-            horizontal-stretch: 1;
-            label: "To";
-            placeholder: "End";
-            text <=> root.to;
-            accepted => {
-                State.trim(root.from, root.to);
-                root.trimming = false;
-            }
+    if !State.cutting: Text { text: State.file-info; color: Theme.ink-soft; accessible-role: text; }
+    // While cutting, the cut has the page to itself.
+    if State.cutting: VerticalLayout {
+        spacing: 12px;
+        if State.length > 0: TrimBar {
+            length: State.length;
+            from: root.starts;
+            to: root.ends;
+            from-written: State.clock(root.starts);
+            to-written: State.clock(root.ends);
+            from-moved(v) => { root.from = State.clock(v); }
+            to-moved(v) => { root.to = v >= State.length ? "" : State.clock(v); }
         }
-        Button { text: "Save the cut"; kind: 1; clicked => { State.trim(root.from, root.to); root.trimming = false; } }
-        IconButton { glyph: Glyph.close; label: "Cancel cutting"; clicked => { root.trimming = false; } }
+        HorizontalLayout {
+            spacing: 8px;
+            Field { horizontal-stretch: 1; label: "From"; placeholder: "0:00"; text <=> root.from; accepted => { root.save(); } }
+            Text { text: "to"; color: Theme.ink-soft; vertical-alignment: center; accessible-role: none; }
+            Field { horizontal-stretch: 1; label: "To"; placeholder: "End"; text <=> root.to; accepted => { root.save(); } }
+        }
+        Text {
+            text: root.ends > root.starts ? "Keeps " + State.clock(root.ends - root.starts) + ". The recording itself stays as it is." : "The end must be after the start.";
+            color: Theme.ink-soft;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        if State.cut-note != "": Text { text: State.cut-note; color: Theme.ink; wrap: word-wrap; accessible-role: text; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Cancel"; horizontal-stretch: 1; clicked => { State.cutting = false; State.cut-at(0); } }
+            Button { text: "Save the cut"; kind: 1; horizontal-stretch: 1; clicked => { root.save(); } }
+        }
     }
     if State.result-note != "": Rectangle {
         background: Theme.notice-ground;
@@ -96,7 +117,7 @@ export component Result inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: text;
     }
-    if !root.confirming: HorizontalLayout {
+    if !root.confirming && !State.cutting: HorizontalLayout {
         Cell { glyph: Glyph.copy; label: State.copied ? "Copied" : "Copy file"; clicked => { State.copy-file(); } }
         Cell { glyph: Glyph.folder; label: "Show"; clicked => { State.show-in-folder(); } }
         Cell {
@@ -113,12 +134,13 @@ export component Result inherits VerticalLayout {
             clicked => {
                 root.from = "";
                 root.to = "";
-                root.trimming = true;
+                State.cutting = true;
+                State.cut-at(0);
             }
         }
         Cell { glyph: Glyph.trash; label: "Delete"; danger: true; clicked => { root.confirming = true; } }
     }
-    if State.shrinking == "" && State.smaller.length > 0 && !root.confirming: HorizontalLayout {
+    if State.shrinking == "" && State.smaller.length > 0 && !root.confirming && !State.cutting: HorizontalLayout {
         spacing: 8px;
         Text { text: "Smaller copy"; color: Theme.ink-soft; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
         for mb in State.smaller: Button { text: mb + " MB"; clicked => { State.shrink(mb); } }
@@ -129,7 +151,7 @@ export component Result inherits VerticalLayout {
         Button { text: "Cancel"; clicked => { State.cancel-shrink(); } }
     }
     // The suggested next step, in bone: not red, which is for recording alone.
-    if !root.confirming: Pressable {
+    if !root.confirming && !State.cutting: Pressable {
         height: 56px;
         radius: 28px;
         background: self.pressed ? Theme.on.darker(0.2) : self.hovered ? Theme.on.darker(0.08) : Theme.on;

@@ -79,7 +79,7 @@ fn config(
     microphone: String,
     cancel: Arc<AtomicBool>,
 ) -> Config {
-    let reduce_echo = s.reduce_echo;
+    let (even, reduce_echo) = (s.even_voice, s.reduce_echo);
     let pointer = (s.pointer || s.click_zoom).then(|| PointerUse {
         source: request.source.clone(),
         log: s.pointer,
@@ -95,7 +95,7 @@ fn config(
         camera,
         layout: s.layout.into(),
         microphone: s.microphone_on.then(|| {
-            Box::new(move || platform::open_microphone(&microphone, reduce_echo)) as opr_engine::session::OpenAudio
+            Box::new(move || super::meter::open(&microphone, even, reduce_echo)) as opr_engine::session::OpenAudio
         }),
         system_audio: s.system_audio.then(|| Box::new(platform::open_system_audio) as opr_engine::session::OpenAudio),
         aac: Box::new(platform::aac_encoder),

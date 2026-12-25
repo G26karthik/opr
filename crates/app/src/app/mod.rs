@@ -9,6 +9,8 @@ mod meter;
 mod picker;
 mod record;
 mod result;
+#[cfg(test)]
+pub(crate) use result::{ONLY_AT_POINTS, typed_seconds, written};
 mod stage;
 
 use crate::{
@@ -86,6 +88,7 @@ pub struct App {
     /// Threads that are writing a file.
     saves: RefCell<Vec<std::thread::JoinHandle<()>>>,
     shrinking: std::sync::Arc<result::Shrinking>,
+    stills: std::sync::Arc<result::Stills>,
     sketch: RefCell<look::Sketch>,
     stage: RefCell<stage::Stage>,
     picker: RefCell<picker::Picker>,
@@ -143,6 +146,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         result: RefCell::default(),
         saves: RefCell::default(),
         shrinking: Default::default(),
+        stills: Default::default(),
         sketch: RefCell::default(),
         stage: RefCell::default(),
         picker: RefCell::default(),
@@ -334,6 +338,7 @@ impl App {
         st.set_cursor(s.cursor);
         st.set_countdown(s.countdown);
         st.set_separate_audio(s.separate_audio);
+        st.set_even_voice(s.even_voice);
         st.set_reduce_echo(s.reduce_echo);
         st.set_pointer(s.pointer);
         st.set_click_zoom(s.click_zoom);
@@ -469,6 +474,10 @@ impl App {
             Field::Cursor => self.update(|s| s.cursor = st.get_cursor()),
             Field::SeparateAudio => self.update(|s| s.separate_audio = st.get_separate_audio()),
             Field::Codec => self.update(|s| s.codec = if st.get_av1() { VideoCodec::Av1 } else { VideoCodec::H264 }),
+            Field::EvenVoice => {
+                self.update(|s| s.even_voice = st.get_even_voice());
+                self.sync_meter();
+            }
             Field::ReduceEcho => self.update(|s| s.reduce_echo = st.get_reduce_echo()),
             Field::Pointer => self.update(|s| s.pointer = st.get_pointer()),
             Field::ClickZoom => self.update(|s| s.click_zoom = st.get_click_zoom()),
@@ -513,9 +522,9 @@ impl App {
 
     /// Listens to the microphone while it is on and the application is idle on screen.
     fn sync_meter(&self) {
-        let (on, device) = {
+        let (on, device, even) = {
             let s = self.settings.borrow();
-            (s.microphone_on, s.microphone.clone())
+            (s.microphone_on, s.microphone.clone(), s.even_voice)
         };
         let idle = self.flow.borrow().phase() == crate::controller::Phase::Idle
             && self.ui.window().is_visible()
@@ -524,9 +533,9 @@ impl App {
         if !(on && idle) {
             *meter = None;
             self.state().set_level(0.0);
-        } else if !meter.as_ref().is_some_and(|m| m.listens_to(&device)) {
+        } else if !meter.as_ref().is_some_and(|m| m.listens_to(&device, even)) {
             // Only then: every change of the window comes through here, and opening takes the device.
-            *meter = Some(meter::Meter::start(device));
+            *meter = Some(meter::Meter::start(device, even));
         }
     }
 
