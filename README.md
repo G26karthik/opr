@@ -30,7 +30,7 @@ Screen recorders got heavy. This is what you download on Windows, drawn to scale
   </picture>
 </p>
 
-It stays light while it works, too. Recording 1080p on our test laptop took 4 to 7% of one processor thread (OBS Studio: 21 to 27%), and an hour of somebody typing code comes to about 30 MB. OPR uses the video encoder your system already has and stores a picture only when something on the screen has changed. [All measurements, and where OPR loses](docs/BENCHMARKS.md).
+It stays light while it works, too. Recording 1080p on our test laptop took 4 to 7% of one processor thread (OBS Studio: 21 to 27%), and an hour of somebody typing code comes to about 30 MB, or up to 90 if they talk all the way through. OPR uses the video encoder your system already has and stores a picture only when something on the screen has changed. [All measurements, and where OPR loses](docs/BENCHMARKS.md).
 
 ## Download
 

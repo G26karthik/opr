@@ -43,7 +43,7 @@ No other screen recorder was measured; see [competitors](research/competitors.md
 
 ## File size and sharpness
 
-Average bit rate in kbit/s with sound; lower is smaller. Below it the sharpness of edges and text (SSIM on edge
+Average bit rate in kbit/s with a sound track in which nothing plays (speech would add 96 to 128 kbit/s to OPR's files); lower is smaller. Below it the sharpness of edges and text (SSIM on edge
 areas, weighted by the time each picture is on the screen; 1 is identical to the screen). OBS open is within 7% of OBS quality in size and
 0.0001 in sharpness.
 
