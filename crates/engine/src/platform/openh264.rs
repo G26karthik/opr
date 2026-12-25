@@ -5,10 +5,12 @@ use super::h264lib;
 use crate::{
     Error, Result,
     frame::Nv12,
+    mp4::Each,
     video::{FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use ::openh264::{
     Timestamp,
+    decoder::{DecodedYUV, Decoder, DecoderConfig, Flush},
     encoder::{Complexity, Encoder, EncoderConfig, FrameRate, FrameType, Profile, RateControlMode, UsageType},
     formats::YUVSource,
 };
@@ -142,6 +144,39 @@ impl Nv12Encoder for OpenH264 {
     fn name(&self) -> String {
         "OpenH264".into()
     }
+}
+
+/// Decodes Annex B access units, the first a key frame with its parameter sets, to the pictures of one stream, all of
+/// `size`, bit for bit what the standard says.
+pub(crate) fn pictures(stream: &[Vec<u8>], (w, h): (u32, u32), each: Each) -> Result<()> {
+    let err = |e: ::openh264::Error| Error::platform("Decoding video", e);
+    // It hands pictures out in order when it is ready, and the rest at the end.
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    let mut decoder = Decoder::with_api_config(h264lib::load()?, config).map_err(err)?;
+    let (mut picture, mut count) = (Nv12::new(w, h), 0);
+    let mut show = |yuv: &DecodedYUV| {
+        if yuv.dimensions() != (w as usize, h as usize) {
+            return Err(Error::platform("Decoding video", "a picture has another size"));
+        }
+        let (luma, chroma) = picture.planes_mut();
+        let (w, (ys, us, vs)) = (w as usize, yuv.strides());
+        for (to, from) in luma.chunks_exact_mut(w).zip(yuv.y().chunks(ys)) {
+            to.copy_from_slice(&from[..w]);
+        }
+        for (to, (u, v)) in chroma.chunks_exact_mut(w).zip(yuv.u().chunks(us).zip(yuv.v().chunks(vs))) {
+            for (to, (u, v)) in to.as_chunks_mut::<2>().0.iter_mut().zip(u.iter().zip(v)) {
+                *to = [*u, *v];
+            }
+        }
+        count += 1;
+        each(count - 1, &picture)
+    };
+    for unit in stream {
+        if let Some(yuv) = decoder.decode(unit).map_err(err)? {
+            show(&yuv)?;
+        }
+    }
+    decoder.flush_remaining().map_err(err)?.iter().try_for_each(show)
 }
 
 #[cfg(test)]
