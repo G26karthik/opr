@@ -3,6 +3,11 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## Unreleased
+
+- Recordings made with NVIDIA's encoder announce their long-term pictures, as the H.264 standard asks. Players that use OpenH264 stopped
+  after a few frames.
+
 ## 1.1.0 (2026-12-25)
 
 Easier to use; recordings are made as in 1.0.0. If you still use 0.1.0 or 0.1.2, please update: the privacy fixes of 1.0.0 are in this
