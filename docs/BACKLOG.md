@@ -1,6 +1,6 @@
 # Engineering backlog
 
-Version 1.1.0 is released, and V1 gets no further features of its own accord: later work answers reports from users, security problems
+Version 1.1.1 is released, and V1 gets no further features of its own accord: later work answers reports from users, security problems
 and defects that can be reproduced. What was left open is under "Left open"; the sections before it are the record of the V1
 programme (desktop excellence on Windows, macOS and Linux; vision in [DESIGN.md](DESIGN.md)).
 
@@ -315,6 +315,8 @@ Each is done when people ask for it. What comes after 1.x is in [DESIGN.md](DESI
 - Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
 
 ## Release
+1.1.1 (2026-12-25): tag `v1.1.1` on main, 1.1.0 with the NVIDIA fix alone, from branch `release-1.1.1` through dev.
+
 1.1.0 (2026-12-25): tag `v1.1.0` on main, from branch `v1x-usability` through dev. The hashes that count are in `SHA256SUMS` on the release page.
 
 1.0.0 (2026-12-24): tag `v1.0.0` on main, through PR #9 (v1 -> dev) and PR #7 (dev -> main). The release workflow builds the eight

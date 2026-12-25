@@ -3,6 +3,14 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## 1.1.1 (2026-12-25)
+
+One fix, for new recordings made with NVIDIA's encoder. Everything else is as in 1.1.0.
+
+- Fixed: players and tools that decode with Cisco's OpenH264 stopped after a few frames of such a recording. NVIDIA's encoder leaves out a
+  statement about long-term pictures that the H.264 standard asks for; OPR now adds it. The compressed pictures stay the same, bit for bit.
+- Recordings made with 1.0.0 or 1.1.0 are not repaired. They are complete: FFmpeg and Windows' own decoder read them to the end.
+
 ## 1.1.0 (2026-12-25)
 
 Easier to use; recordings are made as in 1.0.0. If you still use 0.1.0 or 0.1.2, please update: the privacy fixes of 1.0.0 are in this
