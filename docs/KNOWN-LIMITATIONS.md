@@ -1,6 +1,8 @@
 # Known limitations
 
 - Windows, on a second graphics chip's encoder (the display's one failed): about 190 MB more memory with NVENC, H.264 only.
+- Recordings made with NVIDIA's encoder by OPR 1.0.0 or 1.1.0 stop after a few frames in players and tools that use Cisco's OpenH264. 1.1.1 fixes
+  new recordings only. The old files are complete; FFmpeg and Windows' own decoder read them to the end.
 - Builds are unsigned. Windows and macOS show the first-launch warnings described in [INSTALL.md](INSTALL.md).
 - X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
   there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the

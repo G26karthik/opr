@@ -14,8 +14,14 @@ so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
   only be cut at key frames, and the page now says so before you save.
 - Fixed: after a very short pause the first frame could come too early.
 - Linux without a hardware encoder: recordings are 12 to 28 % smaller at the same quality.
-- Recordings made with NVIDIA's encoder announce their long-term pictures, as the H.264 standard asks. Players that use OpenH264 stopped
-  after a few frames.
+
+## 1.1.1 (2026-12-25)
+
+One fix, for new recordings made with NVIDIA's encoder. Everything else is as in 1.1.0.
+
+- Fixed: players and tools that decode with Cisco's OpenH264 stopped after a few frames of such a recording. NVIDIA's encoder leaves out a
+  statement about long-term pictures that the H.264 standard asks for; OPR now adds it. The compressed pictures stay the same, bit for bit.
+- Recordings made with 1.0.0 or 1.1.0 are not repaired. They are complete: FFmpeg and Windows' own decoder read them to the end.
 
 ## 1.1.0 (2026-12-25)
 
