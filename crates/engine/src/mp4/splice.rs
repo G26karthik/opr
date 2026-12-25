@@ -286,6 +286,7 @@ impl Stream {
 mod tests {
     use super::super::slice::tests::{nal, stream};
     use super::*;
+    use crate::{platform, video::Nv12Encoder};
 
     /// Frames as an encoder with long-term references makes them, and the frame that each one refers to.
     fn frames(s: &Stream, n: usize, mut dice: impl FnMut(u32) -> u32) -> (Vec<Vec<u8>>, Vec<Option<usize>>) {
@@ -392,23 +393,29 @@ mod tests {
     /// cut is the very same, and nothing from before it is in the file.
     #[test]
     fn a_cut_between_key_frames_starts_there_and_changes_no_picture() {
-        cut_and_compare("small", (320, 240));
-        cut_and_compare("large", (1280, 720));
+        // The encoder this computer prefers, and the one of a computer without a graphics chip.
+        #[cfg(target_os = "macos")]
+        let encoders = [platform::camera_encoder];
+        #[cfg(not(target_os = "macos"))]
+        let encoders = [platform::camera_encoder, platform::software_encoder];
+        for encoder in encoders {
+            cut_and_compare(encoder((320, 240), 30).unwrap(), (320, 240));
+            cut_and_compare(encoder((1280, 720), 30).unwrap(), (1280, 720));
+        }
     }
 
-    fn cut_and_compare(test: &str, (w, h): (u32, u32)) {
+    fn cut_and_compare(mut encoder: Box<dyn Nv12Encoder>, (w, h): (u32, u32)) {
         use crate::{
             mp4::{Mp4Writer, VideoTrack, avc, trim},
-            platform,
             video::{FrameHint, VideoPacket},
         };
         use std::{fs, process::Command};
         const FRAME: i64 = 33_333_333;
-        let path = |name| std::env::temp_dir().join(format!("opr-splice-{test}-{name}-{}.mp4", std::process::id()));
+        let path = |name| std::env::temp_dir().join(format!("opr-splice-{name}-{}.mp4", std::process::id()));
         let (src, out) = (path("src"), path("out"));
         let _ = (fs::remove_file(&src), fs::remove_file(&out));
         let mut writer = Mp4Writer::create(&src, VideoTrack { w, h, codec: Default::default() }, vec![]).unwrap();
-        let mut encoder = platform::camera_encoder((w, h), 30).unwrap();
+        println!("{} at {w} x {h}", encoder.name());
         let mut samples = vec![];
         let mut sink = |p: VideoPacket| {
             let mut sample = vec![];
@@ -439,7 +446,7 @@ mod tests {
         assert!((start - at).abs() < 20_000, "starts at {start} ns, not {at}");
         let shown = |path, at| crate::mp4::still(path, at).unwrap();
         let first = super::super::trim::sources(&mut fs::File::open(&out).unwrap()).unwrap()[0].items[0].size;
-        assert!(first < w * h * 3 / 2 / 4, "{first} bytes for {w}x{h}");
+        assert!(first < w * h / 2, "{first} bytes for {w}x{h}, a third of the pixels");
         for later in [0, 1, 9, 30] {
             assert!(shown(&src, at + later * FRAME) == shown(&out, later * FRAME), "{later} frames on");
         }

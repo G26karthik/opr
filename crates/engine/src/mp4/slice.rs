@@ -16,6 +16,8 @@ pub(super) struct Stream {
     pub bottom: bool,
     /// Whether P slices have to state that they use one reference, because the default is another number.
     pub state_refs: bool,
+    /// Whether slices state what the deblocking filter does. If not, it runs, which changes nothing at quantiser 0.
+    pub deblocking: bool,
     /// pic_init_qp_minus26
     pub qp: i32,
     /// Whether blocks say which transform they use (transform_8x8_mode_flag).
@@ -100,7 +102,7 @@ impl Stream {
             }
             red = r.se()?;
         }
-        let usual = cabac && groups == 0 && !weighted && deblocking && !redundant;
+        let usual = cabac && groups == 0 && !weighted && !redundant;
         // A colour that is coarser than the brightness could not be stored exactly (`exact`).
         (usual && blue.max(red) <= 0).then_some(Self {
             sps: sps.to_vec(),
@@ -109,6 +111,7 @@ impl Stream {
             pps_id,
             bottom,
             state_refs: refs != 0,
+            deblocking,
             qp,
             large,
         })
@@ -184,9 +187,11 @@ impl Stream {
             h.cabac = r.ue()?;
         }
         h.qp = r.se()?;
-        h.deblock.0 = r.ue()?;
-        if h.deblock.0 != 1 {
-            (h.deblock.1, h.deblock.2) = (r.se()?, r.se()?);
+        if self.deblocking {
+            h.deblock.0 = r.ue()?;
+            if h.deblock.0 != 1 {
+                (h.deblock.1, h.deblock.2) = (r.se()?, r.se()?);
+            }
         }
         Some((h, r.pos.div_ceil(8)))
     }
@@ -241,10 +246,12 @@ impl Stream {
             w.ue(h.cabac);
         }
         w.se(h.qp);
-        w.ue(h.deblock.0);
-        if h.deblock.0 != 1 {
-            w.se(h.deblock.1);
-            w.se(h.deblock.2);
+        if self.deblocking {
+            w.ue(h.deblock.0);
+            if h.deblock.0 != 1 {
+                w.se(h.deblock.1);
+                w.se(h.deblock.2);
+            }
         }
         while !w.bits.is_multiple_of(8) {
             w.put(1, 1); // cabac_alignment_one_bit
@@ -292,7 +299,17 @@ pub(super) mod tests {
 
     pub fn stream(order_bits: Option<usize>) -> Stream {
         let coding = Coding { number_bits: 4, order_bits, refs: 4, blocks: (4, 3) };
-        Stream { sps: vec![], pps: vec![], coding, pps_id: 0, bottom: false, state_refs: false, qp: 0, large: false }
+        Stream {
+            sps: vec![],
+            pps: vec![],
+            coding,
+            pps_id: 0,
+            bottom: false,
+            state_refs: false,
+            deblocking: true,
+            qp: 0,
+            large: false,
+        }
     }
 
     pub fn nal(s: &Stream, h: &Header, kind: u8, data: &[u8]) -> Vec<u8> {

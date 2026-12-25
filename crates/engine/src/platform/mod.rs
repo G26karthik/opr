@@ -74,6 +74,8 @@ pub mod h264lib;
 mod openh264;
 #[cfg(target_os = "linux")]
 pub(crate) use openh264::pictures;
+#[cfg(all(target_os = "linux", test))]
+pub(crate) use openh264::software_encoder;
 #[cfg(not(target_os = "linux"))]
 pub mod h264lib {
     use crate::{Error, Result};

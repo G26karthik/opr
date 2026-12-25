@@ -373,6 +373,8 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
 - Lossless in an ordinary profile (`mp4/exact.rs`). At quantiser 0 the values a 4x4 block can decode to lie closer together than whole
   numbers, so for every block there are levels that round to exactly its pixels: the nearest ones for 90 to 99 % of the blocks, a neighbour
   after a short search for the rest. 0.2 to 1 MB for a 1080p picture; as raw blocks (I_PCM) the same pictures took 1.3 to 3.1 MB.
+- OpenH264 (Linux without a hardware encoder) now uses CABAC: 12 to 28 % fewer bytes on three recordings at quantiser 22, 26 and 32, the same
+  PSNR and processor time. Its default, CAVLC, also kept its recordings from being cut exactly; the hosted CI machines showed that.
 - Close is not enough: coding that picture anew at quantiser 4 (62 dB) looked right in still scenes, but where the picture moves the frames
   after it drifted from 61 to 39 dB within 230 frames.
 - The Windows decoder with MF_LOW_LATENCY works on one frame at a time. Without it a cut and its preview take about half the time.

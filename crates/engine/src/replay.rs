@@ -212,19 +212,35 @@ mod tests {
         au
     }
 
-    fn path(name: &str) -> std::path::PathBuf {
+    /// A file that goes when its test ends: one of them is 300 MB.
+    struct Temporary(std::path::PathBuf);
+
+    impl std::ops::Deref for Temporary {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Temporary {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn path(name: &str) -> Temporary {
         let dir = std::env::temp_dir().join("opr-replay-test");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}-{}.mp4", std::process::id()));
         let _ = fs::remove_file(&path);
-        path
+        Temporary(path)
     }
 
     /// A recording in the making, as the session drives it: the writer on a real file and the ring beside it.
     struct Rec {
         ring: Ring,
         mp4: Mp4Writer,
-        path: std::path::PathBuf,
+        path: Temporary,
         audio: bool,
         packets: i64,
         /// The next picture.
@@ -347,10 +363,7 @@ mod tests {
         assert!(clip.frames.iter().all(|f| bytes(&clip, f)[5] == 0x22), "only the new file's pictures");
         let saved = path("new-clip");
         clip.save(&saved).unwrap();
-        assert!(fs::metadata(&saved).unwrap().len() > 0);
-        for p in [saved, new] {
-            let _ = fs::remove_file(p);
-        }
+        assert!(fs::metadata(&*saved).unwrap().len() > 0);
     }
 
     fn mem_finish(mp4: Mp4Writer, end: i64) {
@@ -390,8 +403,8 @@ mod tests {
         assert!(clip.save(&saved).is_err(), "never overwrites");
         // The recording is not harmed: it goes on, and a crash after the save still leaves it recoverable.
         rec.feed(5, 25, 300, 0x55);
-        let recording = rec.path.clone();
-        drop(rec);
+        let Rec { ring, mp4, path: recording, .. } = rec;
+        drop((ring, mp4));
         assert!(recover(&recording).unwrap(), "the unfinished recording is completed");
         let Some(ffprobe) = crate::testing::tool("ffprobe") else { return };
         let count =
@@ -402,18 +415,14 @@ mod tests {
         let starts = probe(&ffprobe, &saved, &["-show_entries", "stream=start_time", "-of", "csv=p=0"]);
         assert_eq!(starts.lines().count(), 2);
         assert!(starts.lines().all(|s| s.parse::<f64>().unwrap().abs() < 0.001), "{starts}");
-        for p in [saved, recording] {
-            let _ = fs::remove_file(p);
-        }
     }
 
     #[test]
     fn a_finished_recording_cannot_be_read_back() {
         let mut rec = Rec::new("done", 5, false);
         rec.feed(5, 25, 100, 0x55);
-        let Rec { ring, mp4, path, .. } = rec;
+        let Rec { ring, mp4, path: _path, .. } = rec;
         mp4.finish(5 * SECOND).unwrap();
         assert!(ring.clip().is_err());
-        let _ = fs::remove_file(path);
     }
 }

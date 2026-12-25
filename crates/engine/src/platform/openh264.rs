@@ -49,6 +49,8 @@ impl OpenH264 {
         let mut this = Self { encoder, u: Vec::new(), v: Vec::new(), qp: 26 };
         this.adjust(|p| {
             p.sSpatialLayers[0].iDLayerQp = 26;
+            // CABAC: 12 to 28 % smaller at the same quality and processor time, and what an exact cut needs.
+            p.iEntropyCodingModeFlag = 1;
             p.iMultipleThreadIdc = SLICES as u16;
             p.sSpatialLayers[0].sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
             p.sSpatialLayers[0].sSliceArgument.uiSliceNum = SLICES;
@@ -77,6 +79,12 @@ impl OpenH264 {
 
 fn fail(e: ::openh264::Error) -> Error {
     Error::platform("Encoding video", e)
+}
+
+/// The encoder of a computer without another one, for tests on a computer that has one.
+#[cfg(test)]
+pub(crate) fn software_encoder((w, h): (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    Ok(Box::new(OpenH264::new(w, h, fps)?))
 }
 
 /// An NV12 picture seen as I420: the luma plane is shared, the chroma planes are split.

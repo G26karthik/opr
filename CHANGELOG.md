@@ -12,6 +12,7 @@ so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 - Cut starts at exactly the time you ask for (H.264). Before, it moved to the next key frame, on a still screen up to half a minute later.
   Every frame after the start is the recorded one, bit for bit, and still nothing from before the cut is in the file. An AV1 recording can
   only be cut at key frames, and the page now says so before you save.
+- Linux without a hardware encoder: recordings are 12 to 28 % smaller at the same quality.
 - Recordings made with NVIDIA's encoder announce their long-term pictures, as the H.264 standard asks. Players that use OpenH264 stopped
   after a few frames.
 
