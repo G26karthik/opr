@@ -2,7 +2,8 @@
 # and no graphics chip, so everybody renders and encodes on four processor threads: these numbers say nothing about a
 # computer with a hardware encoder. Start it by hand, or with the label "compare" on a pull request.
 # With the number of a release run it checks that run's Windows x64 package instead: a program that can open a camera is
-# driven by a script only where there is none.
+# driven by a script only where there is none. The same run says what that package, OBS Studio, ShareX and Cap cost before they
+# record: size on disk, time until the first window, memory while they wait.
 name: Comparison
 
 on:
@@ -105,6 +106,23 @@ jobs:
         run: |
           python crates/bench/scripts/live.py run --recorders app-old --scenes staticdoc,desktop --seconds 10 --reps 2 --budget-min 10
           python -c "import csv; r = list(csv.DictReader(open(r'D:\results\live_raw.csv', encoding='utf-8'))); print([(x['id'], x['status'], x['video_frames'], x['ssim_edge_t']) for x in r]); assert len(r) == 4 and all(x['status'] == 'ok' for x in r)"
+      - name: What it costs before it records, beside OBS Studio, ShareX and Cap
+        run: |
+          gh release download --repo obsproject/obs-studio --pattern '*-Windows-x64.zip' --dir D:\dl-other
+          gh release download --repo ShareX/ShareX --pattern '*-portable-x64.zip' --dir D:\dl-other
+          Invoke-WebRequest https://cap.so/download/windows -OutFile D:\dl-other\cap-setup.exe
+          Get-ChildItem D:\dl-other | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_).Hash.ToLower()) $($_.VersionInfo.ProductVersion)" }
+          Expand-Archive (Get-Item D:\dl-other\OBS*.zip) D:\live\obs -Force
+          Expand-Archive (Get-Item D:\dl-other\ShareX*.zip) D:\sharex
+          Start-Process D:\dl-other\cap-setup.exe /S -Wait
+          $cap = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter 'Cap*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup' } | Sort-Object Length -Descending | Select-Object -First 1
+          "cap: $($cap.FullName) $($cap.VersionInfo.ProductVersion)"
+          $share = Get-ChildItem D:\sharex -Recurse -Filter ShareX.exe | Select-Object -First 1
+          New-Item D:\live\obs\portable_mode.txt -Force | Out-Null
+          New-Item -ItemType Directory D:\obs-out -Force | Out-Null
+          Push-Location crates/bench/scripts
+          python -c "from live_obs import Obs; from pathlib import Path; Obs('default', r'D:\live', tray=False).prepare(Path(r'D:\obs-out'), 30)"
+          python footprint.py D:\results\footprint.csv "OPR=$((Get-ChildItem D:\package -Recurse -Filter opr.exe).DirectoryName)|opr.exe|" "OBS=D:\live\obs|bin\64bit\obs64.exe|--disable-shutdown-check --disable-updater --profile default --collection livebench" "ShareX=$($share.DirectoryName)|ShareX.exe|" "Cap=$($cap.DirectoryName)|$($cap.Name)|"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
