@@ -1,0 +1,42 @@
+path: /extension/privacy/
+title: Privacy: what the OPR browser extension does with your recordings
+description: What the OPR extension for Chrome and Edge records, what it stores on your computer, when something leaves it, which pages it can see, and how to delete it all.
+
+<article class="text">
+<h1>What the browser extension does with your recordings</h1>
+<p>This page is about OPR for Chrome and Edge. The program for the desktop has <a href="{{root}}privacy/">a page of its own</a>. Last changed on 27 December 2026.</p>
+<p><strong>In short:</strong> recordings stay on your computer until you press a button that gives them to a website or uploads them to a server of your own. The makers of OPR receive nothing.</p>
+<h2>What it records</h2>
+<p>The tab, window or screen that you choose in the browser's own window, each time you press Record. Its sound, if you leave the switch in that window on. Your camera and microphone, once you have switched them on in OPR. While they are switched on, the open panel also uses them to show you the picture and the level; that is not stored.</p>
+<h2>What it stores on your computer</h2>
+<ul>
+<li><strong>Your recordings,</strong> with title, date, length and size.</li>
+<li><strong>Where you gave them:</strong> for each recording, the names of the sites it went to, such as "GitHub", or the site's address if OPR has no name for it, and links that you made. The panel shows you these.</li>
+<li><strong>Your settings,</strong> such as countdown, size, chosen microphone and the place of the camera.</li>
+<li><strong>A share server of your own,</strong> if you connect one: its address and password.</li>
+</ul>
+<p>All of this is in the private storage that your browser keeps for OPR. OPR does not encrypt it: somebody who can use your account on this computer could read it.</p>
+<h2>If a recording is cut off</h2>
+<p>OPR writes a recording to your disk while it runs. If the browser crashes, what was written until then stays there, and the next time you open OPR it appears among your recordings. If you press Discard, it is deleted.</p>
+<h2>When something leaves your computer</h2>
+<ul>
+<li><strong>Put into a page.</strong> OPR hands the video to the page you are writing on, as if you had attached the file. The website then has it, and its own privacy rules apply. Many websites upload an attachment at once, before you send your message. If OPR cannot tell which text box you mean, or the page changes meanwhile, it asks you to click the right one first.</li>
+<li><strong>Upload, copy link.</strong> Only if you have connected a share server of your own. The video and its title go there, and everybody who has the link can watch it. OPR asks before the first upload.</li>
+<li><strong>Upload while recording.</strong> A switch on the start page, for the same server. It is off until you turn it on, and the panel says so while it uploads. If you discard such a recording, OPR also asks your server to delete it; after a crash or without a connection, parts may be left there.</li>
+</ul>
+<p>Saving an MP4 puts a copy into your downloads folder. If another program copies that folder to a cloud, it copies the recording too.</p>
+<h2>Which pages it can see</h2>
+<p>Only a page on which you clicked OPR's button, and only until you leave that site in that tab. There OPR</p>
+<ul>
+<li>shows a small picture of the page in the panel, which is not stored;</li>
+<li>reads the page's address and title, to know its name and how large a file may be there;</li>
+<li>looks for the text box and the attachment field when you put a recording into the page, and reads their labels to notice when you have switched to another conversation. It does not store or send what you write.</li>
+</ul>
+<h2>What the makers of OPR receive</h2>
+<p>Nothing from the extension: no recordings, no statistics, no crash reports. There is no account. The store where you install it shows us totals, such as the number of installations. Nothing is sold, and nothing is used for advertising.</p>
+<p>The use of information received from Chrome APIs adheres to the <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
+<h2>Deleting it</h2>
+<p>Delete a recording in OPR, and it is gone from this computer together with what is noted about it. Copies on your connected share server are deleted with it if the server can be reached. A copy that you gave to a website has to be deleted there. Removing the extension deletes its recordings, settings and the server's password.</p>
+<h2>Check it, or ask</h2>
+<p>The whole <a href="{{repo}}">source</a> is public. Please <a href="{{repo}}/issues/new/choose">open an issue</a> with a question, or <a href="{{repo}}/security/advisories/new">report a security problem privately</a>. When this page changes, the date at the top changes, and older versions stay visible in the source.</p>
+</article>
