@@ -8,7 +8,6 @@ fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify({ manifest_vers
 fs.writeFileSync(path.join(ext, 'p.html'), '<title>p</title>');
 const b = await browser({ ext }), p = await b.open(b.url('p.html'), 400, 300), ask = m => p.run(`return chrome.management.getPermissionWarningsByManifest(${JSON.stringify(JSON.stringify(m))})`);
 console.log('as it ships:', await ask(manifest));
-console.log('with Google Drive:', await ask({ ...manifest, permissions: [...manifest.permissions, 'identity'] }));
 console.log('for comparison, access to all sites:', await ask({ ...manifest, host_permissions: ['<all_urls>'] }));
 await b.close();
 fs.rmSync(ext, { recursive: true, force: true });

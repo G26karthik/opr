@@ -17,9 +17,9 @@ recorder.js             hidden document: screen, microphone, camera; keeps the s
 worker.js               one recording: pictures and sound in, a file in private storage out, complete every second
 editor.js               exact cuts and copies that fit a size
 welcome.html            opened once: three steps and a box to practise on
-lib/mp4 encoder sound audio scheduler compose timeline fit remake library insert places upload drive hear
+lib/mp4 encoder sound audio scheduler compose timeline fit remake library insert places upload hear
 share/                  optional server for own links: one Cloudflare Worker over one bucket
-store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`); privacy; Google Drive
+store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`); privacy page
 ```
 
 Rules that came from faults seen in running code:
@@ -29,6 +29,7 @@ Rules that came from faults seen in running code:
 - The frame is fixed after Chrome's "sharing this tab" bar has opened; a slightly smaller tab is placed pixel by pixel, never stretched.
 - Every source is placed on one clock; holes in the sound become silence.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
+- A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
 - A page has taken a file only when it stopped the drop *and* looked at the file.
 - Text is never scaled down to fit a size. What cannot stay readable is refused, with the length that would fit.
 

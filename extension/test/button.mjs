@@ -32,8 +32,8 @@ try {
   // Another page, on which the button was not pressed.
   const other = await b.attach((await b.send('Target.createTarget', { url: s.url + '/composers.html?other' })).targetId);
   await sleep(1500);
-  check('on another page OPR asks for the click', (await words()).includes('Put into this page'), await words());
+  check('on another page OPR asks for the click', (await words()).includes("click OPR's button in the toolbar there"), await words());
   await p.run("[...document.querySelectorAll('button')].find(b => b.innerText.includes('Put into')).click()");
   await sleep(600);
-  check('and does not reach it before', (await words()).includes("Click OPR's button") && !(await other.run('return got.length')), await words());
+  check('and does not reach it before', !(await other.run('return got.length')));
 } catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); process.exit(failed ? 1 : 0); }

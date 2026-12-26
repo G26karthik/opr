@@ -1,5 +1,6 @@
 // The panel as people use it, in Chrome's real side panel, with pictures of every screen in out/: node test/panel.mjs
 import { browser, here, out, serve, sleep } from './chrome.mjs';
+import { share } from './share.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,6 +94,7 @@ try {
   const parts = (await page.run('return got')).slice(before);
   check('sent in parts, each within the size', parts.length > 1 && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
+  check('the parts are asked for once', !(await words()).includes('Click into'));
   // A page that only takes files through its own button.
   await page.send('Page.navigate', { url: s.url + '/places.html?button' });
   await sleep(900);
@@ -100,9 +102,24 @@ try {
   await until('attach or upload button', 20000);
   await sleep(300);
   await shot('button');
-  await page.run("document.getElementById('b').click()");
+  await sleep(200);
+  const [bx, by] = await page.run("const r = document.getElementById('b').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
+  for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: bx, y: by, button: 'left', clickCount: 1 });
   await until('given to');
   check('handed over through the button of the page', (await page.run('return got'))[0]?.[0] === 'button', await page.run('return got'));
+  // Two drafts and no cursor: OPR asks, and the clicked one gets it.
+  await page.send('Page.navigate', { url: s.url + '/places.html?two' });
+  await sleep(900);
+  await press('Put into');
+  await until('Click into the text box');
+  await sleep(300);
+  await shot('ask');
+  const [ax, ay] = await page.run("const r = document.getElementById('a').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
+  for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: ax, y: ay, button: 'left', clickCount: 1 });
+  for (let i = 0; i < 60 && !(await page.run('return got.length')); i++) await sleep(50);
+  check('of two drafts the clicked one gets it', (await page.run('return got')).map(g => g[0]).join() === 'a');
+  await page.send('Page.navigate', { url: s.url + '/places.html?button' });
+  await sleep(900);
   // Left without an answer: the page's button is its own again.
   await press('Put into');
   await until('attach or upload button', 20000);
@@ -111,20 +128,9 @@ try {
   await page.send('Page.setInterceptFileChooserDialog', { enabled: true });
   await page.run("document.getElementById('b').click()");
   await sleep(400);
-  check('nothing is handed over after leaving', (await page.run('return got')).length === 1);
+  check('nothing is handed over after leaving', (await page.run('return got')).length === 0);
   await p.run("document.querySelector('.take').click()");
   await sleep(400);
-  // Google Drive, played by a stand-in that loses a connection and takes only half of a part.
-  const drive = await p.run(`const { toDrive } = await import('./lib/drive.js'), log = [], size = 9000000, got = new Uint8Array(size), real = globalThis.fetch; let have = 0, calls = 0;
-    chrome.identity = { getAuthToken: async () => ({ token: log.includes('forgotten') ? 'T' : 'old' }), removeCachedAuthToken: async ({ token }) => { if (token === 'old') log.push('forgotten'); } };
-    globalThis.fetch = async (url, o) => { url = String(url); if (o.headers.authorization && o.headers.authorization !== 'Bearer T') return new Response('', { status: 401 });
-      if (url.includes('uploadType')) return new Response('{}', { headers: { location: 'https://up/1' } });
-      if (url.includes('/permissions')) { log.push(o.body); return new Response('{}'); }
-      const range = o.headers['content-range']; calls++; if (calls === 2) throw new TypeError('network');
-      if (!range.includes('*')) { const [, a, z] = range.match(/(\\d+)-(\\d+)/).map(Number), part = new Uint8Array(await o.body.arrayBuffer()), take = calls === 4 ? Math.floor(part.length / 2 / 262144) * 262144 : part.length; if (a !== have || part.length !== z - a + 1) throw new Error('wrong place'); got.set(part.subarray(0, take), a); have += take; }
-      return have === size ? new Response(JSON.stringify({ id: 'F', webViewLink: 'https://drive/F' })) : new Response('', { status: 308, headers: { range: 'bytes=0-' + (have - 1) } }); };
-    try { const data = new Uint8Array(size).map((_, i) => i * 31); const link = await toDrive(new File([data], 'a.mp4')); return { link, same: got.every((x, i) => x === data[i]), calls, log }; } finally { globalThis.fetch = real; }`);
-  check('Google Drive: a link after a lost connection', drive.link === 'https://drive/F' && drive.same && drive.log.join().includes('anyone'), drive);
   await press('All recordings');
   await until('on this computer');
   await shot('list');
@@ -132,7 +138,17 @@ try {
   await press('Settings');
   await until('Countdown');
   await shot('settings');
+  // Connecting a server of one's own lets nothing leave the computer.
+  const server = await share();
+  await p.run(`const [a, w] = ['url', 'password'].map(t => document.querySelector('input[type=' + t + ']')); a.value = '${server.url.replace('127.0.0.1', 'localhost')}'; w.value = 'test';`);
+  await press('Connect');
+  await until('Nothing is uploaded until you ask');
   await press('Back');
+  const live = await p.run("return [(await chrome.storage.local.get('options')).options.uploadLive, [...document.querySelectorAll('label.field')].find(l => l.innerText.includes('while recording'))?.querySelector('input').checked]");
+  check('a connected server gets nothing by itself', live.join() === 'false,false' && server.store.size === 0, live);
+  server.close();
+  await p.run("(await import('./panel.js')).keep({ server: null }); (await import('./panel.js')).show('home');");
+  check('where recordings went is still known', JSON.stringify(await p.run("return (await (await import('./lib/library.js')).listTakes())[0].sent")) === '["127.0.0.1"]');
   // The welcome page, on which the first recording lands.
   const { targetId } = await b.send('Target.createTarget', { url: b.url('welcome.html') }), welcome = await b.attach(targetId);
   await sleep(1200);

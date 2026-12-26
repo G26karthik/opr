@@ -2,6 +2,7 @@
 import { channel, say } from './lib/talk.js';
 import { saveTake, updateTake } from './lib/library.js';
 import { LAYOUT } from './lib/compose.js';
+import { removeLink } from './lib/upload.js';
 
 const SILENT = 0.004; // about -48 dBFS
 let state = { phase: 'idle' };
@@ -29,6 +30,13 @@ const running = () => ['recording', 'paused'].includes(state.phase);
 function release() {
   streams.flatMap(s => s.getTracks()).forEach(t => t.stop());
   streams = [];
+}
+
+/** Takes the parts of a recording off the user's server that were sent before it was thrown away or broke off. */
+function unshare() {
+  if (!options.share) return;
+  uploads++;
+  removeLink(options.share, options.share.id).catch(e => console.warn('parts may be left on the server', e)).finally(() => { uploads--; leaveWhenAlone(); });
 }
 
 /** Back to the start, with a fresh worker whose encoder is warm. */
@@ -81,6 +89,7 @@ const heard = {
     // What was recorded stays playable; the panel repairs it once the worker has let go of the file.
     release();
     worker.terminate();
+    unshare();
     await new Promise(r => setTimeout(r, 500));
     reset({ error: 'The recording was interrupted (' + message + '). What was recorded until then is kept.', take: null });
   },
@@ -193,6 +202,7 @@ const orders = {
     if (!running()) return;
     const { id } = options, root = await navigator.storage.getDirectory();
     reset();
+    unshare();
     for (let i = 0; i < 20; i++) try { await root.removeEntry(id + '.mp4'); break; } catch { await new Promise(r => setTimeout(r, 100)); } // the worker's lock ends a little later
   },
 };

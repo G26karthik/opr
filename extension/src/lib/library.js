@@ -12,9 +12,9 @@ export async function takeFile(id, title) {
 export const fileName = title => title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').trim().slice(0, 120) + '.mp4';
 
 export async function saveTake(take) {
-  const { id, title, created, seconds, bytes, w, h, link } = take;
+  const { id, title, created, seconds, bytes, w, h, link, links, sent } = take; // sent: names of the places it was given to
   const out = await (await (await root()).getFileHandle(id + '.json', { create: true })).createWritable();
-  await out.write(JSON.stringify({ id, title, created, seconds, bytes, w, h, link }));
+  await out.write(JSON.stringify({ id, title, created, seconds, bytes, w, h, link, links, sent }));
   await out.close();
 }
 

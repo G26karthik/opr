@@ -6,7 +6,7 @@ const box = document.getElementById('box');
 function show(file) {
   const video = document.createElement('video'), done = document.createElement('p');
   Object.assign(video, { controls: true, playsInline: true, src: URL.createObjectURL(file) });
-  done.textContent = size(file.size) + '. That is all there is to it. On the page you are writing on it works the same way.';
+  done.textContent = size(file.size) + '. That is all there is to it. It works the same way on the page you are writing on.';
   box.replaceChildren(video, done);
   box.classList.add('full');
 }

@@ -3,7 +3,7 @@
   "name": "OPR: screen recorder",
   "short_name": "OPR",
   "version": "2.0.0",
-  "description": "Record a tab, a window or the screen, and put the small MP4 straight into the page you are writing on. No account, no cloud.",
+  "description": "Record a tab, a window, the screen or yourself, make it fit, and put the MP4 directly into the page you are writing on. No account.",
   "minimum_chrome_version": "130",
   "icons": {
     "16": "icons/16.png",
@@ -33,10 +33,6 @@
     "activeTab",
     "scripting"
   ],
-  "optional_host_permissions": [
-    "https://*/*",
-    "http://localhost/*"
-  ],
   "commands": {
     "_execute_action": {
       "suggested_key": {
@@ -61,8 +57,5 @@
       },
       "description": "Camera: bubble, full picture, hidden"
     }
-  },
-  "optional_permissions": [
-    "identity"
-  ]
+  }
 }

@@ -13,7 +13,7 @@ import { result } from './result.js';
 navigator.locks.request('panel', { mode: 'shared' }, () => new Promise(() => {}));
 
 const app = document.getElementById('app'), side = location.search === '?side';
-const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, live: true };
+const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, uploadLive: false };
 export const options = { ...DEFAULTS, ...(await chrome.storage.local.get('options')).options };
 options.layout = { ...LAYOUT, ...options.layout, mode: 'bubble' };
 export const keep = change => { Object.assign(options, change); chrome.storage.local.set({ options }); };
@@ -54,7 +54,7 @@ const round = (name, label, onclick) => el('button.pill.icon', { 'aria-label': l
 const allowed = async name => (await navigator.permissions.query({ name })).state === 'granted';
 
 let asked = null;
-/** The first time, Chrome's question about a device has to be answered on a page of its own; then `change` is made. */
+/** The first time, the browser's question about a device has to be answered on a page of its own; then `change` is made. */
 function ask(kind, change) {
   asked = { kind, change };
   return chrome.tabs.create({ url: 'permit.html?want=' + kind + '&back=' + (page?.id ?? '') });
@@ -143,15 +143,15 @@ export function sizeChoice(changed = () => {}) {
     auto, ...[...LIMITS, 0].map(n => el('option', { value: n }, limitName(n))));
   const name = () => { auto.textContent = page?.limit ? size(page.limit) + ', for ' + page.name : size(LIMITS[0]) + ', fits most places'; s.value = String(options.target); };
   name();
-  return { field: el('label.field', {}, 'Size limit', s), name };
+  return { field: el('label.field', {}, 'Make it fit', s), name };
 }
 
 async function start() {
   notice = null;
   await chrome.runtime.sendMessage({ to: 'background', type: 'wake' });
   chrome.storage.session.set({ home: page?.id ?? null });
-  const { source, micOn, mic, cameraOn, camera, layout, countdown, look, fps, cleanVoice, server, live } = options;
-  say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: (cameraOn || source === 'camera') && camera, layout, countdown, look, fps, cleanVoice, target: target(), share: server && live && { ...server, id: newId() } });
+  const { source, micOn, mic, cameraOn, camera, layout, countdown, look, fps, cleanVoice, server, uploadLive } = options;
+  say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: (cameraOn || source === 'camera') && camera, layout, countdown, look, fps, cleanVoice, target: target(), share: server && uploadLive && { ...server, id: newId() } });
 }
 
 const SCREENS = {
@@ -178,7 +178,7 @@ const SCREENS = {
       const rescued = takes.filter(t => t.rescued);
       if (rescued.length) notice = rescued.length === 1 ? 'A recording that was cut off has been saved: ' + rescued[0].title : rescued.length + ' recordings that were cut off have been saved.';
       if (notice) { warn.textContent = notice; warn.hidden = false; }
-      if (!takes.length) recent.replaceChildren(el('p.soft', {}, 'Record something, then put the video straight into the page you are writing on. No account. It stays on this computer until you do.'));
+      if (!takes.length) recent.replaceChildren(el('p.soft', {}, 'Record something. Make it fit. Put it directly where you need it. No account; it stays on this computer until you put it somewhere.'));
       else recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
     });
     const go = el('button.pill.wide.record', { onclick: start }, el('span.disc'), 'Record', key);
@@ -186,14 +186,14 @@ const SCREENS = {
     return {
       root: [head('OPR', round('list', 'Recordings', () => show('list')), round('gear', 'Settings', () => show('settings'))), warn, stage,
         camera && cameraLook(camera), sources, only ? mic : el('div.pair', {}, device('camera', 'Camera'), mic), chosen.field,
-        host && el('label.field', {}, 'Upload to ' + host + ' while recording', el('input', { type: 'checkbox', checked: options.live, onchange: e => keep({ live: e.target.checked }) })), go, recent].filter(Boolean),
+        host && el('label.field', {}, 'Upload to ' + host + ' while recording', el('input', { type: 'checkbox', checked: options.uploadLive, onchange: e => keep({ uploadLive: e.target.checked }) })), go, recent].filter(Boolean),
       page() { picture(); chosen.name(); },
       update(s) { if (s.error) { warn.textContent = s.error; warn.hidden = false; } go.disabled = s.phase !== 'idle'; },
       leave() { camera?.leave?.(); listen?.(); },
     };
   },
 
-  choosing: () => ({ root: [head('Choose what to record'), el('p.soft', {}, "Pick it in Chrome's window. Sound comes along when its switch there is on.")] }),
+  choosing: () => ({ root: [head('Choose what to record'), el('p.soft', {}, "Pick it in the browser's window. For sound, leave the switch there on.")] }),
 
   countdown() {
     const ring = el('div.ring', { role: 'timer' }), warn = el('p.note', { hidden: true });
@@ -237,7 +237,7 @@ const SCREENS = {
         const now = s.phase + s.muted;
         if (now === drawn) return;
         drawn = now;
-        pause.replaceChildren(icon(s.phase === 'paused' ? 'play' : 'pause'), s.phase === 'paused' ? 'Go on' : 'Pause');
+        pause.replaceChildren(icon(s.phase === 'paused' ? 'play' : 'pause'), s.phase === 'paused' ? 'Resume' : 'Pause');
         sign.replaceChildren(icon('mic', s.muted));
         label.textContent = s.muted ? 'Muted' : 'Microphone';
         mute.setAttribute('aria-pressed', String(!s.muted));
@@ -249,7 +249,7 @@ const SCREENS = {
 
   saving: () => ({ root: [el('p.soft', { style: { textAlign: 'center', padding: '60px 0' } }, 'Saving')] }),
 
-  result: take => result(take),
+  result: (take, why) => result(take, why),
 
   list() {
     const box = el('div');
@@ -262,24 +262,24 @@ const SCREENS = {
     const check = (label, on, change) => el('label.field', {}, label, el('input', { type: 'checkbox', checked: on, onchange: e => change(e.target.checked) }));
     const { url = '', token = '' } = options.server ?? {}, address = el('input', { type: 'url', value: url, placeholder: 'https://' }), secret = el('input', { type: 'password', value: token, autocomplete: 'off' });
     const connect = async () => {
-      if (!address.value.trim()) { keep({ server: null }); return tell('Links are off'); }
+      if (!address.value.trim()) { keep({ server: null, uploadLive: false }); return tell('Links are off'); }
       const base = address.value.trim().replace(/\/+$/, '');
       try {
-        const origin = new URL(base).origin;
-        if (!(await chrome.permissions.request({ origins: [origin + '/*'] }))) return tell('Chrome was not allowed to reach the server');
+        const { protocol, hostname } = new URL(base);
+        if (protocol !== 'https:' && hostname !== 'localhost') return tell('The address has to begin with https://');
         const r = await fetch(base + '/api/check', { headers: { authorization: 'Bearer ' + secret.value.trim() } });
         if (!r.ok) throw new Error(r.status === 401 ? 'The password is not right' : 'The server answered ' + r.status);
-        keep({ server: { url: base, token: secret.value.trim() } });
-        keep({ live: true });
-        tell('Connected. Recordings are now uploaded there while you record; the start page has a switch for it.');
-      } catch (e) { tell(e instanceof TypeError ? 'No server was found there' : e.message); }
+        // Connecting allows nothing to leave the computer: that takes a press on Upload, or the switch on the start page.
+        keep({ server: { url: base, token: secret.value.trim() }, uploadLive: false });
+        tell('Connected. Nothing is uploaded until you ask for it.');
+      } catch (e) { tell(e instanceof TypeError ? 'No share server was found there' : e.message); }
     };
     return { root: [head('Settings', round('back', 'Back', () => show('home'))),
       pick('Countdown', 'countdown', [[0, 'None'], [3, '3 seconds'], [5, '5 seconds']]),
-      pick('Picture', 'look', [['small', 'Smallest files'], ['auto', 'Automatic'], ['sharp', 'Sharpest']]),
-      pick('Pictures a second', 'fps', [[30, '30'], [60, '60, larger files']]),
+      pick('Quality', 'look', [['small', 'Smallest files'], ['auto', 'Automatic'], ['sharp', 'Sharpest']]),
+      pick('Frames per second', 'fps', [[30, '30'], [60, '60, larger files']]),
       check('Remove noise and echo from the voice', options.cleanVoice, on => keep({ cleanVoice: on })),
-      el('h2', {}, 'Keys'),
+      el('h2', {}, 'Shortcuts'),
       el('button.pill', { onclick: () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }) }, 'Change the shortcuts'),
       el('h2', {}, 'Links from your own server'),
       el('p.soft', {}, 'For people who run one. Without it, recordings go into the page you write on, or into a file.'),
@@ -304,7 +304,7 @@ channel.onmessage = ({ data }) => {
   if (side && before.phase === 'choosing' && state.phase === 'countdown' && ['monitor', 'window'].includes(state.surface)) return window.close();
   const wanted = VIEWS[state.phase];
   if (wanted) { if (view !== wanted) show(wanted); else screen.update?.(state); return; }
-  if (state.take && state.take.id !== before.take?.id) { chrome.storage.session.remove('fresh'); return show('result', state.take); }
+  if (state.take && state.take.id !== before.take?.id) { chrome.storage.session.remove('fresh'); return show('result', state.take, state.note); }
   if (Object.values(VIEWS).includes(view)) return show('home');
   screen.update?.(state);
 };

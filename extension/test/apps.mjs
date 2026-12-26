@@ -95,8 +95,8 @@ try {
   await picture(page, 'before');
   const focus = await page.run("const e = document.activeElement; return e.tagName + ' ' + (e.name || e.id || e.className)"), own = await b.open(b.url('panel.html'), 420, 900);
   await page.send('Page.bringToFront');
-  const before = Date.now(), how = await own.run(`const { insert } = await import('./lib/insert.js'), t = (await chrome.tabs.query({})).find(t => t.url?.startsWith(${JSON.stringify(new URL(app.page).origin)})), f = await (await fetch('${s.url}/out/clip.mp4')).blob(); return insert(t.id, new File([f], 'clip.mp4', { type: 'video/mp4' }));`);
-  const ok = !!how && await until(app.done, 30000);
+  const before = Date.now(), how = await own.run(`const { aim, insert, leave } = await import('./lib/insert.js'), t = (await chrome.tabs.query({})).find(t => t.url?.startsWith(${JSON.stringify(new URL(app.page).origin)})), f = await (await fetch('${s.url}/out/clip.mp4')).blob(); const sure = await aim(t.id), how = sure && await insert(t.id, new File([f], 'clip.mp4', { type: 'video/mp4' })); await leave(t.id); return sure ? how : 'a question first';`);
+  const ok = !!how && how !== 'a question first' && await until(app.done, 30000);
   await sleep(1500);
   await picture(page, 'after');
   console.log((ok ? 'ok   ' : 'FAIL ') + NAME + ' took the recording by ' + how + ' in ' + (Date.now() - before) + ' ms; the cursor was in ' + focus);

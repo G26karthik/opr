@@ -85,6 +85,7 @@ input[type=range] { flex: 0 1 190px; min-width: 0; accent-color: var(--on); heig
 .meter.over i { background: var(--notice); }
 
 .trim { position: relative; height: 40px; touch-action: none; margin: 0 8px; }
+.trim + .small { margin: 2px 0 0; }
 .trim .rail { position: absolute; inset: 14px 0; border-radius: 6px; background: var(--surface); overflow: hidden; }
 .trim .kept { position: absolute; inset: 0; background: var(--hover); }
 .trim .head { position: absolute; top: 8px; bottom: 8px; width: 2px; background: var(--ink); pointer-events: none; }

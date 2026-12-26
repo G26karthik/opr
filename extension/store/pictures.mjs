@@ -50,17 +50,17 @@ try {
   await panel('cut');
   await p.run("[...document.querySelectorAll('button')].find(b => b.innerText.includes('Put into')).click()");
   await words('and given to');
-  await sleep(1500);
+  await sleep(4500); // until the message at the bottom has gone
   await panel('given');
   await shoot(page, 'filled', W, H, 2);
   await shoot(shop, 'shop', W * 1.6, H * 1.6, 1.5);
   const frame = await b.open(at('x', 'frame'), 1280, 800);
   const shots = [
-    ['1-put-it-there', 'filled', 'given', 'Record it. Put it where you are writing.', 'The video goes straight into the page, like a file you attached.'],
-    ['2-choose', 'page', 'home', 'One click on the page you are on.', 'A tab, a window, the screen or just you. No account.'],
-    ['3-recording', 'shop', 'recording', 'See what you record, and how much still fits.', 'OPR watches the size, so the video is not refused afterwards.'],
+    ['1-put-it-there', 'filled', 'given', 'Put it directly where you need it.', 'One press hands the video to the page, like a file you attached.'],
+    ['2-choose', 'page', 'home', 'Record something.', 'A tab, a window, the screen or just you. No account.'],
+    ['3-recording', 'shop', 'recording', 'See what you record, and how large it is.', 'OPR watches the size while you record.'],
     ['4-camera', 'shop', 'look', 'Your camera, your way.', 'Place it, shape it, frame it. Move it or fill the picture while you record.'],
-    ['5-cut', 'shop', 'cut', 'Cut the ends. Send it. Done.', 'Recordings stay on your computer until you put them somewhere.'],
+    ['5-cut', 'shop', 'cut', 'Make it fit.', 'Cut the ends. If it is still too large, OPR makes a smaller copy, or says that text would blur.'],
   ];
   for (const [name, left, right, title, text] of shots) {
     await frame.run(`document.querySelector('h1').textContent = ${JSON.stringify(title)}; document.querySelector('p').textContent = ${JSON.stringify(text)}; for (const [q, n] of [['.page', ${JSON.stringify(left)}], ['.panel', ${JSON.stringify(right)}]]) { const i = new Image(); i.src = '/store/pictures/' + n + '.png'; await i.decode(); document.querySelector(q).style.backgroundImage = 'url(' + i.src + ')'; } await new Promise(r => setTimeout(r, 300));`);
@@ -70,6 +70,9 @@ try {
   await sleep(500);
   await shoot(frame, 'tile-440x280', 440, 280, 1);
   await shoot(frame, 'tile-1400x560', 1400, 560, 1);
+  // The logo for Edge, 300 x 300.
+  await frame.run('document.body.innerHTML = ' + JSON.stringify(fs.readFileSync(path.join(root, '../docs/media/logo.svg'), 'utf8')) + "; document.querySelector('svg').style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh'; document.body.style.background = '#fff';");
+  await shoot(frame, 'logo-300', 300, 300, 1);
   parts.push('person', 'page', 'home', 'look', 'recording', 'cut', 'given', 'filled', 'shop');
 } catch (e) { console.log('FAIL ' + e.stack); } finally {
   await b.close(); s.close();

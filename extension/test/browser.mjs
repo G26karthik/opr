@@ -167,6 +167,16 @@ const cases = {
     healthy(file);
     server.close();
   },
+  async discardedLink() {
+    const server = await share(), id = 'd'.repeat(22);
+    await start({ share: { url: server.url, token: 'test', id } });
+    await sleep(1000);
+    server.store.set(id + '/1', Buffer.from('sent before'));
+    await p.say('discard');
+    for (let i = 0; i < 60 && server.store.size; i++) await sleep(50);
+    check('a discarded recording leaves nothing on the server', !server.store.size && server.log.some(l => l[0] === 'DELETE' && l[2] === 200), server.log);
+    server.close();
+  },
   async cancelAndAgain() {
     await page.send('Page.bringToFront');
     await p.say('start', { countdown: 3 });
