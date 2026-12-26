@@ -1,11 +1,11 @@
 // Compares a recording of a scene with the scene itself, drawn again. Works for every format the browser plays.
 import { mark, scenes } from './scenes.js';
 const W = 1920, H = 1080;
-const canvas = () => { const c = new OffscreenCanvas(W, H); return c.getContext('2d', { willReadFrequently: true, alpha: false }); };
-const luma = x => { const d = x.getImageData(0, 0, W, H).data, y = new Float32Array(W * H); for (let i = 0; i < y.length; i++) y[i] = 0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]; return y; };
+export const canvas = () => { const c = new OffscreenCanvas(W, H); return c.getContext('2d', { willReadFrequently: true, alpha: false }); };
+export const luma = x => { const d = x.getImageData(0, 0, W, H).data, y = new Float32Array(W * H); for (let i = 0; i < y.length; i++) y[i] = 0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]; return y; };
 
 /** Structural similarity of windows with edges in them, which on a screen is text: 1 is identical. */
-function text(a, b) {
+export function text(a, b) {
   let sum = 0, n = 0;
   for (let y = 88; y + 8 < H - 24; y += 8) for (let x = 8; x + 8 < W; x += 8) {
     let ma = 0, mb = 0, aa = 0, bb = 0, ab = 0;
@@ -18,7 +18,7 @@ function text(a, b) {
   }
   return n ? sum / n : 1;
 }
-function psnr(a, b) { let e = 0, n = 0; for (let i = 88 * W; i < (H - 24) * W; i++) { e += (a[i] - b[i]) ** 2; n++; } return 10 * Math.log10(255 ** 2 / Math.max(e / n, 1e-3)); }
+export function psnr(a, b) { let e = 0, n = 0; for (let i = 88 * W; i < (H - 24) * W; i++) { e += (a[i] - b[i]) ** 2; n++; } return 10 * Math.log10(255 ** 2 / Math.max(e / n, 1e-3)); }
 
 export async function quality(url, scene, count = 48, from = 1) {
   const v = document.createElement('video');

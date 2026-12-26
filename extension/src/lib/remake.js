@@ -1,9 +1,9 @@
 // Makes a new file from a recording: an exact cut, a copy that fits a size, or both. The recording itself is only read.
 import { Mp4Writer, decoderConfig, readMp4, samplesOf, videoEntry } from './mp4.js';
-import { encoders } from './encoder.js';
+import { SILENT } from './audio.js';
+import { encoders, rateFor } from './encoder.js';
 import { BASE, COARSE, HALVES, READABLE, Rate, SMOOTH, coarser, detail, fitting, keep, plan, quietPackets } from './fit.js';
 
-const SILENT = { 1024: Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c), 960: Uint8Array.of(0xfc, 0xff, 0xfe) };
 const CUT_QP = 21; // the few pictures between a cut and the next key frame are encoded again, a little finer than they were
 
 /** What lies between `start` and `end` (s): the pictures and sound packets to keep and their sizes. */
@@ -119,8 +119,9 @@ async function decode({ v, all }, first, last, read, take) {
 
 /** One encoder for a whole pass; `output` gets {data, us, key}. */
 async function encoder(w, h, fps, output) {
-  const [way] = (await encoders(w, h, fps)).filter(c => c.bitrateMode === 'quantizer'), bell = new Bell();
-  if (!way) throw new Error('This browser cannot encode at a chosen quality, so no smaller copy can be made.');
+  const [way] = await encoders(w, h, fps), bell = new Bell(), rated = way?.bitrateMode === 'variable';
+  if (!way) throw new Error('No H.264 encoder works in this browser.');
+  let now;
   const e = { failed: null, entry: null };
   const encoder = new VideoEncoder({
     error: x => { e.failed = x; bell.ring(); },
@@ -137,8 +138,10 @@ async function encoder(w, h, fps, output) {
   e.encode = async (frame, us, key, quantizer) => {
     await bell.until(() => encoder.encodeQueueSize < 4 || e.failed);
     if (e.failed) throw e.failed;
+    // A rate instead of a quality: it is only changed in steps that matter.
+    if (rated && !(Math.abs(quantizer - now) < 2)) { now = quantizer; encoder.configure({ ...way, bitrate: rateFor(now, w, h) }); }
     const own = new VideoFrame(frame, { timestamp: us });
-    encoder.encode(own, { keyFrame: key, avc: { quantizer } });
+    encoder.encode(own, { keyFrame: key, ...(!rated && { avc: { quantizer } }) });
     own.close();
   };
   e.finish = async () => { await encoder.flush(); encoder.close(); if (e.failed) throw e.failed; };

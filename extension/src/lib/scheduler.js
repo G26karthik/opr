@@ -8,6 +8,7 @@ const SETTLE = 200e3; // quiet time after which the picture counts as settled
 const MAX_GAP = 1000e3; // longest gap between two pictures: a crash loses little, and a stalled encoder is noticed
 const MAX_GOP = 30e6; // longest distance between two key frames of a still screen
 const BURST = 0.5; // seconds of bitrate at the cap that may be spent before the quality drops
+const FILM = 3; // more steps once the picture has moved without a rest for 10 s: that is a film, not somebody scrolling, and nobody sees them
 const WORST = 38; // whatever adds up, never coarser
 const CAMERA_QP = 5; // a picture that only the camera changed needs less than text: at 26 the face is as good as it gets for its bytes (V1's docs/research/compression.md)
 
@@ -28,7 +29,7 @@ export class Scheduler {
     this.last = this.lastKey = this.lastChange = null;
     this.moving = this.blurred = false;
     this.counted = true;
-    this.gop = this.saving = this.cameraStep = 0;
+    this.gop = this.saving = this.cameraStep = this.film = 0;
   }
 
   /**
@@ -69,7 +70,9 @@ export class Scheduler {
     if (key) { this.lastKey = now; this.gop = 1; }
     // Every further third of a second at a limit costs one step.
     const steps = (debt, limit, most) => limit ? Math.min(most, Math.floor(Math.max(0, debt / limit - BURST) * 3)) : 0;
-    const penalty = settled ? 0 : Math.min(this.most, steps(this.debt, this.cap, this.most) + steps(this.easyDebt, this.cap * this.easy, this.easySteps));
+    const easy = steps(this.easyDebt, this.cap * this.easy, this.easySteps);
+    this.film = Math.min(10, Math.max(0, this.film + (easy && easy === this.easySteps ? seconds : -3 * seconds)));
+    const penalty = settled ? 0 : Math.min(this.most, steps(this.debt, this.cap, this.most) + easy + Math.floor(Math.max(0, this.film - 3) / 7 * FILM));
     const only = !screen && camera && !key && !refine;
     if (penalty) this.blurred = true; else if (!only) this.blurred = false;
     this.counted = !only;

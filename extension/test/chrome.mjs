@@ -32,12 +32,20 @@ export function serve() {
   });
 }
 
+/** A copy of the extension that may see the test pages: a script cannot always press the toolbar button that allows it otherwise. */
+export function allowed(hosts = ['http://127.0.0.1/*', 'http://localhost/*']) {
+  const to = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-ext-')), manifest = path.join(to, 'manifest.json');
+  fs.cpSync(path.join(here, '../src'), to, { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest)), host_permissions: hosts }));
+  return { path: to, remove: () => fs.rmSync(to, { recursive: true, force: true }) };
+}
+
 export async function browser({ ext = path.join(here, '../src'), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-test-')), args = [], pick = '--auto-select-tab-capture-source-by-title=opr-scene', headless = true, screen = '1920x1400' } = {}) {
   const p = spawn(EXE, [...(headless ? ['--headless=new', '--screen-info={' + screen + '}'] : []), '--user-data-dir=' + profile, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check',
     '--disable-sync', '--disable-audio-output', '--use-fake-device-for-media-stream', '--disable-background-networking', '--disable-component-update', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--autoplay-policy=no-user-gesture-required', pick,
     // The separate capture process loses the fake camera in headless Chrome.
-    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...args, 'about:blank'], { detached: !windows, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...(process.env.FLAGS?.split(' ') ?? []), ...args, 'about:blank'], { detached: !windows, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   // A test that hangs must not leave a browser behind.
   const alarm = setTimeout(() => { console.log('Error: the test hung and was stopped'); end(p); process.exit(1); }, 1000 * (process.env.LIMIT ?? 240));
   let id = 0, rest = Buffer.alloc(0);
@@ -65,7 +73,7 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
     };
     return { targetId, sessionId, run, send: (m, q) => send(m, q, sessionId), close: () => send('Target.closeTarget', { targetId }) };
   };
-  const find = async (what, ms = 10000) => {
+  const find = async (what, ms = 40000) => {
     for (const end = Date.now() + ms; ;) {
       const all = await targets(), t = all.find(what);
       if (t) return attach(t.targetId);

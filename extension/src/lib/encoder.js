@@ -8,16 +8,26 @@ export function codecFor(w, h) {
   return 'avc1.6400' + (blocks <= 3600 ? '1f' : blocks <= 8192 ? '28' : blocks <= 22080 ? '32' : '33');
 }
 
-/** Ways to encode, best first. A quality set per picture is what keeps files small; where that is missing, the rate has to do. */
-export async function encoders(w, h, fps, latencyMode = 'realtime') {
-  const ways = [];
-  for (const [hardwareAcceleration, bitrateMode] of [['prefer-hardware', 'quantizer'], ['prefer-software', 'quantizer'], ['prefer-hardware', 'variable'], ['prefer-software', 'variable']]) {
-    const config = { codec: codecFor(w, h), width: w, height: h, framerate: fps, latencyMode, bitrateMode, hardwareAcceleration, avc: { format: 'avc' },
-      ...(bitrateMode === 'variable' && { bitrate: Math.round(w * h * fps * 0.03) }) };
+/**
+ * Ways to encode, best first. A quality set per picture is what keeps files small. Chrome's software encoder only takes a rate, but told that
+ * the picture holds detail it stays between clean and just readable by itself (test/codec.mjs), so the rate works like a coarse quality.
+ * Without that hint, scrolling text gets three times as large and is blurred. `avoid`: names of ways that did not work before.
+ */
+export async function encoders(w, h, fps, avoid = []) {
+  const ways = [], software = ['prefer-software', 'variable'], hardware = ['prefer-hardware', 'variable'];
+  for (const [hardwareAcceleration, bitrateMode] of [['prefer-hardware', 'quantizer'], ['prefer-software', 'quantizer'], ...(w * h > 2.5e6 ? [hardware, software] : [software, hardware])]) {
+    const config = { codec: codecFor(w, h), width: w, height: h, framerate: fps, latencyMode: 'realtime', bitrateMode, hardwareAcceleration, avc: { format: 'avc' },
+      ...(bitrateMode === 'variable' && { contentHint: 'detail', bitrate: rateFor(24, w, h) }) };
+    if (avoid.includes(nameOf(config))) continue;
     if ((await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported) ways.push(config);
   }
   return ways;
 }
+
+const nameOf = c => c.hardwareAcceleration.slice(7) + ' ' + c.bitrateMode;
+
+/** The rate at which the software encoder comes out near a quantiser: 24 is as fine as it gets, 35 as coarse. Two steps halve it. */
+export const rateFor = (qp, w, h) => Math.round(Math.max(0.1, 6 / 2 ** ((Math.min(35, Math.max(24, qp)) - 24) / 2)) * w * h);
 
 /** The parameter sets of an avcC as they stand inside a stream. */
 export function parameterSets(avcC) {
@@ -40,6 +50,7 @@ export function parameterSets(avcC) {
 export class PictureEncoder {
   entries = [];
   lost = 0;
+  avoid = []; // names of ways that do not work on this computer
   #sent = []; // when each picture went in, for the watchdog
   #way = 0;
 
@@ -47,21 +58,22 @@ export class PictureEncoder {
 
   /** Starts an encoder and waits for its first picture: the first hardware encoder of a browser session needs about five seconds. */
   async start(frame) {
-    this.ways = await encoders(this.w, this.h, this.fps);
+    this.ways = await encoders(this.w, this.h, this.fps, this.avoid);
+    if (!this.ways.length) this.ways = await encoders(this.w, this.h, this.fps);
     for (; this.#way < this.ways.length; this.#way++) {
       this.#open(true);
       try {
         this.encoder.encode(frame, { keyFrame: true, avc: { quantizer: 30 } });
         await Promise.race([this.encoder.flush(), new Promise((_, no) => setTimeout(no, 12000, new Error('no output')))]);
         if (this.entries.length) { this.#warming = false; return; }
-      } catch (e) { this.trouble('encoder ' + this.kind + ' does not start: ' + e); }
+      } catch (e) { this.trouble('encoder ' + this.kind + ' does not start: ' + e); this.avoid.push(this.kind); }
       this.#close();
     }
     throw new Error('No H.264 encoder works in this browser.');
   }
 
   #warming = false;
-  get kind() { const c = this.ways?.[this.#way]; return c ? c.hardwareAcceleration.slice(7) + ' ' + c.bitrateMode : 'none'; }
+  get kind() { const c = this.ways?.[this.#way]; return c ? nameOf(c) : 'none'; }
   get busy() { return this.encoder?.state !== 'configured' || this.encoder.encodeQueueSize > 3; }
 
   #open(warming) {
@@ -108,6 +120,14 @@ export class PictureEncoder {
       this.wantsKey = false;
       this.#sent.push(performance.now());
     } catch (e) { this.#replace(String(e)); } finally { own.close(); }
+  }
+
+  /** Where the quality cannot be set per picture, the rate goes down with the size that is left: by the steps the scheduler saves. */
+  economise(steps) {
+    const way = this.ways[this.#way];
+    if (way.bitrateMode !== 'variable' || steps === this.steps || this.encoder.state !== 'configured') return;
+    this.steps = steps;
+    this.encoder.configure(this.ways[this.#way] = { ...way, bitrate: rateFor(24 + steps, this.w, this.h) });
   }
 
   /** Call regularly. */

@@ -22,7 +22,12 @@ export function camera(c,i,cx=1760,cy=920,R=120){c.save();c.beginPath();c.arc(cx
  noise.width=noise.height=2*R;nctx.putImageData(im,0,0);c.drawImage(noise,cx-R,cy-R);c.restore();}
 const noise=new OffscreenCanvas(240,240),nctx=noise.getContext('2d');
 function motion(c,i){const g=c.createLinearGradient(0,0,W,H);g.addColorStop(0,'hsl('+(i*2%360)+',60%,35%)');g.addColorStop(1,'hsl('+((i*2+120)%360)+',60%,55%)');c.fillStyle=g;c.fillRect(0,0,W,H);for(let k=0;k<80;k++){c.fillStyle='hsl('+(k*37%360)+',70%,60%)';const a=i/20+k;c.beginPath();c.arc(W/2+Math.cos(a*(0.5+rnd(k)))*900*rnd(k+50),H/2+Math.sin(a*(0.4+rnd(k+9)))*500*rnd(k+70),12+30*rnd(k+5),0,7);c.fill();}}
+// A film: leaves of every size that drift, a slow zoom, and grain. Harder than smooth shapes, as real video is.
+const leaves=(()=>{const c=new OffscreenCanvas(2400,1500),x=c.getContext('2d');x.fillStyle='#4a5a48';x.fillRect(0,0,2400,1500);for(let k=0;k<9000;k++){const r=60*rnd(k+3)**4+2;x.fillStyle='hsl('+(60+rnd(k)*110)+','+(20+rnd(k+1)*35)+'%,'+(15+rnd(k+2)*50)+'%)';x.beginPath();x.ellipse(rnd(k+4)*2400,rnd(k+5)*1500,r,r*(.3+.7*rnd(k+6)),rnd(k+7)*7,0,7);x.fill();}return c;})();
+const grain=(()=>{const c=new OffscreenCanvas(512,512),x=c.getContext('2d'),m=x.createImageData(512,512);for(let k=0;k<m.data.length;k+=4){m.data[k]=m.data[k+1]=m.data[k+2]=rnd(k)*255;m.data[k+3]=9;}x.putImageData(m,0,0);return c;})();
+function film(c,i){const z=1+.12*Math.sin(i/90),w=2000/z,h=1125/z;c.drawImage(leaves,200+150*Math.sin(i/47),180+90*Math.cos(i/61),w,h,0,0,W,H);for(let k=0;k<14;k++){const x=(rnd(k+40)*W+i*(3+9*rnd(k+41)))%(W+300)-150,y=rnd(k+42)*H+40*Math.sin(i/15+k),r=30+90*rnd(k+43);c.drawImage(leaves,k*140,k*60,r*3,r*3,x-r,y-r,2*r,2*r);}const gx=Math.floor(rnd(i)*512),gy=Math.floor(rnd(i+9)*512);for(let y=-gy;y<H;y+=512)for(let x=-gx;x<W;x+=512)c.drawImage(grain,x,y);}
 export const scenes={
+ film:{draw:film,changed:()=>true},
  code:{draw:code,changed:i=>i===0||i%3===0||i%15===0},
  scroll:{draw:scroll,changed:i=>i===0||Math.round(scrollY(i))!==Math.round(scrollY(i-1))},
  app:{draw:app,changed:i=>{if(i===0||i%150===0)return true;const a=cursor(i),b=cursor(i-1);return a[0]!==b[0]||a[1]!==b[1];}},

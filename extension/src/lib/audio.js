@@ -126,8 +126,8 @@ export class Resampler {
   }
 }
 
-/** A stereo AAC-LC packet without any spectrum. */
-const SILENT = Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c);
+/** A packet that holds nothing, by the length of its frame: stereo AAC-LC, and Opus. */
+export const SILENT = { 1024: Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c), 960: Uint8Array.of(0xfc, 0xff, 0xfe) };
 /** Three steps of 16-bit samples: some sound cards dither while nothing plays. */
 const INAUDIBLE = 3 / 32768;
 
@@ -151,6 +151,6 @@ export class Silence {
     const start = (this.packets++ - 1) * this.frame - this.priming, oldest = this.blocks - this.recent.length;
     const silent = block => block < 0 || (this.recent[block - oldest] ?? false);
     for (let b = Math.floor(start / this.frame); b <= Math.floor((start + 4 * this.frame - 1) / this.frame); b++) if (!silent(b)) return data;
-    return SILENT;
+    return SILENT[this.frame];
   }
 }

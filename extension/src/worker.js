@@ -43,7 +43,7 @@ class Recording {
     }
     await this.frame();
     if (this.share) this.upload = new Uploader({ ...this.share, title: this.title }, (at, size) => { const b = new Uint8Array(size); this.file.read(b, { at }); return b; });
-    postMessage({ type: 'ready', w: this.w, h: this.h, encoder: this.encoder.kind, sound: this.sound?.config.codec ?? null });
+    postMessage({ type: 'ready', w: this.w, h: this.h, encoder: this.encoder.kind, sound: this.sound?.config.codec ?? null, avoid: this.avoid });
   }
 
   /** The recording gets the size that the shared surface has now, and an encoder that is known to work. */
@@ -54,7 +54,7 @@ class Recording {
     const w = this.w = this.screen.displayWidth & ~1, h = this.h = this.screen.displayHeight & ~1;
     this.scheduler = new Scheduler(LOOKS[this.look] ?? LOOKS.auto, w, h, this.fps);
     this.composer = new Composer(w, h);
-    this.encoder = new PictureEncoder(w, h, this.fps, s => this.onEncoded(s), m => this.trouble(m));
+    this.encoder = Object.assign(new PictureEncoder(w, h, this.fps, s => this.onEncoded(s), m => this.trouble(m)), { avoid: this.avoid });
     const picture = new VideoFrame(this.composer.draw(this.screen, null), { timestamp: 0 });
     await this.encoder.start(picture);
     picture.close();
@@ -208,7 +208,7 @@ class Recording {
     this.encoder.watch();
     this.mix(this.timeline.length(now()) - SOUND_LAG);
     if (this.beats % 10 === 0) this.save();
-    if (this.target) this.scheduler.used = this.writer.pos / this.target;
+    if (this.target) { this.scheduler.used = this.writer.pos / this.target; this.encoder.economise(this.scheduler.saving); }
     if (this.beats % 100 === 1) navigator.storage.estimate().then(({ quota, usage }) => { if (quota - usage < LOW_SPACE) postMessage({ type: 'full' }); });
     if (this.beats % 2 === 0) postMessage({ type: 'status', seconds: this.timeline.length(now()) / 1e6, bytes: this.writer.pos, encoder: this.encoder.kind,
       levels: Object.fromEntries([...this.sounds.keys()].map(n => [n, this.mixer.level(n)])), sent: this.upload?.sent });
@@ -250,19 +250,20 @@ class Recording {
 
 let recording;
 const orders = {
-  // The first hardware encoder of a browser session needs about five seconds, so one is started as soon as the panel opens.
-  async warm() {
+  // The first hardware encoder of a browser session needs about five seconds, so one is started as soon as the panel opens. One that says
+  // nothing for twelve is not used in this session.
+  async warm({ avoid }) {
     try {
-      const [way] = await encoders(1280, 720, 30);
+      const [way] = await encoders(1280, 720, 30, avoid);
       if (!way) return;
       const e = new VideoEncoder({ output() {}, error() {} }), c = new OffscreenCanvas(1280, 720);
       c.getContext('2d').fillRect(0, 0, 1280, 720);
       e.configure(way);
       const f = new VideoFrame(c, { timestamp: 0 });
-      e.encode(f, { keyFrame: true, avc: { quantizer: 30 } });
+      e.encode(f, { keyFrame: true, ...(way.bitrateMode === 'quantizer' && { avc: { quantizer: 30 } }) });
       f.close();
-      await e.flush();
-      e.close();
+      if (await Promise.race([e.flush().then(() => true), sleep(12000)])) return e.close();
+      postMessage({ type: 'avoid', name: way.hardwareAcceleration.slice(7) + ' ' + way.bitrateMode });
     } catch (e) { console.warn('no warm encoder: ' + e); } // the recording finds a way of its own
   },
   async open({ options, video, sound }) { recording = new Recording(options); await recording.open({ video, sound }); },

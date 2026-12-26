@@ -22,6 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
+    env:
+      SLOW: 1
     defaults:
       run:
         shell: bash
@@ -44,6 +46,12 @@ jobs:
       - name: The cases that lose recordings elsewhere
         if: "!cancelled()"
         run: node test/browser.mjs
+      - name: Every way into a page
+        if: "!cancelled()"
+        run: node test/insert.mjs
+      - name: Exact cuts
+        if: "!cancelled()"
+        run: node test/remake.mjs app 14 0.6
       - name: The panel
         if: "!cancelled()"
         run: node test/panel.mjs

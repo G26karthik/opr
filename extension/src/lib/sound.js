@@ -1,5 +1,5 @@
 import { aacEntry, opusEntry } from './mp4.js';
-import { RATE, Silence } from './audio.js';
+import { RATE, SILENT, Silence } from './audio.js';
 
 const BITRATE = 96000; // the lowest rate of the Windows AAC encoder; speech and interface sounds need no more
 
@@ -88,7 +88,7 @@ export class SoundEncoder {
 
   reopen(why) {
     this.trouble('sound encoder restarted: ' + why);
-    while (this.got < this.sent) this.packet(Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c));
+    while (this.got < this.sent) this.packet(SILENT[this.frame]);
     this.open();
   }
 

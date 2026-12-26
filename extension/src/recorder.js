@@ -6,6 +6,7 @@ import { LAYOUT } from './lib/compose.js';
 const SILENT = 0.004; // about -48 dBFS
 let state = { phase: 'idle' };
 let worker, streams = [], options, starting, uploads = 0, run = 0;
+let avoid = []; // encoders that did not work on this computer
 const fastest = {}; // the smallest delay of pictures seen so far, by kind of source: on a busy computer a take may have no quick one
 
 function set(change) {
@@ -19,7 +20,7 @@ function newWorker() {
   const own = worker = new Worker('worker.js', { type: 'module' });
   worker.onmessage = ({ data }) => { if (own === worker) heard[data.type]?.(data); };
   worker.onerror = e => heard.error({ message: e.message ?? 'The recorder stopped working.' });
-  worker.postMessage({ type: 'warm' });
+  worker.postMessage({ type: 'warm', avoid });
 }
 
 const readable = track => new MediaStreamTrackProcessor({ track }).readable;
@@ -41,7 +42,8 @@ function reset(change = {}) {
 }
 
 const heard = {
-  ready(info) { set({ info }); starting?.ready(); },
+  avoid({ name }) { avoid = [...new Set([...avoid, name])]; },
+  ready(info) { ({ avoid } = info); set({ info }); starting?.ready(); },
   started({ w, h }) { starting = null; set({ phase: 'recording', left: 0, info: { ...state.info, w, h } }); },
   // The picture ended: the user pressed "Stop sharing" or closed the tab.
   ended() { if (running()) orders.stop(); else starting?.fail(new Error('Sharing was stopped before the recording began.')); },
@@ -149,7 +151,7 @@ const orders = {
       ready.catch(() => {});
       const video = readable(picture);
       const { id, title, fps, look, layout, share, target } = options, surface = picture.getSettings().displaySurface;
-      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, known: fastest[surface] }, video, sound: !!(sound || mic) }, [video]);
+      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, known: fastest[surface] }, video, sound: !!(sound || mic) }, [video]);
       keepFresh(picture, mine);
       for (const [name, stream] of [['tab', sound && readable(sound)], ['mic', mic]]) if (stream) worker.postMessage({ type: 'sound', name, stream }, [stream]);
       if (camera) worker.postMessage({ type: 'camera', stream: camera }, [camera]);

@@ -16,7 +16,9 @@ function healthy(file) {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-xerror', '-i', file, '-map', '0:v', '-s', '16x16', '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-f', 'rawvideo', NOWHERE, '-map', '0:a?', '-f', 's16le', NOWHERE, '-y'], { encoding: 'utf8' });
   check('every picture and packet decodes', r.status === 0 && !r.stderr, r.stderr.slice(0, 300) || 'clean');
 }
-const steady = (file, most = 40, only = false) => { const d = sync(file, only); check('sound beside picture (ms)', d.length > 0 && d.every(x => Math.abs(x) <= most), d.join(' ')); };
+// Hosted machines without a graphics card are late with the first pictures, and jitter.
+const SLOW = !!process.env.SLOW;
+const steady = (file, most = SLOW ? 120 : 40, only = false) => { const d = sync(file, only).slice(SLOW ? 1 : 0); check('sound beside picture (ms)', d.length > 0 && d.every(x => Math.abs(x) <= most), d.join(' ')); };
 const start = async (options = {}) => { await page.send('Page.bringToFront'); await p.say('start', { countdown: 0, ...options }); return (await p.until('recording')).info; };
 async function stop(name) {
   await p.say('stop');
