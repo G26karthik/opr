@@ -1,7 +1,7 @@
 // Every way in which a page may take a file, against the code that hands it over: node test/insert.mjs [case...]
 import { allowed, browser, serve, sleep } from './chrome.mjs';
 
-const EXPECTED = { title: 'description', stopper: 'paste', zone: 'zone', welcome: 'editor', items: /^(entry|item)$/, frame: 'frame', shadow: 'shadow', field: 'f', button: 'button', label: 'label', picker: 'picker', nothing: null };
+const EXPECTED = { title: 'description', stopper: 'paste', zone: 'zone', welcome: 'editor', items: 'entry', frame: 'frame', shadow: 'shadow', field: 'f', button: 'button', label: 'label', picker: 'picker', nothing: null };
 const s = await serve(), ext = allowed(), b = await browser({ ext: ext.path }), wanted = process.argv.slice(2);
 let failed = 0;
 try {

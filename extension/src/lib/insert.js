@@ -18,7 +18,11 @@ async function hand(name) {
   const load = () => {
     const d = new DataTransfer();
     d.items.add(file);
-    for (const k of ['files', 'items']) { const v = d[k]; Object.defineProperty(d, k, { get() { read = true; return v; } }); }
+    // Many pages ask every item whether it is a folder. One that a script has made has no answer to that, and would be refused.
+    const [item] = d.items, entry = { isFile: true, isDirectory: false, name, fullPath: '/' + name, filesystem: null, file: yes => { setTimeout(yes, 0, file); } };
+    Object.defineProperty(item, 'webkitGetAsEntry', { value: () => entry });
+    Object.defineProperty(item, 'getAsFileSystemHandle', { value: async () => ({ kind: 'file', name, getFile: async () => file }) });
+    for (const [k, v] of [['files', d.files], ['items', [item]]]) Object.defineProperty(d, k, { get() { read = true; return v; } });
     return d;
   };
   const taken = (target, event) => { read = false; return !target.dispatchEvent(event) && read; };
