@@ -16,7 +16,7 @@ const app = document.getElementById('app'), side = location.search === '?side';
 const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, live: true };
 export const options = { ...DEFAULTS, ...(await chrome.storage.local.get('options')).options };
 options.layout = { ...LAYOUT, ...options.layout, mode: 'bubble' };
-const keep = change => { Object.assign(options, change); chrome.storage.local.set({ options }); };
+export const keep = change => { Object.assign(options, change); chrome.storage.local.set({ options }); };
 let state = { phase: 'idle' }, screen, view = 'home', page = null, notice = null;
 
 export function tell(text) {

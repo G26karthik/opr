@@ -3,9 +3,9 @@ import { el, icon, size, time } from './lib/ui.js';
 import { fileName, removeCopy, removeTake, takeFile, updateTake } from './lib/library.js';
 import { insert, lendNoMore, lendToButton } from './lib/insert.js';
 import { removeLink, uploadFile } from './lib/upload.js';
-import { CLIENT, toDrive } from './lib/drive.js';
+import { allowDrive, hasDrive, toDrive } from './lib/drive.js';
 import { say } from './lib/talk.js';
-import { here, options, show, sizeChoice, target, tell } from './panel.js';
+import { here, keep, options, show, sizeChoice, target, tell } from './panel.js';
 
 let editor;
 /** Runs one job of the editor worker; `share` gets the progress. */
@@ -162,7 +162,20 @@ export function result(take) {
   const copy = async url => { try { await navigator.clipboard.writeText(url); tell('Link copied'); } catch { tell('The link is ready. Press the button once more to copy it.'); } };
   // The upload that ran while recording belongs to the whole recording; a cut one gets a link of its own.
   let shared = take.link && { key: [0, take.seconds].join(), url: take.link };
-  const link = el('button', { hidden: !options.server && !CLIENT, onclick: act(async () => {
+  /** Before the first upload to a place: what that means. Resolves when it is wanted, and rejects with null when it is not. */
+  const agreed = async (where, text) => {
+    if (options.agreed?.includes(where)) return;
+    await new Promise((yes, no) => {
+      note.replaceChildren(el('div.note', { role: 'alert', style: { display: 'grid', gap: '10px' } }, el('p', {}, text),
+        el('div.pair', {}, el('button.pill', { onclick: () => yes() }, 'Upload'), el('button.pill', { onclick: () => no(null) }, 'Cancel'))));
+      note.hidden = false;
+    }).finally(() => { note.hidden = true; });
+    if (!options.server && !(await allowDrive())) throw null;
+    keep({ agreed: [...(options.agreed ?? []), where] });
+  };
+  const link = el('button', { hidden: !options.server && !hasDrive, onclick: act(async () => {
+    const where = options.server ? new URL(options.server.url).host : 'your Google Drive';
+    if (!take.link) await agreed(where, 'This uploads the recording to ' + where + '. Everybody who has the link can then watch it.');
     const key = [range.start, range.end].join();
     if (shared?.key !== key) {
       const file = await prepare(0);

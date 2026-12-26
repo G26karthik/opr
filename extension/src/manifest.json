@@ -61,5 +61,8 @@
       },
       "description": "Camera: bubble, full picture, hidden"
     }
-  }
+  },
+  "optional_permissions": [
+    "identity"
+  ]
 }

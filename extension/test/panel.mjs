@@ -105,14 +105,14 @@ try {
   check('handed over through the button of the page', (await page.run('return got'))[0]?.[0] === 'button', await page.run('return got'));
   // Google Drive, played by a stand-in that loses a connection and takes only half of a part.
   const drive = await p.run(`const { toDrive } = await import('./lib/drive.js'), log = [], size = 9000000, got = new Uint8Array(size), real = globalThis.fetch; let have = 0, calls = 0;
-    chrome.identity = { getRedirectURL: () => 'https://x.chromiumapp.org/', launchWebAuthFlow: async ({ url, interactive }) => { log.push(interactive ? 'asked' : 'silent'); if (!interactive) throw new Error('needs a person'); const u = new URL(url); return 'https://x.chromiumapp.org/#access_token=T&expires_in=3600&state=' + u.searchParams.get('state'); } };
+    chrome.identity = { getAuthToken: async () => ({ token: log.includes('forgotten') ? 'T' : 'old' }), removeCachedAuthToken: async ({ token }) => { if (token === 'old') log.push('forgotten'); } };
     globalThis.fetch = async (url, o) => { url = String(url); if (o.headers.authorization && o.headers.authorization !== 'Bearer T') return new Response('', { status: 401 });
       if (url.includes('uploadType')) return new Response('{}', { headers: { location: 'https://up/1' } });
       if (url.includes('/permissions')) { log.push(o.body); return new Response('{}'); }
       const range = o.headers['content-range']; calls++; if (calls === 2) throw new TypeError('network');
       if (!range.includes('*')) { const [, a, z] = range.match(/(\\d+)-(\\d+)/).map(Number), part = new Uint8Array(await o.body.arrayBuffer()), take = calls === 4 ? Math.floor(part.length / 2 / 262144) * 262144 : part.length; if (a !== have || part.length !== z - a + 1) throw new Error('wrong place'); got.set(part.subarray(0, take), a); have += take; }
       return have === size ? new Response(JSON.stringify({ id: 'F', webViewLink: 'https://drive/F' })) : new Response('', { status: 308, headers: { range: 'bytes=0-' + (have - 1) } }); };
-    try { const data = new Uint8Array(size).map((_, i) => i * 31); const link = await toDrive(new File([data], 'a.mp4'), () => {}, 'client'); return { link, same: got.every((x, i) => x === data[i]), calls, log }; } finally { globalThis.fetch = real; }`);
+    try { const data = new Uint8Array(size).map((_, i) => i * 31); const link = await toDrive(new File([data], 'a.mp4')); return { link, same: got.every((x, i) => x === data[i]), calls, log }; } finally { globalThis.fetch = real; }`);
   check('Google Drive: a link after a lost connection', drive.link === 'https://drive/F' && drive.same && drive.log.join().includes('anyone'), drive);
   await press('All recordings');
   await until('on this computer');
