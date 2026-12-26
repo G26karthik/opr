@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Builds the website into _site: python site/build.py [--out _site]. Standard library only.
+"""Builds the website into _site: python site/build.py [--out _site] [--draft 2026-12-28]. Standard library only.
 
 pages/*.html are the pages: a few "key: value" lines, an empty line, then the content. {{name}} is replaced.
 The version and the sizes of the downloads come from the latest published release on GitHub, so a build is never ahead of it.
+With --draft and the day it comes out, they come from the draft of DESCRIBES, for publish.yml to put online with it.
 A domain of its own: put it into DOMAIN and point its DNS at GitHub Pages; nothing else changes.
 The film (18 MB) is not in this branch: it is on the published site, and a build fetches it from there.
 """
-import argparse, html, json, re, shutil, urllib.request
+import argparse, html, json, re, shutil, subprocess, urllib.request
 from pathlib import Path
 
 DOMAIN = ""  # for example "opr.example"
@@ -16,15 +17,20 @@ HERE = Path(__file__).parent
 DESCRIBES = "1.2.0"  # the version whose features the pages describe
 
 
-def release():
-    with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=20) as r:
-        data = json.load(r)
-    return {"version": data["tag_name"].lstrip("v"), "date": data["published_at"][:10], "assets": {a["name"]: [a["browser_download_url"], a["size"]] for a in data["assets"]}}
+def release(day):
+    if day:
+        said = subprocess.run(["gh", "release", "view", f"v{DESCRIBES}", "--repo", REPO, "--json", "tagName,assets"], check=True, capture_output=True, text=True).stdout
+        data = json.loads(said) | {"tag_name": f"v{DESCRIBES}", "published_at": day}
+    else:
+        with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=20) as r:
+            data = json.load(r)
+    files = f"https://github.com/{REPO}/releases/download/{data['tag_name']}/"  # a draft names other addresses until it is published
+    return {"version": data["tag_name"].lstrip("v"), "date": data["published_at"][:10], "assets": {a["name"]: [files + a["name"], a["size"]] for a in data["assets"]}}
 
 
 def values(rel):
     older = tuple(map(int, rel["version"].split("."))) < tuple(map(int, DESCRIBES.split(".")))
-    code = f"https://github.com/{REPO}/blob/{'v1x-engineering' if older else 'main'}"
+    code = f"https://github.com/{REPO}/blob/main"
     v = {"version": rel["version"], "date": rel["date"], "repo": f"https://github.com/{REPO}", "code": code, "docs": code + "/docs", "base": BASE}
     for key, end in {"win": "windows-x64.zip", "winarm": "windows-arm64.zip", "mac": "macos-arm64.dmg", "macintel": "macos-x64.dmg", "appimage": "linux-x86_64.AppImage",
                      "appimagearm": "linux-aarch64.AppImage", "tar": "linux-x86_64.tar.xz", "tararm": "linux-aarch64.tar.xz"}.items():
@@ -47,13 +53,15 @@ def fill(text, v):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
-    out = Path(ap.parse_args().out)
+    ap.add_argument("--draft", metavar="DAY")
+    args = ap.parse_args()
+    out = Path(args.out)
     for name in ("opr-film.mp4", "opr-film.av1.mp4"):
         if not (HERE / "static/video" / name).exists():
             urllib.request.urlretrieve(BASE + "video/" + name, HERE / "static/video" / name)
     shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(HERE / "static", out)
-    v, layout, urls = values(release()), (HERE / "layout.html").read_text(encoding="utf-8"), []
+    v, layout, urls = values(release(args.draft)), (HERE / "layout.html").read_text(encoding="utf-8"), []
     for page in sorted((HERE / "pages").glob("*.html")):
         head, body = page.read_text(encoding="utf-8").split("\n\n", 1)
         meta = dict(line.split(": ", 1) for line in head.splitlines())

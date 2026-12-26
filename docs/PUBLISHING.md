@@ -78,9 +78,12 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
    it made the draft, and has compared the draft's files with SHA256SUMS. Look at the pictures it kept (`tried-*`): a green job alone is not proof.
    Compare the Windows program with the one that was tested by hand: two builds of the same source differ only in the time and number of the build.
    Started by hand with the number of an earlier run (`gh workflow run release.yml -f run=<number>`), the workflow tries that run's files again.
-4. Publish the draft by hand, as the latest release. Publish a security advisory for it right after, not before.
+4. Put the release notes into the draft and prepare its website: `sh site/publish.sh --draft <day>` builds it into the branch `gh-pages-next`.
+   Then `publish.yml` publishes both, at a planned time or by hand (Actions, Publish, Run workflow), and compares what everybody gets with the draft.
+   It works once per prepared website, so it can't publish again what was rolled back. "Draft" as the first word of the notes stops it.
+   Publish a security advisory right after, not before.
 
-5. Publish the website again, so its download buttons follow the release: `sh site/publish.sh`. It makes the built pages the only commit
+5. The website alone, after a correction or a rollback: `sh site/publish.sh`. It makes the built pages the only commit
    of the branch `gh-pages`, which GitHub Pages serves. It is one commit on purpose: the film in it is 18 MB.
 
 Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it, make the previous one the

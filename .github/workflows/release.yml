@@ -1,7 +1,8 @@
 name: Release
 
 # Builds every download, starts each on a computer of its own kind, records with it, and attaches the same files to a DRAFT
-# GitHub release. Nothing is published here: a person with write access reviews the draft and publishes it by hand.
+# GitHub release. Nothing is published here: a person with write access reviews the draft, puts in its notes, and publishes it by hand or with
+# publish.yml.
 on:
   push:
     tags: ['v*']
