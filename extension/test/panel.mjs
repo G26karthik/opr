@@ -81,7 +81,8 @@ try {
   const all = await page.run('return got');
   check('the cut is sent without its start', Math.abs(parseFloat(all.at(-1).plays.split(', ')[1]) - (parseFloat(all[0].plays.split(', ')[1]) - 2)) < 0.05, all.at(-1));
   // A size that would blur text: OPR says so, and offers parts.
-  await p.run("(await import('./panel.js')).options.target = 110000;");
+  const small = Math.round(all[0].size * (process.env.SLOW ? 0.45 : 0.27)); // software cannot go as low as a graphics card
+  await p.run(`(await import('./panel.js')).options.target = ${small};`);
   await press('Put into');
   await until('no longer be readable', 20000);
   await sleep(300);
@@ -90,7 +91,7 @@ try {
   await p.run("[...document.querySelectorAll('button')].find(b => /^Send \\d+ parts/.test(b.innerText)).click()");
   await until('parts given to', 60000);
   const parts = (await page.run('return got')).slice(before);
-  check('sent in parts, each within the size', parts.length > 1 && parts.every((g, i) => g.size <= 110000 && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
+  check('sent in parts, each within the size', parts.length > 1 && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
   // A page that only takes files through its own button.
   await page.send('Page.navigate', { url: s.url + '/places.html?button' });

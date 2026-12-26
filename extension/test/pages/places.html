@@ -13,6 +13,8 @@ const cases = {
   stopper() { add('<div class=ed contenteditable id=e></div>'); addEventListener('dragover', over); addEventListener('drop', over); $('#e').addEventListener('paste', x => { const f = x.clipboardData.files[0]; if (f) { x.preventDefault(); take('paste', f); } }); $('#e').focus(); },
   // Gmail: the drop zone appears over the message a moment after the drag has begun.
   zone() { add('<div class=ed contenteditable id=e></div>'); addEventListener('dragenter', () => setTimeout(() => { if ($('.zone')) return; add('<div class=zone>Drop files here</div>'); drops($('.zone'), 'zone'); }, 30)); $('#e').focus(); },
+  // A welcome lies over everything, takes no file, but stops the drop and looks at it.
+  welcome() { add('<div class=ed contenteditable id=e></div><div class=zone id=w>Welcome!</div>'); drops($('#e'), 'editor'); $('#w').addEventListener('dragover', over); $('#w').addEventListener('drop', x => { x.preventDefault(); x.dataTransfer.files.length; }); $('#e').focus(); },
   // Reads the list of items, as drop libraries do, and refuses text.
   items() { add('<div id=z><textarea id=d></textarea></div>'); $('#z').addEventListener('dragover', x => { if ([...x.dataTransfer.items].some(i => i.kind === 'file')) x.preventDefault(); }); $('#z').addEventListener('drop', x => { x.preventDefault(); const i = x.dataTransfer.items[0]; take(i.webkitGetAsEntry() ? 'entry' : 'item', i.getAsFile()); }); $('#d').focus(); },
   // An editor in a frame of the same site.

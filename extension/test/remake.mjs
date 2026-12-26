@@ -24,7 +24,7 @@ try {
   for (const [start, end] of [[0, 5.5], [3.21, 17.77], [12.5, 13.4], [0.4, 1e9]]) {
     const r = await edit('cut', { start, end });
     if (r.error) { check('cut ' + start, false, r); continue; }
-    const f = await p.save('cut', `cut-${start}.mp4`, s), n = numbers(f), wanted = original.filter((x, i) => (original[i + 1]?.at ?? 1e9) > start + 0.001 && x.at < end - 0.001);
+    const f = await p.save('cut', `cut-${start}.mp4`, s), n = numbers(f), wanted = original.filter((x, i) => (original[i + 1]?.at ?? 1e9) > start + 0.0001 && x.at < end - 0.0001);
     check(`cut ${start} to ${end}`, n.length === wanted.length && n.every((x, i) => x.n === wanted[i].n && Math.abs(x.at - Math.max(0, wanted[i].at - start)) < 0.002),
       { ms: Math.round(r.made.ms), first: [n[0], wanted[0]], pictures: [n.length, wanted.length], seconds: describe(f).seconds, sound: sync(f).join(' ') });
   }

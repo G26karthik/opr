@@ -41,11 +41,12 @@ async function hand(name) {
     const root = target.getRootNode(), r = target.getBoundingClientRect(), inside = (v, most) => Math.min(Math.max(v, 1), most - 1);
     const at = { bubbles: true, cancelable: true, composed: true, clientX: inside(r.x + r.width / 2, innerWidth), clientY: inside(r.y + r.height / 2, innerHeight) };
     const drag = (type, on = target) => on.dispatchEvent(new DragEvent(type, { ...at, dataTransfer: load() }));
+    const above = () => root.elementFromPoint(at.clientX, at.clientY), before = above();
     drag('dragenter');
     drag('dragover');
-    // Some pages lay their drop zone over the box only now.
+    // Some pages lay their drop zone over the box only now. What lay there before is something else, such as a welcome.
     await new Promise(r => setTimeout(r, 150));
-    const top = root.elementFromPoint(at.clientX, at.clientY), over = top && !top.contains(target) && !target.contains(top) ? top : target;
+    const top = above(), over = top && top !== before && !top.contains(target) && !target.contains(top) ? top : target;
     if (over !== target) { drag('dragenter', over); drag('dragover', over); }
     if (taken(over, new DragEvent('drop', { ...at, dataTransfer: load() }))) return 'drop';
     drag('dragleave', over);

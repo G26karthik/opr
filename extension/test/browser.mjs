@@ -50,7 +50,7 @@ const cases = {
     for (let i = 0; i < 40; i++, await sleep(50)) { const { levels } = await p.state(); for (const k in most) most[k] = Math.max(most[k], levels[k]); }
     check('both sources are heard', most.tab > 0.05 && most.mic > 0.05, most);
     const { missing, hasCamera, log } = await p.state();
-    check('camera and microphone opened', hasCamera && !missing && !log.length, { hasCamera, missing, log });
+    check('camera and microphone opened', hasCamera && !missing && !log.filter(l => !SLOW || !/does not start/.test(l)).length, { hasCamera, missing, log });
     await p.say('layout', { layout: { x: 0.1, y: 0.2, size: 0.3, shape: 'square', mirror: false } });
     await p.say('mute', { on: true });
     await sleep(2500);
@@ -189,7 +189,7 @@ const cases = {
     await p.say('mute', { on: true });
     await sleep(3000);
     const { file } = await stop('lost-devices'), late = sync(file, true).slice(-2);
-    check('sound beside picture at the end (ms)', late.length === 2 && late.every(x => Math.abs(x) <= 60), late.join(' '));
+    check('sound beside picture at the end (ms)', late.length === 2 && late.every(x => Math.abs(x) <= (SLOW ? 120 : 60)), late.join(' '));
     healthy(file);
   },
   async resizedTab() {

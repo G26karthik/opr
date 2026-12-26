@@ -33,7 +33,7 @@ const APPS = {
       await json(at + '/teams', { name: 'team', display_name: 'Team', type: 'O' }, { authorization: 'Bearer ' + headers.get('token') });
     },
     login: 'http://localhost:8065/login', enter: page => page.run(`localStorage.setItem('__landingPageSeen__', 'true'); const r = await fetch('/api/v4/users/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest' }, body: JSON.stringify({ login_id: '${USER}', password: '${SECRET}' }) }); if (!r.ok) throw new Error('login ' + r.status);`),
-    page: 'http://localhost:8065/team/channels/town-square', ready: "document.querySelector('#post_textbox')",
+    page: 'http://localhost:8065/team/channels/town-square', ready: "document.querySelector('#post_textbox')", first: "[...document.querySelectorAll('button, a, span')].find(b => /figure it out myself/.test(b.innerText))",
     done: "document.querySelector('.file-preview .post-image__name, .file-preview__container .post-image__name') && !document.querySelector('.file-preview__container .progress-bar, .file-preview .post-image__uploadingTxt')",
   },
   rocketchat: {
@@ -48,7 +48,7 @@ const APPS = {
       await up('http://localhost:3000/api/info', 10);
     },
     login: 'http://localhost:3000/home', wait: "document.querySelector('input[name=usernameOrEmail]')", enter: page => fill(page, { 'input[name=usernameOrEmail]': USER, 'input[name=password]': SECRET }, 'button[type=submit]'),
-    page: 'http://localhost:3000/channel/general', ready: "document.querySelector('textarea[name=msg]')",
+    page: 'http://localhost:3000/channel/general', ready: "document.querySelector('textarea[name=msg]')", first: "[...document.querySelectorAll('button')].find(b => b.innerText === 'Join')",
     done: "[...document.querySelectorAll('[role=dialog], dialog, [aria-label*=pload], [class*=omposer]')].some(e => /clip/.test(e.innerText) || [...e.querySelectorAll('input')].some(i => /clip/.test(i.value)))",
   },
   gitlab: {
@@ -91,6 +91,7 @@ try {
   await page.send('Page.navigate', { url: app.page });
   if (!(await until(app.ready))) { await picture(page, 'not-ready'); throw new Error('the page for writing never came'); }
   await sleep(3000);
+  if (app.first && await until(app.first, 8000)) await page.run('const e = ' + app.first + '; e.click(); await new Promise(r => setTimeout(r, 1500));');
   await picture(page, 'before');
   const focus = await page.run("const e = document.activeElement; return e.tagName + ' ' + (e.name || e.id || e.className)"), own = await b.open(b.url('panel.html'), 420, 900);
   await page.send('Page.bringToFront');
