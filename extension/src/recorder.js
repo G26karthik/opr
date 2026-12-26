@@ -52,6 +52,7 @@ const heard = {
     const warning = lost.size ? 'The ' + [...lost].join(' and the ') + (lost.size > 1 ? ' are' : ' is') + ' gone. The recording goes on without.' : quiet > 5 ? 'No sound from the microphone.' : state.missing ?? null;
     set({ seconds, bytes, levels, quiet, warning });
   },
+  peek({ picture }) { say('panel', { type: 'peek', picture }); },
   lost({ name }) { if (name !== 'tab' && running()) { lost.add(DEVICES[name].title); regain(); } },
   full() { if (running()) { set({ note: 'The disk is almost full, so the recording was ended.' }); orders.stop(); } },
   trouble({ message }) { console.warn(message); set({ log: [...(state.log ?? []), message].slice(-20) }); },
@@ -135,27 +136,30 @@ const orders = {
 
   async start(wanted) {
     if (state.phase !== 'idle') return;
-    options = { fps: 30, look: 'auto', countdown: 3, layout: LAYOUT, ...wanted, ...names(new Date()) };
+    options = { fps: 30, look: 'auto', countdown: 3, ...wanted, layout: { ...LAYOUT, ...wanted.layout }, ...names(new Date()) };
+    const only = options.source === 'camera'; // no screen at all: the camera fills the picture
+    options.layout.mode = only ? 'full' : 'bubble';
     lost.clear();
     set({ phase: 'choosing', seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, missing: null, log: [], info: null });
     const mine = ++run;
     try {
-      const screen = await openScreen().catch(e => { throw e.name === 'NotAllowedError' ? null : e; });
-      streams.push(screen);
-      const [picture] = screen.getVideoTracks(), [sound] = screen.getAudioTracks(), missing = [];
+      const screen = only ? null : await openScreen().catch(e => { throw e.name === 'NotAllowedError' ? null : e; });
+      if (screen) streams.push(screen);
+      const picture = screen?.getVideoTracks()[0], sound = screen?.getAudioTracks()[0], missing = [];
       const [mic, camera] = await Promise.all([
         options.mic && openMicrophone().catch(e => { missing.push('microphone (' + e.message + ')'); }),
         options.camera && openCamera().catch(e => { missing.push('camera (' + e.message + ')'); }),
       ]);
       const ready = new Promise((yes, no) => { starting = { ready: yes, fail: no }; });
       ready.catch(() => {});
-      const video = readable(picture);
-      const { id, title, fps, look, layout, share, target } = options, surface = picture.getSettings().displaySurface;
-      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, known: fastest[surface] }, video, sound: !!(sound || mic) }, [video]);
-      keepFresh(picture, mine);
+      if (only && !camera) throw new Error('The camera did not start: ' + missing.join());
+      const video = picture ? readable(picture) : null;
+      const { id, title, fps, look, layout, share, target } = options, surface = only ? 'camera' : picture.getSettings().displaySurface;
+      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, known: fastest[surface] }, video, sound: !!(sound || mic) }, video ? [video] : []);
+      if (picture) keepFresh(picture, mine);
       for (const [name, stream] of [['tab', sound && readable(sound)], ['mic', mic]]) if (stream) worker.postMessage({ type: 'sound', name, stream }, [stream]);
       if (camera) worker.postMessage({ type: 'camera', stream: camera }, [camera]);
-      set({ phase: 'countdown', surface, hasMic: !!mic, hasCamera: !!camera, missing: missing.length ? 'Recording without ' + missing.join(' and ') : null });
+      set({ phase: 'countdown', surface, mode: layout.mode, hasMic: !!mic, hasCamera: !!camera, sending: share ? new URL(share.url).host : null, missing: missing.length ? 'Recording without ' + missing.join(' and ') : null });
       // The countdown never ends before the encoder works.
       for (let left = options.countdown; left > 0; left--) {
         set({ left });
@@ -180,8 +184,21 @@ const orders = {
   },
   pause() { if (state.phase === 'recording') { worker.postMessage({ type: 'pause' }); set({ phase: 'paused' }); } },
   resume() { if (state.phase === 'paused') { worker.postMessage({ type: 'resume' }); set({ phase: 'recording' }); } },
-  mute({ on }) { worker.postMessage({ type: 'mute', name: 'mic', on }); set({ muted: on, quiet: 0 }); },
-  layout({ layout }) { if (running()) worker.postMessage({ type: 'layout', layout }); },
+  mute({ on = !state.muted }) {
+    if (!running() || !state.hasMic) return;
+    worker.postMessage({ type: 'mute', name: 'mic', on }); set({ muted: on, quiet: 0 }); },
+  layout({ layout }) {
+    if (!running()) return;
+    options.layout = layout;
+    worker.postMessage({ type: 'layout', layout });
+    if (layout.mode !== state.mode) set({ mode: layout.mode });
+  },
+  /** The shortcut: corner, full, hidden, and around again. */
+  camera() {
+    const { mode } = options?.layout ?? {}, modes = ['bubble', 'full', 'hidden'];
+    if (running() && state.hasCamera && state.surface !== 'camera') orders.layout({ layout: { ...options.layout, mode: modes[(modes.indexOf(mode) + 1) % 3] } });
+  },
+  peek() { if (running()) worker.postMessage({ type: 'peek' }); },
   /** Throws a running recording away. */
   async discard() {
     if (!running()) return;

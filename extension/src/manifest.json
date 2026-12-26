@@ -48,6 +48,18 @@
         "default": "Alt+Shift+P"
       },
       "description": "Pause or go on recording"
+    },
+    "mute": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Mute or unmute the microphone"
+    },
+    "camera": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Camera: bubble, full picture, hidden"
     }
   }
 }

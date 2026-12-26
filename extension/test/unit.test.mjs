@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Mp4Writer, aacEntry, lengthOf, readMp4, samplesOf, videoEntry, decoderConfig } from '../src/lib/mp4.js';
 import { StreamClock, Timeline, clockOffset } from '../src/lib/timeline.js';
+import { LAYOUT, crop, glide, place } from '../src/lib/compose.js';
 import { Mixer, Resampler, Silence, limit } from '../src/lib/audio.js';
 import { LOOKS, Scheduler } from '../src/lib/scheduler.js';
 import { parameterSets } from '../src/lib/encoder.js';
@@ -103,6 +104,20 @@ test('a stream that changes its clock is followed', () => {
   let at;
   for (let i = 0; i < 40; i++) at = c.place(5e8 + i * 1e4, 1e6 + i * 1e4 + (i % 3) * 1000);
   assert.ok(Math.abs(at - (1e6 + 39 * 1e4)) <= 1000);
+});
+
+test('the camera stays inside the picture in every shape and mode', () => {
+  for (const shape of ['circle', 'square', 'wide']) for (const size of [0.1, 0.5, 0.9]) for (const x of [0, 0.5, 1]) {
+    const b = place({ ...LAYOUT, shape, size, x, y: x }, 1920, 1080);
+    assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= 1920 && b.y + b.h <= 1080 && Math.abs(b.w / b.h - (shape === 'wide' ? 16 / 9 : 1)) < 0.01, JSON.stringify(b));
+  }
+  assert.equal(place({ ...LAYOUT, mode: 'hidden' }, 1920, 1080), null);
+  assert.deepEqual(place({ ...LAYOUT, mode: 'full' }, 1920, 1080), { x: 0, y: 0, w: 1920, h: 1080, radius: 0 });
+  const [a, b] = [place(LAYOUT, 1920, 1080), place({ ...LAYOUT, mode: 'full' }, 1920, 1080)];
+  assert.deepEqual([glide(a, b, 0), glide(a, b, 1)], [a, b]);
+  // The whole width of a 16:9 camera can be reached by a round picture, and nothing outside of it.
+  assert.deepEqual(crop({ panX: -1 }, 1280, 720, 200, 200), [0, 0, 0.5625, 1]);
+  assert.deepEqual(crop({ panX: 1, zoom: 2 }, 1280, 720, 200, 200), [0.71875, 0.25, 0.28125, 0.5]);
 });
 
 const tone = (us, n, rate = 48000) => Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin(2 * Math.PI * 100 * (us / 1e6 + i / rate)));

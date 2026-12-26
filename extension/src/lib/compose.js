@@ -1,13 +1,35 @@
 // Puts the camera on the screen picture, and a screen picture of another shape into the recording's frame.
 
-/** Where the camera is: x and y are its middle, all three as shares of the picture (`size` of its height). */
-export const LAYOUT = { x: 0.89, y: 0.81, size: 0.26, shape: 'circle', mirror: true };
+/**
+ * Where the camera is and what it shows. x and y are its middle and `size` is its height, as shares of the picture. zoom, panX and panY (-1 to 1)
+ * choose the part of the camera's picture. mode: 'bubble', 'full' (the camera fills the picture) or 'hidden'.
+ */
+export const LAYOUT = { x: 0.89, y: 0.81, size: 0.26, shape: 'circle', mirror: true, zoom: 1, panX: 0, panY: 0, edge: 'none', mode: 'bubble' };
+const ASPECT = { wide: 16 / 9 };
+export const EDGES = { light: [0.95, 0.94, 0.91], dark: [0.08, 0.09, 0.11] };
+const between = (v, least, most) => Math.min(Math.max(v, least), most);
 
-/** The square of the camera in pixels, moved so that it stays inside the picture. */
+/** The box of the camera in pixels, moved so that it stays inside the picture; null when it is hidden. */
 export function place(layout, w, h) {
-  const side = Math.round(Math.min(Math.max(layout.size, 0.08), 0.9) * h), clamp = (v, max) => Math.min(Math.max(v, 0), max - side);
-  return { side, x: Math.round(clamp(layout.x * w - side / 2, w)), y: Math.round(clamp(layout.y * h - side / 2, h)) };
+  if (layout.mode === 'hidden') return null;
+  if (layout.mode === 'full') return { x: 0, y: 0, w, h, radius: 0 };
+  const aspect = ASPECT[layout.shape] ?? 1, H = Math.round(Math.min(between(layout.size, 0.08, 0.9) * h, w / aspect)), W = Math.round(H * aspect);
+  return { x: Math.round(between(layout.x * w - W / 2, 0, w - W)), y: Math.round(between(layout.y * h - H / 2, 0, h - H)), w: W, h: H, radius: layout.shape === 'circle' ? H / 2 : H * 0.12 };
 }
+
+/** The box on its way from `a` to `b`; t is 0 to 1. */
+export function glide(a, b, t) {
+  const s = t * t * (3 - 2 * t);
+  return Object.fromEntries(Object.keys(b).map(k => [k, k === 'radius' ? a[k] + (b[k] - a[k]) * s : Math.round(a[k] + (b[k] - a[k]) * s)]));
+}
+
+/** The part of a camera picture of cw x ch that fills a box of w x h: [x, y, width, height], as shares. */
+export function crop(layout, cw, ch, w, h) {
+  const W = Math.min(cw, ch * w / h) / between(layout.zoom ?? 1, 1, 4), H = W * h / w;
+  return [(cw - W) / 2 * (1 + (layout.panX ?? 0)) / cw, (ch - H) / 2 * (1 + (layout.panY ?? 0)) / ch, W / cw, H / ch];
+}
+/** Width of the line around the camera, in pixels. */
+const line = (layout, box) => EDGES[layout.edge] && box.radius ? Math.max(2, box.h * 0.02) : 0;
 
 /** Where a screen picture of sw x sh goes in a frame of w x h. */
 export function fit(sw, sh, w, h) {
@@ -49,12 +71,13 @@ void main() {
 
 const BUBBLE = `#version 300 es
 precision highp float;
-uniform sampler2D picture; uniform float side, radius, mirror;
+uniform sampler2D picture; uniform float radius, mirror, line; uniform vec2 size; uniform vec3 ink;
 in vec2 p; out vec4 o;
 void main() {
-  vec2 q = abs(p - 0.5) * side - (side * 0.5 - radius);
+  vec2 q = abs(p - 0.5) * size - (size * 0.5 - radius);
   float edge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-  o = vec4(texture(picture, vec2(mirror > 0.5 ? 1.0 - p.x : p.x, p.y)).rgb, clamp(0.5 - edge, 0.0, 1.0));
+  vec3 c = texture(picture, vec2(mirror > 0.5 ? 1.0 - p.x : p.x, p.y)).rgb;
+  o = vec4(mix(c, ink, line > 0.0 ? clamp(edge + line + 0.5, 0.0, 1.0) : 0.0), radius > 0.0 ? clamp(0.5 - edge, 0.0, 1.0) : 1.0);
 }`;
 
 /** Blends on the graphics card. */
@@ -107,28 +130,25 @@ class Card {
   /** A box in pixels, from the top left, as clip space. */
   box(x, y, w, h) { const { width: W, height: H } = this.canvas; return [x / W * 2 - 1, 1 - y / H * 2, w / W * 2, -h / H * 2]; }
 
-  draw(screen, camera, layout, fresh) {
+  draw(screen, camera, box, layout, fresh) {
     const g = this.g, { width: w, height: h } = this.canvas;
-    let bubble;
-    if (camera) {
-      bubble = place(layout, w, h);
-      const { side } = bubble;
-      if (this.side !== side) {
+    if (camera && box) {
+      const part = crop(layout, ...sizeOf(camera), box.w, box.h), shown = [box.w, box.h, ...part].join();
+      if (this.shown !== shown) {
         for (const t of [this.before, this.after]) {
           g.bindTexture(g.TEXTURE_2D, t);
-          g.texImage2D(g.TEXTURE_2D, 0, this.half ? g.RGBA16F : g.RGBA8, side, side, 0, g.RGBA, this.half ? g.HALF_FLOAT : g.UNSIGNED_BYTE, null);
+          g.texImage2D(g.TEXTURE_2D, 0, this.half ? g.RGBA16F : g.RGBA8, box.w, box.h, 0, g.RGBA, this.half ? g.HALF_FLOAT : g.UNSIGNED_BYTE, null);
         }
-        this.side = side;
+        this.shown = shown;
         this.known = false;
         fresh = true;
       }
       if (fresh) {
-        const [cw, ch] = sizeOf(camera), square = Math.min(cw, ch);
         this.load(this.camera, camera);
         g.bindFramebuffer(g.FRAMEBUFFER, this.target);
         g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, this.after, 0);
-        g.viewport(0, 0, side, side);
-        this.quad(this.calm, [-1, -1, 2, 2], { camera: this.camera, before: this.before }, { crop: [(cw - square) / 2 / cw, (ch - square) / 2 / ch, square / cw, square / ch], pixel: [1 / side, 1 / side], keep: this.known ? 0.9 : 0 });
+        g.viewport(0, 0, box.w, box.h);
+        this.quad(this.calm, [-1, -1, 2, 2], { camera: this.camera, before: this.before }, { crop: part, pixel: [1 / box.w, 1 / box.h], keep: this.known ? 0.9 : 0 });
         g.bindFramebuffer(g.FRAMEBUFFER, null);
         [this.before, this.after] = [this.after, this.before];
         this.known = true;
@@ -139,11 +159,10 @@ class Card {
     if (at.w < w || at.h < h) { g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); }
     this.load(this.screen, screen);
     this.quad(this.copy, this.box(at.x, at.y, at.w, at.h), { picture: this.screen });
-    if (bubble) {
-      const { x, y, side } = bubble;
+    if (camera && box) {
       g.enable(g.BLEND);
       g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA);
-      this.quad(this.bubble, this.box(x, y, side, side), { picture: this.before }, { side, radius: layout.shape === 'circle' ? side / 2 : side * 0.12, mirror: layout.mirror ? 1 : 0 });
+      this.quad(this.bubble, this.box(box.x, box.y, box.w, box.h), { picture: this.before }, { size: [box.w, box.h], radius: box.radius, mirror: layout.mirror ? 1 : 0, line: line(layout, box), ink: EDGES[layout.edge] ?? [0, 0, 0] });
       g.disable(g.BLEND);
     }
     if (this.lost) throw new Error('the graphics card was lost');
@@ -159,18 +178,19 @@ class Plain {
     this.context.imageSmoothingQuality = 'high';
   }
 
-  draw(screen, camera, layout) {
+  draw(screen, camera, box, layout) {
     const c = this.context, { width: w, height: h } = this.canvas, [sw, sh] = sizeOf(screen), at = fit(sw, sh, w, h);
     if (at.w < w || at.h < h) { c.fillStyle = '#000'; c.fillRect(0, 0, w, h); }
     c.drawImage(screen, at.x, at.y, at.w, at.h);
-    if (camera) {
-      const { side, x, y } = place(layout, w, h), [cw, ch] = sizeOf(camera), square = Math.min(cw, ch);
+    if (camera && box) {
+      const { x, y } = box, [cw, ch] = sizeOf(camera), [px, py, pw, ph] = crop(layout, cw, ch, box.w, box.h), edge = line(layout, box);
       c.save();
       c.beginPath();
-      c.roundRect(x, y, side, side, layout.shape === 'circle' ? side / 2 : side * 0.12);
+      c.roundRect(x, y, box.w, box.h, box.radius);
       c.clip();
-      if (layout.mirror) { c.translate(2 * x + side, 0); c.scale(-1, 1); }
-      c.drawImage(camera, (cw - square) / 2, (ch - square) / 2, square, square, x, y, side, side);
+      if (layout.mirror) { c.translate(2 * x + box.w, 0); c.scale(-1, 1); }
+      c.drawImage(camera, px * cw, py * ch, pw * cw, ph * ch, x, y, box.w, box.h);
+      if (edge) { c.lineWidth = 2 * edge; c.strokeStyle = 'rgb(' + EDGES[layout.edge].map(v => v * 255) + ')'; c.beginPath(); c.roundRect(x, y, box.w, box.h, box.radius); c.stroke(); }
       c.restore();
     }
     return this.canvas;
@@ -180,13 +200,13 @@ class Plain {
 export class Composer {
   constructor(w, h) { this.size = [w, h]; }
 
-  /** `camera` may be null; `fresh` says whether its picture is a new one. */
-  draw(screen, camera, layout, fresh = true) {
-    try { return (this.way ??= new Card(new OffscreenCanvas(...this.size))).draw(screen, camera, layout, fresh); } catch (e) {
+  /** `camera` and its `box` may be null; `fresh` says whether its picture is a new one. */
+  draw(screen, camera, box, layout, fresh = true) {
+    try { return (this.way ??= new Card(new OffscreenCanvas(...this.size))).draw(screen, camera, box, layout, fresh); } catch (e) {
       if (this.way instanceof Plain) throw e;
       console.warn('blending without WebGL: ' + e);
       this.way = new Plain(new OffscreenCanvas(...this.size));
-      return this.way.draw(screen, camera, layout);
+      return this.way.draw(screen, camera, box, layout);
     }
   }
 }

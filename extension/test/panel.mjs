@@ -29,19 +29,35 @@ try {
   const words = () => p.run('return document.body.innerText.replace(/\\s+/g, " ")'), press = text => p.run(`const b = [...document.querySelectorAll('button')].find(b => (b.innerText + ' ' + (b.getAttribute('aria-label') ?? '')).includes(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)} + ' in ' + document.body.innerText); b.focus(); b.click();`);
   const until = async (text, ms = 15000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w + ' ' + JSON.stringify(await p.run('return problems'))); await sleep(50); } };
   console.log('window', win, await p.run('return [innerWidth, innerHeight]'));
+  try {
   await until('Record');
-  await press('Camera');
+  await shot('first');
+  const key = k => p.run(`document.querySelector('[data-key="${k}"]').click()`);
+  await key('camera');
   await sleep(1500);
-  await press('Mic');
-  await sleep(800);
+  await key('mic');
+  await sleep(1200);
+  check('the microphone is heard before the recording', parseFloat(await p.run("return document.querySelector('[data-key=mic] .level').style.height")) > 0 || parseFloat(await p.run("await new Promise(r => setTimeout(r, 900)); return document.querySelector('[data-key=mic] .level').style.height")) > 0);
   await shot('home');
+  await p.run("document.querySelector('.look summary').click()");
+  await key('Shapewide');
+  await p.run("for (const [i, v] of [[1, 1.6], [2, -0.4]]) { const r = document.querySelectorAll('.look input[type=range]')[i]; r.value = v; r.dispatchEvent(new Event('input')); }");
+  await sleep(400);
+  await shot('look');
+  await p.run("document.querySelector('.look summary').click()");
   await p.run("document.querySelector('.record').click()");
   await until('Cancel');
   await sleep(700);
   await shot('countdown');
   await until('Stop');
-  await sleep(6500);
+  await sleep(3200);
   await shot('recording');
+  check('the panel shows what is being recorded', await p.run("const i = document.querySelector('.stage img'); return i.naturalWidth === 480 && !i.hidden"));
+  await key('Camerafull');
+  await sleep(1500);
+  await shot('full');
+  await key('Camerabubble');
+  await sleep(1800);
   await press('Stop');
   const w = await until('Put into');
   check('the result shows', w.includes('127.0.0.1'), w);
@@ -76,6 +92,16 @@ try {
   const parts = (await page.run('return got')).slice(before);
   check('sent in parts, each within the size', parts.length > 1 && parts.every((g, i) => g.size <= 110000 && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
+  // A page that only takes files through its own button.
+  await page.send('Page.navigate', { url: s.url + '/places.html?button' });
+  await sleep(900);
+  await press('Put into');
+  await until('attach or upload button', 20000);
+  await sleep(300);
+  await shot('button');
+  await page.run("document.getElementById('b').click()");
+  await until('given to');
+  check('handed over through the button of the page', (await page.run('return got'))[0]?.[0] === 'button', await page.run('return got'));
   // Google Drive, played by a stand-in that loses a connection and takes only half of a part.
   const drive = await p.run(`const { toDrive } = await import('./lib/drive.js'), log = [], size = 9000000, got = new Uint8Array(size), real = globalThis.fetch; let have = 0, calls = 0;
     chrome.identity = { getRedirectURL: () => 'https://x.chromiumapp.org/', launchWebAuthFlow: async ({ url, interactive }) => { log.push(interactive ? 'asked' : 'silent'); if (!interactive) throw new Error('needs a person'); const u = new URL(url); return 'https://x.chromiumapp.org/#access_token=T&expires_in=3600&state=' + u.searchParams.get('state'); } };
@@ -94,5 +120,29 @@ try {
   await press('Settings');
   await until('Countdown');
   await shot('settings');
+  await press('Back');
+  // The welcome page, on which the first recording lands.
+  const { targetId } = await b.send('Target.createTarget', { url: b.url('welcome.html') }), welcome = await b.attach(targetId);
+  await sleep(1200);
+  await p.run("document.querySelector('.take').click()");
+  await until('practice page');
+  await press('Put into');
+  await sleep(1500);
+  check('the practice page plays it', await welcome.run("const v = document.querySelector('#box video'); return v?.readyState >= 1 && v.videoWidth === 1920"));
+  fs.writeFileSync(path.join(out, 'welcome.png'), Buffer.from((await welcome.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  // Only the camera.
+  await press('New recording');
+  await key('What to recordcamera');
+  await sleep(1500);
+  await shot('camera-only');
+  await p.run("document.querySelector('.record').click()");
+  await until('Stop');
+  await sleep(2500);
+  await press('Stop');
+  const only = await until('1280 x 720');
+  check('a recording of the camera alone', /0:0[23], /.test(only), only.slice(0, 60));
+  await sleep(700);
+  await shot('camera-result');
   check('no errors in the panel', !(await p.run('return problems')).length, await p.run('return problems'));
+  } catch (e) { console.log('problems', await p.run('return problems')); throw e; }
 } catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); fs.rmSync(ext, { recursive: true, force: true }); process.exit(failed ? 1 : 0); }

@@ -82,6 +82,8 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
     }
   };
   const { id: extension } = await send('Extensions.loadUnpacked', { path: path.resolve(ext) });
+  // The welcome page would open in the window of a test page and hide it.
+  if (fs.existsSync(path.join(ext, 'welcome.html'))) await find(t => t.type === 'page' && t.url.endsWith('/welcome.html'), 5000).then(t => t.close(), () => {});
   // The fake camera and microphone, without the prompt.
   for (const name of ['camera', 'microphone']) await send('Browser.setPermission', { origin: 'chrome-extension://' + extension, permission: { name }, setting: 'granted' });
   /** A scene is opened 56 px higher than it is recorded: that much goes to Chrome's sharing bar. */

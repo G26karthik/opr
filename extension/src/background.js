@@ -22,7 +22,7 @@ chrome.action.onClicked.addListener(tab => {
 });
 
 chrome.commands.onCommand.addListener(async command => {
-  if (command === 'pause') say('recorder', { type: (await phase()) === 'paused' ? 'resume' : 'pause' });
+  say('recorder', { type: command !== 'pause' ? command : (await phase()) === 'paused' ? 'resume' : 'pause' });
 });
 
 const LOOK = { countdown: ['', 'Starting. Click to cancel'], recording: ['REC', 'Recording. Click to stop'], paused: ['II', 'Paused. Click to stop'], saving: ['...', 'Saving'] };
@@ -60,6 +60,8 @@ async function goHome() {
 
 // An update waits until nothing is being recorded.
 chrome.runtime.onUpdateAvailable.addListener(async () => { if (!(await chrome.offscreen.hasDocument())) chrome.runtime.reload(); });
+
+chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason === 'install') chrome.tabs.create({ url: 'welcome.html' }); });
 
 // After a crash the last phase is still on the button.
 chrome.runtime.onStartup.addListener(() => chrome.action.setBadgeText({ text: '' }));

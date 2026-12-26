@@ -6,13 +6,21 @@ import { Mixer, RATE, Resampler } from './lib/audio.js';
 import { LOOKS, Scheduler } from './lib/scheduler.js';
 import { PictureEncoder, encoders } from './lib/encoder.js';
 import { SoundEncoder } from './lib/sound.js';
-import { Composer } from './lib/compose.js';
+import { Composer, glide, place } from './lib/compose.js';
 import { Uploader } from './lib/upload.js';
 
 const now = () => performance.now() * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late packets
 const LOW_SPACE = 100e6;
+const GLIDE = 280e3; // how long the camera takes from the corner to the full picture
+
+/** Stands for the screen when only the camera is recorded, which then covers it. */
+function blank() {
+  const c = new OffscreenCanvas(1280, 720);
+  c.getContext('2d', { alpha: false }).fillRect(0, 0, 1280, 720);
+  return new VideoFrame(c, { timestamp: Math.round(now()) });
+}
 
 class Recording {
   timeline = new Timeline();
@@ -21,7 +29,7 @@ class Recording {
   sounds = new Map();
   screen = null;
   camera = null;
-  fresh = { screen: false, camera: false };
+  fresh = { screen: false, camera: false, layout: false };
   delay = { screen: Infinity, camera: Infinity };
   lastTs = -1;
   stats = { pictures: 0, skipped: 0, trouble: [] };
@@ -34,7 +42,8 @@ class Recording {
     this.file.truncate(0);
     this.sound = sound ? await SoundEncoder.create(s => this.writer?.add(1, s), m => this.trouble(m)) : null;
     const first = new Promise((yes, no) => { this.firstPicture = yes; setTimeout(no, 15000, new Error('The shared surface sent no picture.')); });
-    this.read(video, f => this.onScreen(f)).then(() => { this.ended = true; postMessage({ type: 'ended' }); });
+    if (video) this.read(video, f => this.onScreen(f)).then(() => { this.ended = true; postMessage({ type: 'ended' }); });
+    else this.onScreen(blank());
     await first;
     // Chrome's own "sharing this tab" bar makes the tab smaller a moment after the capture has begun. The frame is chosen after that.
     for (let size = '', since = 0, began = now(); now() - since < 400e3 && now() - began < 2e6; await sleep(40)) {
@@ -120,22 +129,49 @@ class Recording {
   /** Encodes the newest pictures when the scheduler wants one. */
   wake() {
     if (!this.writer || !this.timeline.running) return;
-    const time = now(), at = this.timeline.length(time), wait = this.scheduler.rest(at);
+    const time = now(), at = this.timeline.length(time), wait = this.scheduler.rest(at), box = this.camera && this.box(time);
     if (wait > 0 || this.encoder.busy) {
       this.timer ??= setTimeout(() => { this.timer = null; this.wake(); }, Math.max(4, wait / 1000));
       return;
     }
-    const hint = this.scheduler.tick(at, this.fresh.screen, this.fresh.camera && !!this.camera, this.force);
+    const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout, this.fresh.camera && !!box, this.force);
     if (!hint) return;
-    const shot = this.timeline.at(this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time);
+    const shot = this.timeline.at(this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time);
     const newCamera = this.fresh.camera;
     this.fresh.screen = this.fresh.camera = this.force = false;
+    this.fresh.layout = !!this.moving; // goes on until the camera has arrived
     this.lastTs = Math.max(this.lastTs + 1000, shot ?? at);
     this.stats.pictures++;
     const same = this.screen.displayWidth === this.w && this.screen.displayHeight === this.h;
-    const picture = !this.camera && same ? this.screen : new VideoFrame(this.composer.draw(this.screen, this.camera, this.layout, newCamera), { timestamp: 0 });
+    const picture = !box && same ? this.screen : new VideoFrame(this.composer.draw(this.screen, this.camera, box, this.layout, newCamera), { timestamp: 0 });
     this.encoder.encode(picture, this.lastTs, hint);
     if (picture !== this.screen) picture.close();
+    if (this.moving) this.timer ??= setTimeout(() => { this.timer = null; this.wake(); }, 1000 / this.fps);
+  }
+
+  /** Where the camera is now, or null when it is hidden. */
+  box(time) {
+    const to = place(this.layout, this.w, this.h);
+    if (!to || !this.moving) return this.at = to;
+    const t = (time - this.moving.began) / GLIDE;
+    if (t >= 1) this.moving = null;
+    return this.at = t >= 1 ? to : glide(this.moving.from, to, t);
+  }
+
+  /** Dragging moves the camera at once; from the corner to the full picture it glides. */
+  arrange(layout) {
+    if (layout.mode !== this.layout.mode && this.at && layout.mode !== 'hidden') this.moving = { from: this.at, began: now() };
+    this.layout = layout;
+    this.fresh.layout = true;
+    this.wake();
+  }
+
+  /** A small picture of the screen for the panel, without the camera: that one the panel shows itself. */
+  async peek() {
+    if (!this.screen || !this.h) return;
+    const c = this.small ??= new OffscreenCanvas(480, Math.round(480 * this.h / this.w));
+    c.getContext('2d').drawImage(this.screen, 0, 0, c.width, c.height);
+    postMessage({ type: 'peek', picture: await c.convertToBlob({ type: 'image/jpeg', quality: 0.7 }) });
   }
 
   onEncoded({ data, us, key, entry }) {
@@ -269,7 +305,8 @@ const orders = {
   async open({ options, video, sound }) { recording = new Recording(options); await recording.open({ video, sound }); },
   sound({ name, stream }) { recording?.addSound(name, stream); },
   camera({ stream }) { recording?.setCamera(stream); },
-  layout({ layout }) { if (recording) { recording.layout = layout; recording.fresh.camera = true; } },
+  layout({ layout }) { recording?.arrange(layout); },
+  async peek() { await recording?.peek(); },
   mute({ name, on }) { if (recording) recording.mixer.source(name).muted = on; },
   async go() { await recording.go(); },
   pause() { recording.pause(); },

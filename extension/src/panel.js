@@ -3,6 +3,7 @@ import { channel, say } from './lib/talk.js';
 import { el, icon, size, time } from './lib/ui.js';
 import { listTakes } from './lib/library.js';
 import { LAYOUT, place } from './lib/compose.js';
+import { hears } from './lib/hear.js';
 import { LIMITS, placeOf } from './lib/places.js';
 import { newId } from './lib/upload.js';
 import { OUTGROWN } from './lib/scheduler.js';
@@ -12,8 +13,9 @@ import { result } from './result.js';
 navigator.locks.request('panel', { mode: 'shared' }, () => new Promise(() => {}));
 
 const app = document.getElementById('app'), side = location.search === '?side';
-const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', cleanVoice: true, server: null };
+const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, live: true };
 export const options = { ...DEFAULTS, ...(await chrome.storage.local.get('options')).options };
+options.layout = { ...LAYOUT, ...options.layout, mode: 'bubble' };
 const keep = change => { Object.assign(options, change); chrome.storage.local.set({ options }); };
 let state = { phase: 'idle' }, screen, view = 'home', page = null, notice = null;
 
@@ -26,7 +28,7 @@ export function tell(text) {
 /** The page beside the panel. Its address is only visible after a click on OPR's button there; without that OPR cannot reach it either. */
 async function look() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const place = tab?.url && /^https?:/.test(tab.url) ? placeOf(tab.url) : null;
+  const place = tab?.url && /^https?:/.test(tab.url) ? placeOf(tab.url) : tab?.url?.startsWith(chrome.runtime.getURL('welcome.html')) ? { host: 'welcome', name: 'the practice page', own: true } : null;
   page = tab ? { id: tab.id, title: place ? tab.title : null, ...place } : null;
   screen?.page?.(page);
 }
@@ -68,38 +70,64 @@ function device(kind, label) {
     const mine = all.filter(d => d.kind === (kind === 'mic' ? 'audioinput' : 'videoinput') && d.deviceId && d.deviceId !== 'communications');
     choice.replaceChildren(...(mine.length ? mine.map(d => el('option', { value: d.deviceId, selected: d.deviceId === options[kind] }, d.label || label)) : [el('option', { value: 'default' }, label)]));
   });
-  return el('div.device', {}, el('button.pill', { 'data-key': kind, 'aria-pressed': String(on), onclick: () => toggle(kind) }, icon(kind, !on), el('span.cut', {}, label)), el('label.pill.more', {}, icon('more'), choice));
+  return el('div.device', {}, el('button.pill', { 'data-key': kind, 'aria-pressed': String(on), onclick: () => toggle(kind) }, el('i.level'), icon(kind, !on), el('span.cut', {}, label)), el('label.pill.more', {}, icon('more'), choice));
 }
 
+const FULL = 1600; // width of the picture in which the camera is placed here; only its shape matters
 /** The camera as it will stand in the picture; it can be dragged, and moved with the arrow keys. */
 function bubble(stage, live) {
-  const { layout } = options, video = el('video', { muted: true, autoplay: true, playsInline: true });
-  const b = el('button.bubble', { 'aria-label': 'Camera. Drag it, or use the arrow keys; plus and minus change its size.' }, video);
+  const video = el('video', { muted: true, autoplay: true, playsInline: true }), b = el('button.bubble', { 'aria-label': 'Camera. Drag it, or use the arrow keys; plus and minus change its size.' }, video);
   const draw = () => {
-    const { side: s, x, y } = place(options.layout, 1600, 900);
-    Object.assign(b.style, { left: x / 16 + '%', top: y / 9 + '%', width: s / 16 + '%', height: s / 9 + '%' });
-    b.classList.toggle('square', options.layout.shape === 'square');
-    b.classList.toggle('mirror', options.layout.mirror);
+    const { layout } = options, r = stage.getBoundingClientRect(), height = Math.round(FULL * (r.height / r.width || 9 / 16)), box = place(layout, FULL, height);
+    b.hidden = !box;
+    if (!box) return;
+    Object.assign(b.style, { left: box.x / FULL * 100 + '%', top: box.y / height * 100 + '%', width: box.w / FULL * 100 + '%', height: box.h / height * 100 + '%', borderRadius: layout.mode === 'full' ? '6px' : layout.shape === 'circle' ? '50%' : 12 * box.h / box.w + '% / 12%' });
+    b.dataset.edge = layout.mode === 'full' ? 'none' : layout.edge;
+    // The same part of the camera as crop() in lib/compose.js takes.
+    const seen = (video.videoWidth || 16) / (video.videoHeight || 9), want = box.w / box.h, w = Math.max(1, seen / want) * layout.zoom, h = Math.max(1, want / seen) * layout.zoom;
+    Object.assign(video.style, { width: w * 100 + '%', height: h * 100 + '%', left: (1 - w) * (1 + layout.panX * (layout.mirror ? -1 : 1)) * 50 + '%', top: (1 - h) * (1 + layout.panY) * 50 + '%', transform: layout.mirror ? 'scaleX(-1)' : '' });
   };
   const move = change => { keep({ layout: { ...options.layout, ...change } }); draw(); if (live) say('recorder', { type: 'layout', layout: options.layout }); };
+  const size = s => Math.min(0.9, Math.max(0.12, s));
   b.onpointerdown = e => {
+    if (options.layout.mode === 'full') return;
     b.setPointerCapture(e.pointerId);
     const r = stage.getBoundingClientRect(), from = { ...options.layout }, x0 = e.clientX, y0 = e.clientY;
     b.onpointermove = m => move({ x: Math.min(1, Math.max(0, from.x + (m.clientX - x0) / r.width)), y: Math.min(1, Math.max(0, from.y + (m.clientY - y0) / r.height)) });
     b.onpointerup = () => { b.onpointermove = b.onpointerup = null; };
   };
   b.onkeydown = e => {
-    const { x, y, size: s } = options.layout, step = { ArrowLeft: { x: x - 0.05 }, ArrowRight: { x: x + 0.05 }, ArrowUp: { y: y - 0.05 }, ArrowDown: { y: y + 0.05 }, '+': { size: s + 0.03 }, '-': { size: s - 0.03 } }[e.key];
-    if (!step) return;
-    e.preventDefault();
-    move(Object.fromEntries(Object.entries(step).map(([k, v]) => [k, Math.min(k === 'size' ? 0.9 : 1, Math.max(k === 'size' ? 0.12 : 0, v))])));
+    const { x, y, size: s } = options.layout, on = v => Math.min(1, Math.max(0, v)), step = { ArrowLeft: { x: on(x - 0.05) }, ArrowRight: { x: on(x + 0.05) }, ArrowUp: { y: on(y - 0.05) }, ArrowDown: { y: on(y + 0.05) }, '+': { size: size(s + 0.03) }, '-': { size: size(s - 0.03) } }[e.key];
+    if (step) { e.preventDefault(); move(step); }
   };
-  stage.onwheel = e => { e.preventDefault(); move({ size: Math.min(0.9, Math.max(0.12, options.layout.size - Math.sign(e.deltaY) * 0.02)) }); };
-  draw();
+  stage.onwheel = e => { if (options.layout.mode === 'bubble') { e.preventDefault(); move({ size: size(options.layout.size - Math.sign(e.deltaY) * 0.02) }); } };
+  video.onloadedmetadata = draw;
+  const seen = new ResizeObserver(draw);
+  seen.observe(stage);
   let stream, left = false;
   navigator.mediaDevices.getUserMedia({ video: options.camera === 'default' ? true : { deviceId: { exact: options.camera } } }).then(s => { if (left) return s.getTracks().forEach(t => t.stop()); stream = s; video.srcObject = s; }, () => tell('The camera did not start.'));
   stage.append(b);
-  return { redraw: draw, leave: () => { left = true; stream?.getTracks().forEach(t => t.stop()); } };
+  return { draw, move, leave: () => { left = true; seen.disconnect(); stream?.getTracks().forEach(t => t.stop()); } };
+}
+
+/** A row of buttons of which one is on. */
+function choice(label, values, now, change) {
+  const all = values.map(([value, text]) => el('button', { role: 'radio', 'data-key': label + value, 'aria-checked': String(value === now), onclick: () => { for (const b of all) b.setAttribute('aria-checked', String(b === all[values.findIndex(v => v[0] === value)])); change(value); } }, text));
+  return el('div.tabs', { role: 'radiogroup', 'aria-label': label }, all);
+}
+const slider = (label, value, least, most, change) => el('label.field', {}, label, el('input', { type: 'range', min: least, max: most, step: 0.01, value, oninput: e => change(Number(e.target.value)) }));
+
+let customizing = false;
+/** Shape, size, framing and edge of the camera. */
+function cameraLook(camera) {
+  const { layout } = options, set = key => value => camera.move({ [key]: value }), mirrored = () => (options.layout.mirror ? -1 : 1);
+  return el('details.look', { open: customizing, ontoggle: e => { customizing = e.target.open; } }, el('summary', {}, 'Customize camera'),
+    choice('Shape', [['circle', 'Circle'], ['square', 'Square'], ['wide', 'Wide']], layout.shape, set('shape')),
+    slider('Size', layout.size, 0.12, 0.9, set('size')), slider('Zoom', layout.zoom, 1, 4, set('zoom')),
+    slider('Left, right', layout.panX * mirrored(), -1, 1, v => camera.move({ panX: v * mirrored() })), slider('Up, down', layout.panY, -1, 1, set('panY')),
+    el('label.field', {}, 'Line around it', el('select', { onchange: e => camera.move({ edge: e.target.value }) }, ...[['none', 'None'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => el('option', { value: v, selected: layout.edge === v }, t)))),
+    el('label.field', {}, 'Mirror it', el('input', { type: 'checkbox', checked: layout.mirror, onchange: e => camera.move({ mirror: e.target.checked }) })),
+    el('p.soft', {}, 'Drag the camera to place it, also while recording.'));
 }
 
 const limitName = n => n ? size(n) : 'any size';
@@ -109,44 +137,53 @@ export function sizeChoice(changed = () => {}) {
     auto, ...[...LIMITS, 0].map(n => el('option', { value: n }, limitName(n))));
   const name = () => { auto.textContent = page?.limit ? size(page.limit) + ', for ' + page.name : size(LIMITS[0]) + ', fits most places'; s.value = String(options.target); };
   name();
-  return { field: el('label.field', {}, 'Fits in', s), name };
+  return { field: el('label.field', {}, 'Size limit', s), name };
 }
 
 async function start() {
   notice = null;
   await chrome.runtime.sendMessage({ to: 'background', type: 'wake' });
   chrome.storage.session.set({ home: page?.id ?? null });
-  const { source, micOn, mic, cameraOn, camera, layout, countdown, look, cleanVoice, server } = options;
-  say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: cameraOn && camera, layout, countdown, look, cleanVoice, target: target(), share: server && { ...server, id: newId() } });
+  const { source, micOn, mic, cameraOn, camera, layout, countdown, look, fps, cleanVoice, server, live } = options;
+  say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: (cameraOn || source === 'camera') && camera, layout, countdown, look, fps, cleanVoice, target: target(), share: server && live && { ...server, id: newId() } });
 }
 
 const SCREENS = {
   home() {
     const stage = el('div.stage'), chosen = sizeChoice(), recent = el('div'), warn = el('p.note', { hidden: true });
-    const sources = [['browser', 'Tab'], ['window', 'Window'], ['monitor', 'Screen']].map(([value, label]) => el('button', { role: 'radio', 'data-key': value, 'aria-checked': String(options.source === value), onclick: () => { keep({ source: value }); show('home'); } }, label));
+    const sources = choice('What to record', [['browser', 'Tab'], ['window', 'Window'], ['monitor', 'Screen'], ['camera', 'Camera']], options.source, async value => {
+      if (value === 'camera' && !(await allowed('camera'))) return toggle('camera');
+      keep({ source: value });
+      show('home');
+    });
     const key = el('kbd', { hidden: true });
     chrome.commands.getAll().then(all => { const k = all.find(c => c.name === '_execute_action')?.shortcut; if (k) { key.textContent = k; key.hidden = false; key.title = 'Opens OPR, and stops a recording'; } });
-    const camera = options.cameraOn && bubble(stage);
+    const only = options.source === 'camera';
+    options.layout.mode = only ? 'full' : 'bubble';
+    const camera = (options.cameraOn || only) && bubble(stage), mic = device('mic', 'Mic'), listen = !options.micOn ? null : hears(options.mic, level => { mic.querySelector('.level').style.height = Math.min(100, Math.sqrt(level) * 100) + '%'; });
+    const host = options.server && new URL(options.server.url).host;
     const picture = async () => {
       // What the recording will look like: the tab beside the panel, if OPR may see it.
       const url = options.source === 'browser' && page?.host ? await chrome.tabs.captureVisibleTab({ format: 'jpeg', quality: 70 }).catch(() => null) : null;
       stage.querySelector(':scope > img, :scope > .hint')?.remove();
-      stage.prepend(url ? el('img', { src: url, alt: '' }) : el('div.hint', {}, { browser: 'You choose the tab after pressing Record.', window: 'You choose the window after pressing Record.', monitor: 'You choose the screen after pressing Record. This panel closes meanwhile.' }[options.source]));
+      stage.prepend(url ? el('img', { src: url, alt: '' }) : el('div.hint', {}, { camera: '', browser: 'You choose the tab after pressing Record.', window: 'You choose the window after pressing Record.', monitor: 'You choose the screen after pressing Record. This panel closes meanwhile.' }[options.source]));
     };
     listTakes(state.busy).then(takes => {
       const rescued = takes.filter(t => t.rescued);
       if (rescued.length) notice = rescued.length === 1 ? 'A recording that was cut off has been saved: ' + rescued[0].title : rescued.length + ' recordings that were cut off have been saved.';
       if (notice) { warn.textContent = notice; warn.hidden = false; }
-      if (takes.length) recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
+      if (!takes.length) recent.replaceChildren(el('p.soft', {}, 'Record something, then put the video straight into the page you are writing on. It stays on this computer until you do.'));
+      else recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
     });
     const go = el('button.pill.wide.record', { onclick: start }, el('span.disc'), 'Record', key);
     queueMicrotask(() => { if (!document.activeElement || document.activeElement === document.body) go.focus({ focusVisible: false }); });
     return {
       root: [head('OPR', round('list', 'Recordings', () => show('list')), round('gear', 'Settings', () => show('settings'))), warn, stage,
-        el('div.tabs', { role: 'radiogroup', 'aria-label': 'What to record' }, sources), el('div.pair', {}, device('camera', 'Camera'), device('mic', 'Mic')), chosen.field, go, recent],
+        camera && cameraLook(camera), sources, only ? mic : el('div.pair', {}, device('camera', 'Camera'), mic), chosen.field,
+        host && el('label.field', {}, 'Upload to ' + host + ' while recording', el('input', { type: 'checkbox', checked: options.live, onchange: e => keep({ live: e.target.checked }) })), go, recent].filter(Boolean),
       page() { picture(); chosen.name(); },
       update(s) { if (s.error) { warn.textContent = s.error; warn.hidden = false; } go.disabled = s.phase !== 'idle'; },
-      leave() { camera?.leave?.(); },
+      leave() { camera?.leave?.(); listen?.(); },
     };
   },
 
@@ -160,12 +197,22 @@ const SCREENS = {
   recording() {
     const clock = el('div.clock', { role: 'timer' }), bar = el('i'), meter = el('div.meter', {}, bar), left = el('p.soft', { style: { textAlign: 'center' } }), warn = el('p.note', { role: 'alert', hidden: true });
     const pause = el('button.pill', { onclick: () => say('recorder', { type: state.phase === 'paused' ? 'resume' : 'pause' }) }), level = el('i.level'), label = el('span'), sign = el('span.row');
-    const mute = el('button.pill', { onclick: () => say('recorder', { type: 'mute', on: !state.muted }) }, level, sign, label), stage = el('div.stage'), camera = state.hasCamera && bubble(stage, true);
+    const mute = el('button.pill', { onclick: () => say('recorder', { type: 'mute', on: !state.muted }) }, level, sign, label), stage = el('div.stage'), shown = el('img', { alt: 'What is being recorded', hidden: true });
+    stage.append(shown);
+    if (state.info?.w) stage.style.aspectRatio = state.info.w + ' / ' + state.info.h;
+    options.layout.mode = state.mode ?? options.layout.mode;
+    const camera = state.hasCamera && bubble(stage, true), modes = state.surface !== 'camera' && camera && el('div');
+    const drawModes = () => modes?.replaceChildren?.(choice('Camera', [['bubble', 'Bubble'], ['full', 'Full'], ['hidden', 'Hidden']], options.layout.mode, mode => camera.move({ mode })));
+    drawModes();
+    // The panel looks at the recording once a second, and only while it can be seen itself.
+    const look = setInterval(() => { if (!document.hidden && state.surface !== 'camera') say('recorder', { type: 'peek' }); }, 1000);
+    say('recorder', { type: 'peek' });
+    const host = state.sending && el('p.soft', { style: { textAlign: 'center' } }, 'Uploading to ' + state.sending + ' at the same time');
     let sure;
     const drop = el('button.pill.danger', { onclick: () => { if (sure) return say('recorder', { type: 'discard' }); sure = true; drop.textContent = 'Really discard?'; setTimeout(() => { sure = false; drop.textContent = 'Discard'; }, 3000); } }, 'Discard');
     let drawn = '', early;
     return {
-      root: [clock, meter, left, warn, camera && stage, el('div.pair', {}, pause, state.hasMic ? el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute) : drop), el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop'), state.hasMic && drop].filter(Boolean),
+      root: [clock, meter, left, host, warn, stage, modes, el('div.pair', {}, pause, state.hasMic ? el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute) : drop), el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop'), state.hasMic && drop].filter(Boolean),
       update(s) {
         clock.textContent = time(s.seconds ?? 0);
         const limit = target(), bytes = s.bytes ?? 0;
@@ -180,6 +227,7 @@ const SCREENS = {
         warn.hidden = !s.warning;
         warn.textContent = s.warning ?? '';
         level.style.height = s.muted ? 0 : Math.min(100, Math.sqrt(s.levels?.mic ?? 0) * 100) + '%';
+        if (camera && s.mode && s.mode !== options.layout.mode) { options.layout.mode = s.mode; camera.draw(); drawModes(); }
         const now = s.phase + s.muted;
         if (now === drawn) return;
         drawn = now;
@@ -188,7 +236,8 @@ const SCREENS = {
         label.textContent = s.muted ? 'Muted' : 'Microphone';
         mute.setAttribute('aria-pressed', String(!s.muted));
       },
-      leave() { camera?.leave?.(); },
+      peek(picture) { const old = shown.src; shown.src = URL.createObjectURL(picture); shown.hidden = false; if (old) URL.revokeObjectURL(old); },
+      leave() { clearInterval(look); camera?.leave?.(); if (shown.src) URL.revokeObjectURL(shown.src); },
     };
   },
 
@@ -215,16 +264,15 @@ const SCREENS = {
         const r = await fetch(base + '/api/check', { headers: { authorization: 'Bearer ' + secret.value.trim() } });
         if (!r.ok) throw new Error(r.status === 401 ? 'The password is not right' : 'The server answered ' + r.status);
         keep({ server: { url: base, token: secret.value.trim() } });
-        tell('Connected. Every recording now gets a link.');
+        keep({ live: true });
+        tell('Connected. Recordings are now uploaded there while you record; the start page has a switch for it.');
       } catch (e) { tell(e instanceof TypeError ? 'No server was found there' : e.message); }
     };
     return { root: [head('Settings', round('back', 'Back', () => show('home'))),
       pick('Countdown', 'countdown', [[0, 'None'], [3, '3 seconds'], [5, '5 seconds']]),
       pick('Picture', 'look', [['small', 'Smallest files'], ['auto', 'Automatic'], ['sharp', 'Sharpest']]),
+      pick('Pictures a second', 'fps', [[30, '30'], [60, '60, larger files']]),
       check('Remove noise and echo from the voice', options.cleanVoice, on => keep({ cleanVoice: on })),
-      el('h2', {}, 'Camera'),
-      el('label.field', {}, 'Shape', el('select', { onchange: e => keep({ layout: { ...options.layout, shape: e.target.value } }) }, ...[['circle', 'Circle'], ['square', 'Square']].map(([v, t]) => el('option', { value: v, selected: options.layout.shape === v }, t)))),
-      check('Mirror it', options.layout.mirror, on => keep({ layout: { ...options.layout, mirror: on } })),
       el('h2', {}, 'Keys'),
       el('button.pill', { onclick: () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }) }, 'Change the shortcuts'),
       el('h2', {}, 'Links from your own server'),
@@ -242,6 +290,7 @@ channel.onmessage = ({ data }) => {
   if (data.type === 'page') look();
   if (data.type === 'permitted') { keep({ [data.want + 'On']: true }); show('home'); look(); }
   if (data.type === 'link') screen.link?.(data);
+  if (data.type === 'peek') screen.peek?.(data.picture);
   if (data.type !== 'state') return;
   const before = state;
   state = data.state;

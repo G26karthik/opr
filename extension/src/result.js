@@ -1,9 +1,10 @@
 // A finished recording: look at it, cut off its ends, send it on. Nothing here changes the recording; a cut or smaller copy is made when it is sent.
 import { el, icon, size, time } from './lib/ui.js';
 import { fileName, removeCopy, removeTake, takeFile, updateTake } from './lib/library.js';
-import { insert } from './lib/insert.js';
+import { insert, lendNoMore, lendToButton } from './lib/insert.js';
 import { removeLink, uploadFile } from './lib/upload.js';
 import { CLIENT, toDrive } from './lib/drive.js';
+import { say } from './lib/talk.js';
 import { here, options, show, sizeChoice, target, tell } from './panel.js';
 
 let editor;
@@ -24,7 +25,7 @@ export function result(take) {
   const range = { start: 0, end: take.seconds }, url = { now: null };
   const video = el('video.film', { playsInline: true, preload: 'auto' }), stage = el('div.stage', {}, video);
   const name = el('input.name', { value: take.title, 'aria-label': 'Title', spellcheck: false, onchange: () => { take.title = name.value.trim() || take.title; name.value = take.title; updateTake(take.id, { title: take.title }); } });
-  const facts = el('p.soft.grow'), note = el('div', { hidden: true }), progress = el('progress', { max: 1, value: 0, hidden: true });
+  const facts = el('p.soft.grow'), places = el('p.soft'), note = el('div', { hidden: true }), progress = el('progress', { max: 1, value: 0, hidden: true });
   const play = el('button.pill.icon', { onclick: () => { if (video.paused) { if (video.currentTime < range.start || video.currentTime >= range.end - 0.05) video.currentTime = range.start; video.play(); } else video.pause(); } });
   const playing = () => { play.replaceChildren(icon(video.paused ? 'play' : 'pause')); play.setAttribute('aria-label', video.paused ? 'Play' : 'Pause'); };
   video.onplay = video.onpause = playing;
@@ -65,6 +66,12 @@ export function result(take) {
   tick();
   drawTrim();
 
+  // Where copies of this recording are, so that nobody has to guess what has left the computer.
+  const drawPlaces = () => { places.textContent = take.sent?.length ? 'Also given to ' + take.sent.join(', ') : 'Only on this computer'; };
+  const gone = where => { take.sent = [...new Set([...(take.sent ?? []), where])]; updateTake(take.id, { sent: take.sent }); drawPlaces(); };
+  if (take.link) take.sent ??= [new URL(take.link).host];
+  drawPlaces();
+
   /** The file that is sent: the recording itself where possible, otherwise a cut or smaller copy, which is kept until something changes. */
   let made = { key: null, file: null };
   async function prepare(limit, { start, end } = range, label = '') {
@@ -91,7 +98,7 @@ export function result(take) {
     note.hidden = true;
     try { await work(); } catch (e) {
       if (e instanceof TooBig) offer(e.fits);
-      else { note.replaceChildren(el('p.note', {}, e.message)); note.hidden = false; }
+      else if (e) { note.replaceChildren(el('p.note', {}, e.message)); note.hidden = false; }
     } finally { busy(false); }
   };
 
@@ -107,10 +114,27 @@ export function result(take) {
   async function put(file) {
     const page = here();
     if (!page?.host) throw new Error("Click OPR's button in the toolbar on the page you are writing on. That lets OPR reach this one page.");
+    if (page.own) { say('welcome', { type: 'put', file }); return page; }
     progress.hidden = false;
-    const how = await insert(page.id, file, share => { progress.value = share; }).catch(() => { throw new Error('Chrome does not let OPR into this page. Save the file and drag it in.'); }).finally(() => { progress.hidden = true; });
-    if (!how) throw new Error('This page took no file. Click into its text box and try again, or save the file.');
+    const how = await insert(page.id, file, share => { progress.value = share; }).catch(() => { throw new Error('Chrome lets no extension into this page. Save the file, then drag it in from the download button of Chrome.'); }).finally(() => { progress.hidden = true; });
+    if (!how) await lend(page);
+    gone(page.name);
     return page;
+  }
+  /** Nothing in the page took the file by itself. Its own attach button always does. */
+  async function lend(page) {
+    let instead;
+    const stop = what => { instead = what; lendNoMore(page.id); };
+    note.replaceChildren(el('div.note', { role: 'alert', style: { display: 'grid', gap: '10px' } },
+      el('p', {}, "Now click the page's own attach or upload button. " + page.name + ' gets the video at once, without a file window.'),
+      el('div.pair', {}, el('button.pill', { onclick: () => stop('save') }, 'Save a file'), el('button.pill', { onclick: () => stop('nothing') }, 'Cancel'))));
+    note.hidden = false;
+    const how = await lendToButton(page.id).catch(() => null);
+    note.hidden = true;
+    if (how) return;
+    if (instead === 'save') { await saveFile(); throw new Error('The file is saved. Drag it into the page from the download button of Chrome.'); }
+    if (instead) throw null;
+    throw new Error("The page's attach button was not used. Try again, or save the file and drag it in.");
   }
   async function sendParts(count) {
     const limit = target();
@@ -128,12 +152,13 @@ export function result(take) {
   }
 
   const send = el('button.pill.main.wide', { onclick: act(async () => { const file = await prepare(target()), page = await put(file); tell(size(file.size) + ' given to ' + page.name); }) }, icon('put'), el('span.cut'));
-  const save = el('button', { onclick: act(async () => {
+  async function saveFile() {
     const file = await prepare(options.target === 'auto' ? 0 : target()), href = URL.createObjectURL(file);
     el('a', { href, download: file.name }).click();
     setTimeout(() => URL.revokeObjectURL(href), 60000);
     tell(size(file.size) + ' saved');
-  }) }, icon('save'), 'Save');
+  }
+  const save = el('button', { onclick: act(saveFile) }, icon('save'), 'Save');
   const copy = async url => { try { await navigator.clipboard.writeText(url); tell('Link copied'); } catch { tell('The link is ready. Press the button once more to copy it.'); } };
   // The upload that ran while recording belongs to the whole recording; a cut one gets a link of its own.
   let shared = take.link && { key: [0, take.seconds].join(), url: take.link };
@@ -144,21 +169,23 @@ export function result(take) {
       progress.hidden = false;
       const url = await (options.server ? uploadFile(options.server, file, take.title) : toDrive(file, share => { progress.value = share; })).finally(() => { progress.hidden = true; });
       shared = { key, url };
+      gone(options.server ? new URL(url).host : 'Google Drive');
       if (range.start < 0.01 && range.end > take.seconds - 0.01) { take.link = url; updateTake(take.id, { link: url }); }
     }
     await copy(shared.url);
-  }) }, icon('link'), 'Get link');
+  }) }, icon('link'), options.server ? 'Upload, copy link' : 'Upload to Drive');
   let sure;
   const bin = el('button.danger', { onclick: async () => { if (!sure) { sure = true; bin.lastChild.textContent = 'Really?'; setTimeout(() => { sure = false; bin.lastChild.textContent = 'Delete'; }, 3000); return; } if (take.link && options.server && take.link.startsWith(options.server.url)) await removeLink(options.server, take.link).catch(() => tell('The copy on your server could not be removed.')); await removeTake(take.id); show('home'); } }, icon('bin'), 'Delete');
+  const whither = el('p.soft.small');
   const buttons = [send, save, link, bin], chosen = sizeChoice(() => { note.hidden = true; });
 
   return {
-    root: [el('div', {}, name, el('div.row', {}, facts, el('button.pill.icon', { 'aria-label': 'All recordings', title: 'All recordings', onclick: () => show('list') }, icon('list')))), stage,
-      el('div.row', {}, play, el('div.grow', {}, trim)), note, progress, send, chosen.field, el('div.actions', {}, save, link, bin), el('button.pill.wide', { onclick: () => show('home') }, 'New recording')],
-    page(p) { send.lastChild.textContent = p?.host ? 'Put into ' + p.name : 'Put into this page'; send.title = p?.title ?? ''; chosen.name(); },
+    root: [el('div', {}, name, el('div.row', {}, facts, el('button.pill.icon', { 'aria-label': 'All recordings', title: 'All recordings', onclick: () => show('list') }, icon('list'))), places), stage,
+      el('div.row', {}, play, el('div.grow', {}, trim)), note, progress, send, whither, chosen.field, el('div.actions', {}, save, link, bin), el('button.pill.wide', { onclick: () => show('home') }, 'New recording')],
+    page(p) { send.lastChild.textContent = p?.host ? 'Put into ' + p.name : 'Put into this page'; send.title = p?.title ?? ''; whither.textContent = p?.own ? 'For practice: nothing leaves this computer.' : 'This hands the video to ' + (p?.host ? p.name : 'the page') + ', which uploads it as if you had attached it yourself.'; chosen.name(); },
     link({ id, url, error }) {
       if (id !== take.id) return;
-      if (url) { take.link = url; shared = { key: [0, take.seconds].join(), url }; copy(url); } else { note.replaceChildren(el('p.note', {}, 'No link yet: ' + error + '. The recording is safe on this computer.')); note.hidden = false; }
+      if (url) { take.link = url; shared = { key: [0, take.seconds].join(), url }; gone(new URL(url).host); copy(url); } else { note.replaceChildren(el('p.note', {}, 'No link yet: ' + error + '. The recording is safe on this computer.')); note.hidden = false; }
     },
     leave() { cancelAnimationFrame(beat); if (editor) { editor.terminate(); editor = null; removeCopy(take.id); } video.removeAttribute('src'); if (url.now) URL.revokeObjectURL(url.now); },
   };
