@@ -172,7 +172,7 @@ def extension_contents():
                 said.append(f"{f.relative_to(src).as_posix()} names {n}, which does not exist")
         # No code and no data from elsewhere: the store entry and the privacy page promise it.
         for url in re.findall(r"https?://[\w.-]+", text):
-            if url not in ("http://www.w3.org",):
+            if url != "http://www.w3.org" and url + "/*" not in asked:
                 said.append(f"{f.relative_to(src).as_posix()} names {url}")
     insist(said)
     return f"version {m['version']}, rights: {', '.join(sorted(asked))}"

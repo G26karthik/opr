@@ -42,6 +42,8 @@ Do not add lists of site names or names of other recorders: Chrome's store count
 | `sidePanel` | The whole interface is in the side panel, beside the page and outside a recording of the tab. |
 | `storage` | Keeps the user's choices: countdown, size, devices, place of the camera, and a share server if the user connects one. |
 | `unlimitedStorage` | Recordings are kept in the browser's private storage on the computer. Without this, long ones could fail or be removed by the browser. |
+| `identity` | Optional, asked for at the first upload to Google Drive: Chrome's own sign-in, limited to the files that OPR puts there. |
+| `https://www.googleapis.com/*` | Optional, asked for together with it: the address to which such a recording is uploaded. |
 
 **Host permissions:** none, neither required nor optional. **Remote code:** no. All code is in the package.
 
