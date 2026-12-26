@@ -108,7 +108,7 @@ class Recording {
     this.cameraReader?.cancel().catch(() => {});
     this.cameraReader = null;
     this.delay.camera = Infinity;
-    if (!stream) { this.camera?.close(); this.camera = null; this.fresh.camera = true; return; }
+    if (!stream) { this.camera?.close(); this.camera = this.moving = this.at = null; this.fresh.layout = true; return; }
     const reader = this.cameraReader = stream.getReader();
     (async () => {
       for (;;) {
@@ -134,7 +134,9 @@ class Recording {
       this.timer ??= setTimeout(() => { this.timer = null; this.wake(); }, Math.max(4, wait / 1000));
       return;
     }
-    const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout, this.fresh.camera && !!box, this.force);
+    // A camera that fills the picture is the picture, and gets the quality of one.
+    const filled = box && box.w === this.w && box.h === this.h;
+    const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout || this.fresh.camera && filled, this.fresh.camera && !!box, this.force);
     if (!hint) return;
     const shot = this.timeline.at(this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time);
     const newCamera = this.fresh.camera;
@@ -152,7 +154,8 @@ class Recording {
   /** Where the camera is now, or null when it is hidden. */
   box(time) {
     const to = place(this.layout, this.w, this.h);
-    if (!to || !this.moving) return this.at = to;
+    if (!to) this.moving = null; // hidden on its way
+    if (!this.moving) return this.at = to;
     const t = (time - this.moving.began) / GLIDE;
     if (t >= 1) this.moving = null;
     return this.at = t >= 1 ? to : glide(this.moving.from, to, t);

@@ -69,7 +69,9 @@ async function hand(name) {
 function lend(ms) {
   const { file } = globalThis.__opr, proto = HTMLInputElement.prototype, { click, showPicker } = proto, open = globalThis.showOpenFilePicker;
   return new Promise(done => {
+    let timer;
     const end = how => {
+      clearTimeout(timer);
       proto.click = click;
       proto.showPicker = showPicker;
       if (open) globalThis.showOpenFilePicker = open;
@@ -91,7 +93,7 @@ function lend(ms) {
     if (open) globalThis.showOpenFilePicker = async () => { end('button'); return [{ kind: 'file', name: file.name, getFile: async () => file, isSameEntry: async () => false, queryPermission: async () => 'granted', requestPermission: async () => 'granted' }]; };
     addEventListener('click', caught, true);
     globalThis.__opr.end = end;
-    setTimeout(end, ms, null);
+    timer = setTimeout(end, ms, null);
   });
 }
 

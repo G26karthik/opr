@@ -111,8 +111,8 @@ export function result(take) {
     note.hidden = false;
   }
 
-  async function put(file) {
-    const page = here();
+  /** `page`: the one that was beside the panel when the button was pressed. While a copy is made, another may have come up. */
+  async function put(file, page) {
     if (!page?.host) throw new Error("Click OPR's button in the toolbar on the page you are writing on. That lets OPR reach this one page.");
     if (page.own) { say('welcome', { type: 'put', file }); return page; }
     progress.hidden = false;
@@ -122,14 +122,17 @@ export function result(take) {
     return page;
   }
   /** Nothing in the page took the file by itself. Its own attach button always does. */
+  let unlend = null;
   async function lend(page) {
     let instead;
     const stop = what => { instead = what; lendNoMore(page.id); };
+    unlend = () => stop('nothing');
     note.replaceChildren(el('div.note', { role: 'alert', style: { display: 'grid', gap: '10px' } },
       el('p', {}, "Now click the page's own attach or upload button. " + page.name + ' gets the video at once, without a file window.'),
       el('div.pair', {}, el('button.pill', { onclick: () => stop('save') }, 'Save a file'), el('button.pill', { onclick: () => stop('nothing') }, 'Cancel'))));
     note.hidden = false;
     const how = await lendToButton(page.id).catch(() => null);
+    unlend = null;
     note.hidden = true;
     if (how) return;
     if (instead === 'save') { await saveFile(); throw new Error('The file is saved. Drag it into the page from the download button of Chrome.'); }
@@ -137,12 +140,11 @@ export function result(take) {
     throw new Error("The page's attach button was not used. Try again, or save the file and drag it in.");
   }
   async function sendParts(count) {
-    const limit = target();
+    const limit = target(), page = here();
     for (let tries = 0; tries < 4 && count <= 12; tries++) try {
       const step = (range.end - range.start) / count, files = [];
       for (let i = 0; i < count; i++) files.push(await prepare(limit, { start: range.start + i * step, end: i === count - 1 ? range.end : range.start + (i + 1) * step }, ' (' + (i + 1) + ' of ' + count + ')'));
-      let page;
-      for (const f of files) { page = await put(f); await new Promise(r => setTimeout(r, 1200)); }
+      for (const f of files) { await put(f, page); await new Promise(r => setTimeout(r, 1200)); }
       return tell(count + ' parts given to ' + page.name);
     } catch (e) {
       if (!(e instanceof TooBig)) throw e;
@@ -151,14 +153,14 @@ export function result(take) {
     throw new Error('Even in parts it does not fit ' + size(limit) + '. Save the file, or choose a place that takes more.');
   }
 
-  const send = el('button.pill.main.wide', { onclick: act(async () => { const file = await prepare(target()), page = await put(file); tell(size(file.size) + ' given to ' + page.name); }) }, icon('put'), el('span.cut'));
+  const send = el('button.pill.main.wide', { onclick: act(async () => { const page = here(), file = await prepare(target()); await put(file, page); tell(size(file.size) + ' given to ' + page.name); }) }, icon('put'), el('span.cut'));
   async function saveFile() {
     const file = await prepare(options.target === 'auto' ? 0 : target()), href = URL.createObjectURL(file);
     el('a', { href, download: file.name }).click();
     setTimeout(() => URL.revokeObjectURL(href), 60000);
     tell(size(file.size) + ' saved');
   }
-  const save = el('button', { onclick: act(saveFile) }, icon('save'), 'Save');
+  const save = el('button', { onclick: act(saveFile) }, icon('save'), 'Save MP4');
   const copy = async url => { try { await navigator.clipboard.writeText(url); tell('Link copied'); } catch { tell('The link is ready. Press the button once more to copy it.'); } };
   // The upload that ran while recording belongs to the whole recording; a cut one gets a link of its own.
   let shared = take.link && { key: [0, take.seconds].join(), url: take.link };
@@ -200,6 +202,6 @@ export function result(take) {
       if (id !== take.id) return;
       if (url) { take.link = url; shared = { key: [0, take.seconds].join(), url }; gone(new URL(url).host); copy(url); } else { note.replaceChildren(el('p.note', {}, 'No link yet: ' + error + '. The recording is safe on this computer.')); note.hidden = false; }
     },
-    leave() { cancelAnimationFrame(beat); if (editor) { editor.terminate(); editor = null; removeCopy(take.id); } video.removeAttribute('src'); if (url.now) URL.revokeObjectURL(url.now); },
+    leave() { unlend?.(); cancelAnimationFrame(beat); if (editor) { editor.terminate(); editor = null; removeCopy(take.id); } video.removeAttribute('src'); if (url.now) URL.revokeObjectURL(url.now); },
   };
 }

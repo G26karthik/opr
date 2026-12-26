@@ -55,8 +55,8 @@ const APPS = {
     async start() {
       docker('run', '-d', '--name', 'app', '--shm-size', '256m', '-p', '8090:8090', '-e', "GITLAB_OMNIBUS_CONFIG=external_url 'http://localhost:8090'; puma['worker_processes'] = 0; prometheus_monitoring['enable'] = false", '-e', 'GITLAB_ROOT_PASSWORD=' + SECRET, 'gitlab/gitlab-ce:latest');
       await up('http://localhost:8090/users/sign_in', 14, r => r.status === 200);
-      const { access_token } = await json('http://localhost:8090/oauth/token', { grant_type: 'password', username: 'root', password: SECRET });
-      await json('http://localhost:8090/api/v4/projects', { name: 'project', initialize_with_readme: true }, { authorization: 'Bearer ' + access_token });
+      docker('exec', 'app', 'gitlab-rails', 'runner', "t = User.find_by_username('root').personal_access_tokens.create!(scopes: [:api], name: 'test', expires_at: 5.days.from_now); t.set_token('synthetic-token-4711'); t.save!");
+      await json('http://localhost:8090/api/v4/projects', { name: 'project', initialize_with_readme: true }, { 'private-token': 'synthetic-token-4711' });
     },
     login: 'http://localhost:8090/users/sign_in', enter: page => fill(page, { '#user_login': 'root', '#user_password': SECRET }, 'button[type=submit]'),
     page: 'http://localhost:8090/root/project/-/issues/new', ready: "document.querySelector('textarea, [contenteditable=true]')",

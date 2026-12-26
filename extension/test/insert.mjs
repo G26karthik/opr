@@ -26,4 +26,15 @@ try {
     if (!ok) failed++;
     console.log((ok ? 'ok   ' : 'FAIL ') + name + ': ' + JSON.stringify({ how, lent, got, clean }));
   }
+  // Cancelled, then handed again: the first one's end must not take the second one's file away.
+  if (!wanted.length) {
+    await page.send('Page.navigate', { url: s.url + '/places.html?button' });
+    await sleep(600);
+    const code = "const { insert, lendToButton, lendNoMore } = await import('./lib/insert.js'), [t] = await chrome.tabs.query({ title: 'Places' }), f = n => new File([new Uint8Array(n)], n + '.mp4'), wait = ms => new Promise(r => setTimeout(r, ms));";
+    const seen = await own.run(code + "await insert(t.id, f(1000)); const first = lendToButton(t.id, 1200); await wait(200); await lendNoMore(t.id); const a = await first; await insert(t.id, f(2000)); const second = lendToButton(t.id, 4000); await wait(1500); globalThis.second = second; return a;");
+    await page.run("document.getElementById('b').click()");
+    const b2 = await own.run('return globalThis.second'), got = await page.run('return got'), ok = seen === null && b2 === 'button' && got.length === 1 && got[0][3] === 2000;
+    if (!ok) failed++;
+    console.log((ok ? 'ok   ' : 'FAIL ') + 'cancelled and handed again: ' + JSON.stringify({ seen, b2, got }));
+  }
 } catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); ext.remove(); process.exit(failed ? 1 : 0); }

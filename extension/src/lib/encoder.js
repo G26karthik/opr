@@ -79,6 +79,7 @@ export class PictureEncoder {
   #open(warming) {
     this.#warming = warming;
     this.#sent = [];
+    this.steps = undefined; // a new encoder starts at its full rate
     const own = this.encoder = new VideoEncoder({
       error: e => { if (own === this.encoder) this.#replace(String(e)); },
       output: (chunk, meta) => {

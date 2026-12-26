@@ -53,11 +53,17 @@ const round = (name, label, onclick) => el('button.pill.icon', { 'aria-label': l
 
 const allowed = async name => (await navigator.permissions.query({ name })).state === 'granted';
 
-/** Switches a device on; the first time Chrome's question has to be answered on a page of its own. */
+let asked = null;
+/** The first time, Chrome's question about a device has to be answered on a page of its own; then `change` is made. */
+function ask(kind, change) {
+  asked = { kind, change };
+  return chrome.tabs.create({ url: 'permit.html?want=' + kind + '&back=' + (page?.id ?? '') });
+}
+
 async function toggle(kind) {
   const on = !options[kind + 'On'];
   if (on && !(await allowed(kind === 'mic' ? 'microphone' : 'camera'))) {
-    await chrome.tabs.create({ url: 'permit.html?want=' + kind + '&back=' + (page?.id ?? '') });
+    await ask(kind, { [kind + 'On']: true });
     return;
   }
   keep({ [kind + 'On']: on });
@@ -152,8 +158,8 @@ const SCREENS = {
   home() {
     const stage = el('div.stage'), chosen = sizeChoice(), recent = el('div'), warn = el('p.note', { hidden: true });
     const sources = choice('What to record', [['browser', 'Tab'], ['window', 'Window'], ['monitor', 'Screen'], ['camera', 'Camera']], options.source, async value => {
-      if (value === 'camera' && !(await allowed('camera'))) return toggle('camera');
-      keep({ source: value });
+      if (value === 'camera' && !(await allowed('camera'))) await ask('camera', { source: 'camera' });
+      else keep({ source: value });
       show('home');
     });
     const key = el('kbd', { hidden: true });
@@ -172,7 +178,7 @@ const SCREENS = {
       const rescued = takes.filter(t => t.rescued);
       if (rescued.length) notice = rescued.length === 1 ? 'A recording that was cut off has been saved: ' + rescued[0].title : rescued.length + ' recordings that were cut off have been saved.';
       if (notice) { warn.textContent = notice; warn.hidden = false; }
-      if (!takes.length) recent.replaceChildren(el('p.soft', {}, 'Record something, then put the video straight into the page you are writing on. It stays on this computer until you do.'));
+      if (!takes.length) recent.replaceChildren(el('p.soft', {}, 'Record something, then put the video straight into the page you are writing on. No account. It stays on this computer until you do.'));
       else recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
     });
     const go = el('button.pill.wide.record', { onclick: start }, el('span.disc'), 'Record', key);
@@ -288,7 +294,7 @@ const VIEWS = { choosing: 'choosing', countdown: 'countdown', recording: 'record
 channel.onmessage = ({ data }) => {
   if (data.to !== 'panel') return;
   if (data.type === 'page') look();
-  if (data.type === 'permitted') { keep({ [data.want + 'On']: true }); show('home'); look(); }
+  if (data.type === 'permitted') { keep(asked?.kind === data.want ? asked.change : { [data.want + 'On']: true }); asked = null; show('home'); look(); }
   if (data.type === 'link') screen.link?.(data);
   if (data.type === 'peek') screen.peek?.(data.picture);
   if (data.type !== 'state') return;

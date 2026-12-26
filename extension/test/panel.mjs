@@ -103,6 +103,17 @@ try {
   await page.run("document.getElementById('b').click()");
   await until('given to');
   check('handed over through the button of the page', (await page.run('return got'))[0]?.[0] === 'button', await page.run('return got'));
+  // Left without an answer: the page's button is its own again.
+  await press('Put into');
+  await until('attach or upload button', 20000);
+  await press('All recordings');
+  await sleep(400);
+  await page.send('Page.setInterceptFileChooserDialog', { enabled: true });
+  await page.run("document.getElementById('b').click()");
+  await sleep(400);
+  check('nothing is handed over after leaving', (await page.run('return got')).length === 1);
+  await p.run("document.querySelector('.take').click()");
+  await sleep(400);
   // Google Drive, played by a stand-in that loses a connection and takes only half of a part.
   const drive = await p.run(`const { toDrive } = await import('./lib/drive.js'), log = [], size = 9000000, got = new Uint8Array(size), real = globalThis.fetch; let have = 0, calls = 0;
     chrome.identity = { getAuthToken: async () => ({ token: log.includes('forgotten') ? 'T' : 'old' }), removeCachedAuthToken: async ({ token }) => { if (token === 'old') log.push('forgotten'); } };
@@ -131,10 +142,20 @@ try {
   await sleep(1500);
   check('the practice page plays it', await welcome.run("const v = document.querySelector('#box video'); return v?.readyState >= 1 && v.videoWidth === 1920"));
   fs.writeFileSync(path.join(out, 'welcome.png'), Buffer.from((await welcome.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-  // Only the camera.
+  // Choosing the camera before Chrome has allowed it: nothing changes until it has.
+  await b.send('Browser.setPermission', { origin: 'chrome-extension://' + b.extension, permission: { name: 'camera' }, setting: 'prompt' });
   await press('New recording');
   await key('What to recordcamera');
-  await sleep(1500);
+  const question = await b.find(t => t.url.includes('permit.html?want=camera'));
+  await sleep(500);
+  const source = () => p.run("return [...document.querySelectorAll('[aria-label=\\'What to record\\'] [aria-checked=true]')].map(b => b.innerText).join()");
+  const asked = await source();
+  await b.send('Browser.setPermission', { origin: 'chrome-extension://' + b.extension, permission: { name: 'camera' }, setting: 'granted' });
+  await p.run("const c = new BroadcastChannel('opr'); c.postMessage({ to: 'panel', type: 'permitted', want: 'camera' }); await new Promise(r => setTimeout(r, 600));");
+  check('the camera is chosen once it is allowed', asked === 'Tab' && (await source()) === 'Camera', [asked, await source()]);
+  await question.close().catch(() => {});
+  // Only the camera.
+  await sleep(900);
   await shot('camera-only');
   await p.run("document.querySelector('.record').click()");
   await until('Stop');

@@ -61,6 +61,35 @@ const cases = {
     healthy(file);
     console.log('  ', JSON.stringify(describe(file)));
   },
+  // The camera fills the picture, hides, and comes back; hidden it must not be in the file.
+  async modes() {
+    const layout = { x: 0.9, y: 0.8, size: 0.3, shape: 'wide', mirror: false }, info = await start({ camera: 'default', layout });
+    const at = [];
+    const go = async mode => { await p.say('layout', { layout: { ...layout, mode } }); await sleep(700); at.push((await p.state()).seconds); await sleep(1300); };
+    await sleep(1500);
+    await go('full');
+    await go('hidden');
+    await go('bubble');
+    const { file } = await stop('modes'), X = Math.round(info.w * 0.8) , Y = Math.round(info.h * 0.8), green = c => c[1] > c[0] + 40 && c[1] > c[2] + 40;
+    const seen = at.map(t => ({ corner: green(pixel(file, X, Y - 100, t + 0.5)), far: green(pixel(file, 60, 400, t + 0.5)) }));
+    check('full, hidden and back in the corner', JSON.stringify(seen) === JSON.stringify([{ corner: true, far: true }, { corner: false, far: false }, { corner: true, far: false }]), { at, seen });
+    healthy(file);
+  },
+  async onlyCamera() {
+    const info = await start({ source: 'camera', camera: 'default', mic: 'default' });
+    await sleep(3000);
+    const { take, file } = await stop('only-camera'), c = pixel(file, 60, 600, 1.5), d = describe(file);
+    check('the camera fills the picture, and there is sound', info.w === 1280 && c[1] > c[0] + 40 && d.streams.length === 2 && near(take.seconds, 3, 0.5), { c, d });
+    healthy(file);
+  },
+  async sixty() {
+    await page.run("const d = document.createElement('div'); d.style.cssText = 'position:fixed;top:300px;width:300px;height:300px;background:#d33'; document.body.append(d); let n = 0; const f = () => { d.style.left = (n++ * 6) % 1500 + 'px'; requestAnimationFrame(f); }; f();");
+    await start({ fps: 60 });
+    await sleep(4000);
+    const { file } = await stop('sixty'), d = describe(file), pictures = Number(d.streams[0].split(' ').at(-1)) / d.seconds;
+    check('more than 30 pictures a second', pictures > (SLOW ? 15 : 45), { pictures: Math.round(pictures), kbps: d.kbps });
+    healthy(file);
+  },
   async pause() {
     await start();
     await sleep(2400);
@@ -161,8 +190,8 @@ const cases = {
     check('the recording is there', take?.seconds > 6.5, take);
     const file = await p.save(take.id, 'swapped-killed.mp4', s);
     healthy(file);
-    const seen = await p.recorder.run(`const f = await (await (await navigator.storage.getDirectory()).getFileHandle('${take.id}.mp4')).getFile(), v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(f); await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error(v.error.message)); }); const at = []; for (const t of [1, 4, 7]) { v.currentTime = t; await new Promise((r, j) => { v.onseeked = r; v.onerror = () => j(new Error(v.error.message)); }); at.push(v.currentTime); } return at;`);
-    check('Chrome plays it before and after the change', seen.join() === '1,4,7', seen);
+    const seen = await p.recorder.run(`const f = await (await (await navigator.storage.getDirectory()).getFileHandle('${take.id}.mp4')).getFile(), v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(f); await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error(v.error.message)); }); const at = []; for (const t of [1, 4, 6.5]) { v.currentTime = t; await new Promise((r, j) => { v.onseeked = r; v.onerror = () => j(new Error(v.error.message)); }); at.push(v.currentTime); } return at;`);
+    check('Chrome plays it before and after the change', seen.join() === '1,4,6.5', seen);
   },
   async closedTab() {
     await start();
