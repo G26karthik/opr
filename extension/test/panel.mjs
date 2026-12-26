@@ -91,8 +91,11 @@ try {
   const before = await page.run('return got.length');
   await p.run("[...document.querySelectorAll('button')].find(b => /^Send \\d+ parts/.test(b.innerText)).click()");
   await until('parts given to', 60000);
+  // The page notes a file only once it has played it.
+  const count = Number((await words()).match(/(\d+) parts given to/)?.[1]);
+  for (let i = 0; i < 200 && (await page.run('return got.length')) < before + count; i++) await sleep(50);
   const parts = (await page.run('return got')).slice(before);
-  check('sent in parts, each within the size', parts.length > 1 && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
+  check('sent in parts, each within the size', parts.length > 1 && parts.length === count && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
   check('the parts are asked for once', !(await words()).includes('Click into'));
   // A page that only takes files through its own button.
