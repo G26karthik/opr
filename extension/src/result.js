@@ -67,7 +67,7 @@ export function result(take) {
   drawTrim();
 
   // Where copies of this recording are, so that nobody has to guess what has left the computer.
-  const drawPlaces = () => { places.textContent = take.sent?.length ? 'Also given to ' + take.sent.join(', ') : 'Only on this computer'; };
+  const drawPlaces = () => { places.textContent = take.sent?.length ? 'On this computer, and given to ' + take.sent.join(', ') : 'Only on this computer'; };
   const gone = where => { take.sent = [...new Set([...(take.sent ?? []), where])]; updateTake(take.id, { sent: take.sent }); drawPlaces(); };
   if (take.link) take.sent ??= [new URL(take.link).host];
   drawPlaces();

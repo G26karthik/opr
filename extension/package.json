@@ -3,6 +3,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/unit.test.mjs",
-    "browser": "node test/browser.mjs"
+    "browser": "node test/browser.mjs",
+    "package": "node store/package.mjs",
+    "pictures": "node store/pictures.mjs"
   }
 }

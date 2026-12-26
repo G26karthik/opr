@@ -13,18 +13,18 @@ const windows = process.platform === 'win32';
 export const NOWHERE = windows ? 'NUL' : '/dev/null';
 const EXE = process.env.BROWSER ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 const end = p => { try { if (windows) execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-p.pid, 'SIGKILL'); } catch {} };
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.mp4': 'video/mp4' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.mp4': 'video/mp4', '.png': 'image/png', '.ttf': 'font/ttf' };
 
-/** Serves the test pages; whatever is sent to /save/<name> lands in out/. */
-export function serve() {
+/** Serves the test pages, or a whole folder; whatever is sent to /save/<name> lands in out/. */
+export function serve(root) {
   fs.mkdirSync(out, { recursive: true });
   return new Promise(ready => {
     const server = http.createServer((q, a) => {
       const u = new URL(q.url, 'http://x');
       a.setHeader('access-control-allow-origin', '*');
       if (q.method === 'POST') { const w = fs.createWriteStream(path.join(out, path.basename(u.pathname))); q.pipe(w); w.on('finish', () => a.end('ok')); return; }
-      const f = path.join(u.pathname.startsWith('/out/') ? here : path.join(here, 'pages'), path.normalize(u.pathname));
-      if (!f.startsWith(here) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { a.statusCode = 404; return a.end(); }
+      const f = path.join(root ?? (u.pathname.startsWith('/out/') ? here : path.join(here, 'pages')), path.normalize(u.pathname));
+      if (!f.startsWith(root ?? here) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { a.statusCode = 404; return a.end(); }
       a.setHeader('content-type', TYPES[path.extname(f)] ?? 'application/octet-stream');
       fs.createReadStream(f).pipe(a);
     });
