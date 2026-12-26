@@ -1,0 +1,39 @@
+# Puts a synthetic recording into real products that run on the same hosted machine, with invented users. Nothing leaves the machine.
+name: Extension in real products
+
+on:
+  pull_request:
+    paths: ['extension/src/lib/insert.js', 'extension/test/apps.mjs', '.github/workflows/extension-apps.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [gitea, mattermost, rocketchat, gitlab, webmail]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+      - run: node test/apps.mjs ${{ matrix.app }}
+        working-directory: extension
+        env:
+          LIMIT: 600
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: "!cancelled()"
+        with:
+          name: app-${{ matrix.app }}
+          path: extension/test/out
+          retention-days: 7
