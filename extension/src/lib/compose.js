@@ -83,7 +83,8 @@ void main() {
 /** Blends on the graphics card. */
 class Card {
   constructor(canvas) {
-    const g = this.g = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power', preserveDrawingBuffer: false });
+    const g = this.g = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power', preserveDrawingBuffer: false,
+      failIfMajorPerformanceCaveat: true }); // emulated by the processor it takes 700 ms for a camera that fills the picture, plain drawing 40
     if (!g) throw new Error('no WebGL');
     canvas.addEventListener('webglcontextlost', () => { this.lost = true; });
     this.canvas = canvas;

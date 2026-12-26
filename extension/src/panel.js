@@ -93,7 +93,7 @@ function bubble(stage, live) {
     const seen = (video.videoWidth || 16) / (video.videoHeight || 9), want = box.w / box.h, w = Math.max(1, seen / want) * layout.zoom, h = Math.max(1, want / seen) * layout.zoom;
     Object.assign(video.style, { width: w * 100 + '%', height: h * 100 + '%', left: (1 - w) * (1 + layout.panX * (layout.mirror ? -1 : 1)) * 50 + '%', top: (1 - h) * (1 + layout.panY) * 50 + '%', transform: layout.mirror ? 'scaleX(-1)' : '' });
   };
-  const move = change => { keep({ layout: { ...options.layout, ...change } }); draw(); if (live) say('recorder', { type: 'layout', layout: options.layout }); };
+  const move = change => { keep({ layout: { ...options.layout, ...change } }); draw(); if (live) say('recorder', { type: 'layout', layout: options.layout, at: performance.timeOrigin + performance.now() }); };
   const size = s => Math.min(0.9, Math.max(0.12, s));
   b.onpointerdown = e => {
     if (options.layout.mode === 'full') return;

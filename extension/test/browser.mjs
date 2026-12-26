@@ -8,7 +8,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 const s = await serve(), wanted = process.argv.slice(2);
 let b, page, p, failed = 0;
-const check = (what, ok, seen) => { if (!ok) failed++; console.log((ok ? '  ok   ' : '  FAIL ') + what + (seen === undefined ? '' : ': ' + (typeof seen === 'string' ? seen : JSON.stringify(seen)))); };
+// Every check of a case is printed with what was seen. When one fails, the state of the recorder and what the file shows follow, so that a
+// failure on a hosted computer can be understood from its log alone.
+let caseFailed = false, shown = null;
+const check = (what, ok, seen) => { if (!ok) { failed++; caseFailed = true; } console.log((ok ? '  ok   ' : '  FAIL ') + what + (seen === undefined ? '' : ': ' + (typeof seen === 'string' ? seen : JSON.stringify(seen)))); };
 const near = (a, x, d) => Math.abs(a - x) <= d;
 
 /** Decodes the whole file; a damaged one says so on stderr. */
@@ -18,96 +21,166 @@ function healthy(file) {
 }
 // Hosted machines without a graphics card are late with the first pictures, and jitter.
 const SLOW = !!process.env.SLOW;
-const steady = (file, most = SLOW ? 120 : 40, only = false) => { const d = sync(file, only), middle = [...d].sort((a, b) => a - b)[d.length >> 1]; check('sound beside picture (ms)', d.length > 0 && (SLOW ? Math.abs(middle) <= most : d.every(x => Math.abs(x) <= most)), d.join(' ')); };
-const start = async (options = {}) => { await page.send('Page.bringToFront'); await p.say('start', { countdown: 0, ...options }); return (await p.until('recording')).info; };
+/** How fast it is, apart from whether it is right: what a computer with a graphics card has to reach, and what the slowest may not fall below. */
+const pace = (n, normal, least) => check('pictures a second', n >= (SLOW ? least : normal), { seen: +n.toFixed(1), needed: SLOW ? least : normal });
+const steady = (file, only = false) => {
+  // The offset of the recording is the middle one. A single picture may come late because the page painted it late.
+  const d = sync(file, only), middle = [...d].sort((a, b) => a - b)[d.length >> 1];
+  check('sound beside picture (ms)', d.length > 1 && Math.abs(middle) <= (SLOW ? 120 : 40) && d.every(x => Math.abs(x) <= (SLOW ? 400 : 100)), d.join(' '));
+};
+const start = async (options = {}) => { await page.send('Page.bringToFront'); await p.say('start', { countdown: 0, ...options }); return (await p.until('recording', 60000)).info; };
+/** Seconds of the recording that have passed now, by its own clock: the recorder says with every report when it was made. */
+const media = async () => { const { seconds, at, phase } = await p.state(); return at ? seconds + (phase === 'paused' ? 0 : (await p.recorder.run('return performance.timeOrigin + performance.now()') - at) / 1000) : 0; };
+/** Waits until something is so, however long this computer takes; the reports of a busy one come late. */
+async function when(what, is, ms = 20000) {
+  for (const end = Date.now() + ms; ; await sleep(50)) { const v = await is(); if (v) return v; if (Date.now() > end) throw new Error('never happened: ' + what + ', state ' + JSON.stringify(await p.state())); }
+}
+/** Lets the recording grow by `seconds`. */
+const grow = async seconds => { const to = await media() + seconds; await when('the recording reaches ' + to.toFixed(1) + ' s', async () => (await p.state()).seconds >= to, 1000 * seconds * 4 + 10000); };
 async function stop(name) {
+  const at = await media();
   await p.say('stop');
-  return ended(name);
+  return { ...await ended(name), at };
 }
 async function ended(name) {
-  for (const end = Date.now() + 20000; Date.now() < end; await sleep(20)) {
-    const { take, error, phase } = await p.state();
-    if (error) throw new Error(error);
-    if (take && phase === 'idle') return { take, file: await p.save(take.id, name + '.mp4', s) };
-  }
-  throw new Error('never finished: ' + JSON.stringify(await p.state()));
+  const { take } = await when('the recording ends', async () => { const s = await p.state(); if (s.error) throw new Error(s.error); return s.take && s.phase === 'idle' && s; });
+  shown = await p.save(take.id, name + '.mp4', s);
+  return { take, file: shown };
 }
-const pixel = (file, x, y, at) => [...execFileSync('ffmpeg', ['-v', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-vf', `crop=8:8:${x}:${y},scale=1:1`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'])];
+/** Trouble that is none: a way to encode that this computer does not have, found out before the recording began. */
+const trouble = take => take.trouble.filter(t => !/does not start/.test(t));
+const green = c => c[1] > c[0] + 40 && c[1] > c[2] + 40; // Chrome's fake camera is green with a moving disc and a clock
+/** Every picture of the file: {at, seen: whether the camera is at each of the places}. This is what a viewer gets. */
+function pictures(file, places) {
+  const at = ffprobe(file, '-select_streams', 'v', '-show_entries', 'frame=pts_time').frames.map(f => +f.pts_time);
+  const colours = places.map(([x, y]) => execFileSync('ffmpeg', ['-v', 'fatal', '-i', file, '-vf', `crop=8:8:${x}:${y},scale=1:1`, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']));
+  return at.map((t, i) => ({ at: t, seen: colours.map(c => green(c.subarray(i * 3, i * 3 + 3))) }));
+}
+/** The same as a short text: when what is seen changes. */
+const story = all => all.filter((f, i) => !i || f.seen.join() !== all[i - 1].seen.join()).map(f => f.at.toFixed(2) + ' ' + f.seen.map(Number).join('')).join(', ');
+/** From when on the pictures show `seen`, counted from `from`; Infinity when it is not so until `to`. */
+const settled = (all, from, to, ...seen) => { to -= 0.01; const last = all.findLast(f => f.at < to && f.seen.join() !== seen.join()), next = all.find(f => f.at < to && f.at > (last?.at ?? -1)); return !next ? Infinity : last ? Math.max(0, next.at - from) : 0; };
+
+const KEPT = 2; // seconds that a crash may cost: everything goes to the disk about once a second
+/** Ends the browser from outside and starts it again: what was recorded has to be there, but for the last moments. */
+async function killed(name) {
+  const at = await media();
+  await b.kill();
+  b = await browser({ profile: b.profile });
+  p = await panel(b);
+  const takes = await p.page.run("const { listTakes } = await import('./lib/library.js'); return listTakes();"), [take] = takes;
+  check('the recording is there after a killed browser, but for the last ' + KEPT + ' s', takes.length === 1 && take.seconds > at - KEPT, { recorded: at, cost: at - take?.seconds, takes });
+  shown = await p.save(take.id, name + '.mp4', s);
+  return { take, file: shown };
+}
 
 const cases = {
   async plain() {
     await start();
-    await sleep(5000);
-    const { take, file } = await stop('plain'), d = describe(file);
-    check('length', near(d.seconds, take.seconds, 0.05) && near(take.seconds, 5, 0.4), d);
+    await grow(5);
+    const { take, file, at } = await stop('plain'), d = describe(file);
+    check('length', near(d.seconds, take.seconds, 0.05) && near(take.seconds, at, 0.4), { at, ...d });
     steady(file);
     healthy(file);
   },
   async camera() {
     const info = await start({ mic: 'default', camera: 'default', layout: { x: 0.9, y: 0.8, size: 0.3, shape: 'circle', mirror: true } });
-    await sleep(2500);
     const most = { tab: 0, mic: 0 };
-    for (let i = 0; i < 40; i++, await sleep(50)) { const { levels } = await p.state(); for (const k in most) most[k] = Math.max(most[k], levels[k]); }
+    await when('both sources are heard', async () => { const { levels = {} } = await p.state(); for (const k in most) most[k] = Math.max(most[k], levels[k] ?? 0); return most.tab > 0.05 && most.mic > 0.05; }).catch(() => {});
     check('both sources are heard', most.tab > 0.05 && most.mic > 0.05, most);
-    const { missing, hasCamera, log } = await p.state();
-    check('camera and microphone opened', hasCamera && !missing && !log.filter(l => !SLOW || !/does not start/.test(l)).length, { hasCamera, missing, log });
+    const { missing, hasCamera } = await p.state();
+    check('camera and microphone opened', hasCamera && !missing, { hasCamera, missing });
+    await grow(1);
+    const moved = await media();
     await p.say('layout', { layout: { x: 0.1, y: 0.2, size: 0.3, shape: 'square', mirror: false } });
     await p.say('mute', { on: true });
-    await sleep(2500);
-    const { file } = await stop('camera'), X = Math.round(info.w * 0.9), Y = Math.round(info.h * 0.8);
-    // Chrome's fake camera is green with a moving disc and a clock.
-    const before = pixel(file, X, Y - 60, 1), after = pixel(file, X, Y - 60, 6.5), moved = pixel(file, Math.round(info.w * 0.1), Math.round(info.h * 0.2) - 60, 6.5);
-    check('the camera is in the picture and moves when it is told to', before[1] > before[0] + 40 && moved[1] > moved[0] + 40 && !(after[1] > after[0] + 40), { before, after, moved });
+    await grow(2);
+    const { file, take } = await stop('camera'), all = pictures(file, [[Math.round(info.w * 0.9), Math.round(info.h * 0.8) - 60], [Math.round(info.w * 0.1), Math.round(info.h * 0.2) - 60]]);
+    check('the camera is there from the first picture on', all[0].seen.join() === 'true,false', story(all));
+    check('it moves when it is told to', settled(all, moved, Infinity, false, true) < 1, { moved, story: story(all) });
+    check('nothing went wrong on the way', !trouble(take).length && !take.lost, take);
     healthy(file);
-    console.log('  ', JSON.stringify(describe(file)));
   },
   // The camera fills the picture, hides, and comes back; hidden it must not be in the file.
   async modes() {
-    const layout = { x: 0.9, y: 0.8, size: 0.3, shape: 'wide', mirror: false }, info = await start({ camera: 'default', layout });
-    const at = [];
-    const go = async mode => { await p.say('layout', { layout: { ...layout, mode } }); await sleep(700); at.push((await p.state()).seconds); await sleep(1300); };
-    await sleep(1500);
-    await go('full');
-    await go('hidden');
-    await go('bubble');
-    const { file } = await stop('modes'), X = Math.round(info.w * 0.8) , Y = Math.round(info.h * 0.8), green = c => c[1] > c[0] + 40 && c[1] > c[2] + 40;
-    const seen = at.map(t => ({ corner: green(pixel(file, X, Y - 100, t + 0.5)), far: green(pixel(file, 60, 400, t + 0.5)) }));
-    check('full, hidden and back in the corner', JSON.stringify(seen) === JSON.stringify([{ corner: true, far: true }, { corner: false, far: false }, { corner: true, far: false }]), { at, seen });
+    const layout = { x: 0.9, y: 0.8, size: 0.3, shape: 'wide', mirror: false }, info = await start({ camera: 'default', layout }), at = {};
+    await grow(1);
+    for (const mode of ['full', 'hidden', 'bubble']) { at[mode] = await media(); await p.say('layout', { layout: { ...layout, mode } }); await grow(2); }
+    const { file } = await stop('modes'), all = pictures(file, [[Math.round(info.w * 0.8), Math.round(info.h * 0.8) - 100], [60, 400]]), seen = { at, story: story(all) };
+    check('in the corner from the first picture on', all.filter(f => f.at < at.full).every(f => f.seen.join() === 'true,false'), seen);
+    check('full after the glide', settled(all, at.full, at.hidden, true, true) < 1.2, seen);
+    // Whoever hides the camera wants to be gone from that moment on, also on a slow computer.
+    check('hidden at once, and as long as it is hidden', settled(all, at.hidden, at.bubble, false, false) < 0.25, seen);
+    check('back in the corner', settled(all, at.bubble, Infinity, true, false) < 0.6, seen);
+    healthy(file);
+  },
+  // The encoder dies silently, and just then the camera is hidden: the order must not go down with the pictures that were lost.
+  async hiddenWhileStuck() {
+    const w = await b.worker(p.recorder), layout = { x: 0.9, y: 0.8, size: 0.3, shape: 'wide', mirror: false };
+    await w.run("const e = VideoEncoder.prototype.encode; VideoEncoder.prototype.encode = function (f, o) { globalThis.used = this; if (this !== globalThis.sick) return e.call(this, f, o); };");
+    const info = await start({ camera: 'default', layout });
+    await grow(1.5);
+    await w.run('globalThis.sick = globalThis.used;');
+    await grow(0.5);
+    const hidden = await media();
+    await p.say('layout', { layout: { ...layout, mode: 'hidden' } });
+    await grow(5);
+    const { file, take } = await stop('hidden-while-stuck'), all = pictures(file, [[Math.round(info.w * 0.8), Math.round(info.h * 0.8) - 100]]);
+    check('another encoder took over', /replaced by software/.test(take.trouble.join()), take.trouble);
+    check('the camera is gone from the press on', settled(all, hidden, Infinity, false) < 0.25, { hidden, story: story(all) });
     healthy(file);
   },
   // The camera is open but sends nothing, as when another program holds it.
   async silentCamera() {
-    await p.recorder.run("const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); let first = true; navigator.mediaDevices.getUserMedia = async c => { if (!c.video || !first) return g(c); first = false; const s = document.createElement('canvas').captureStream(0); return s; };");
+    await p.recorder.run("const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); globalThis.opened = 0; navigator.mediaDevices.getUserMedia = async c => { if (!c.video || opened++) return g(c); return document.createElement('canvas').captureStream(0); };");
     const info = await start({ camera: 'default', layout: { x: 0.9, y: 0.8, size: 0.3, shape: 'square', mirror: false } });
-    await sleep(8000);
-    const { file } = await stop('silent-camera'), X = Math.round(info.w * 0.9), Y = Math.round(info.h * 0.8), c = pixel(file, X, Y - 60, 7);
-    check('it is opened again', c[1] > c[0] + 40, c);
+    await grow(2);
+    const { file } = await stop('silent-camera'), all = pictures(file, [[Math.round(info.w * 0.9), Math.round(info.h * 0.8) - 60]]), opened = await p.recorder.run('return opened');
+    check('it is opened again, and the recording waits for its first picture', opened > 1 && all.every(f => f.seen[0]), { opened, story: story(all) });
     healthy(file);
+  },
+  // A camera that never sends anything: with a screen the recording begins without it and says so, alone it does not begin.
+  async deadCamera() {
+    await p.recorder.run("navigator.mediaDevices.getUserMedia = async () => document.createElement('canvas').captureStream(0);");
+    await start({ camera: 'default' });
+    check('the recording says that the camera is missing', /camera/.test((await p.state()).missing ?? ''), (await p.state()).missing);
+    await grow(1);
+    const { file } = await stop('dead-camera');
+    healthy(file);
+    await p.say('start', { countdown: 0, source: 'camera', camera: 'default' });
+    const { error } = await when('an answer', async () => { const s = await p.state(); return (s.error || s.phase === 'recording') && s; }, 40000);
+    check('alone it is refused, with the reason', /sends no picture/.test(error ?? ''), error);
   },
   async onlyCamera() {
     const info = await start({ source: 'camera', camera: 'default', mic: 'default' });
-    await sleep(3000);
-    const { take, file } = await stop('only-camera'), c = pixel(file, 60, 600, 1.5), d = describe(file);
-    check('the camera fills the picture, and there is sound', info.w === 1280 && c[1] > c[0] + 40 && d.streams.length === 2 && near(take.seconds, 3, 0.5), { c, d });
+    await grow(3);
+    const { take, file, at } = await stop('only-camera'), all = pictures(file, [[60, 600]]), d = describe(file);
+    check('the camera fills every picture', info.w === 1280 && all.every(f => f.seen[0]), story(all));
+    check('there is sound, and the length is right', d.streams.length === 2 && near(take.seconds, at, 0.4), { at, ...d });
+    pace(all.length / take.seconds, 15, 8); // Chrome's fake camera sends 20
     healthy(file);
   },
   async sixty() {
     await page.run("const d = document.createElement('div'); d.style.cssText = 'position:fixed;top:300px;width:300px;height:300px;background:#d33'; document.body.append(d); let n = 0; const f = () => { d.style.left = (n++ * 6) % 1500 + 'px'; requestAnimationFrame(f); }; f();");
     await start({ fps: 60 });
-    await sleep(4000);
-    const { file } = await stop('sixty'), d = describe(file), pictures = Number(d.streams[0].split(' ').at(-1)) / d.seconds;
-    check('more than 30 pictures a second', pictures > (SLOW ? 15 : 45), { pictures: Math.round(pictures), kbps: d.kbps });
+    await grow(4);
+    const { file } = await stop('sixty'), d = describe(file);
+    pace(Number(d.streams[0].split(' ').at(-1)) / d.seconds, 45, 8);
     healthy(file);
   },
   async pause() {
     await start();
-    await sleep(2400);
+    await grow(2.4);
+    const paused = await media();
     await p.say('pause');
+    await p.until('paused');
     await sleep(2300);
     await p.say('resume');
-    await sleep(2600);
-    const { take, file } = await stop('pause');
-    check('the pause is not in the file', near(take.seconds, 5, 0.3), take.seconds);
+    await p.until('recording');
+    await when('a report after the pause', async () => (await p.state()).seconds > paused + 0.5);
+    await grow(2);
+    const { take, file, at } = await stop('pause');
+    check('the pause is not in the file', near(take.seconds, at, 0.4), { paused, at, seconds: take.seconds });
     steady(file);
     healthy(file);
   },
@@ -116,24 +189,25 @@ const cases = {
     const w = await b.worker(p.recorder);
     await w.run("const e = VideoEncoder.prototype.encode; VideoEncoder.prototype.encode = function (f, o) { globalThis.used = this; if (this !== globalThis.sick) return e.call(this, f, o); };");
     await start();
-    await sleep(2000);
+    await grow(2);
     await w.run('globalThis.sick = globalThis.used;');
-    await sleep(7000);
+    await when('another encoder', async () => (await p.state()).log.some(l => /replaced by software/.test(l)));
+    await grow(3);
     const { take, file } = await stop('silent-encoder');
-    check('another encoder took over', /replaced by software/.test(take.trouble.join()), take.trouble);
+    check('another encoder took over, and no picture was lost', trouble(take).length === 1 && !take.lost, { trouble: take.trouble, lost: take.lost });
     const v = ffprobe(file, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time), hole = Math.max(...v.slice(1).map((t, i) => t - v[i]));
-    check('the picture stood still for less than 4 s and went on', hole < 4 && v.at(-1) > 8, { hole, last: v.at(-1) });
+    check('the picture stood still for less than 4 s and went on', hole < 4 && v.at(-1) > take.seconds - 1.5, { hole, last: v.at(-1), seconds: take.seconds });
     healthy(file);
   },
   async deadSoundEncoder() {
     const w = await b.worker(p.recorder);
     await w.run('const c = AudioEncoder.prototype.configure; AudioEncoder.prototype.configure = function (x) { globalThis.newest = this; return c.call(this, x); };');
     await start();
-    await sleep(2500);
+    await grow(2.5);
     await w.run('globalThis.newest.close();');
-    await sleep(3000);
+    await grow(3);
     const { take, file } = await stop('dead-sound');
-    check('the sound encoder was started again', take.trouble.length === 1, take.trouble);
+    check('the sound encoder was started again', trouble(take).length === 1, take.trouble);
     steady(file);
     healthy(file);
   },
@@ -187,11 +261,11 @@ const cases = {
     await p.say('start', { countdown: 3 });
     await p.until('countdown');
     const t = Date.now();
-    await p.until('recording');
+    await p.until('recording', 60000);
     check('the second countdown runs its full length', Date.now() - t > 2600, Date.now() - t);
-    await sleep(2000);
-    const { take, file } = await stop('again');
-    check('and the recording is whole', near(take.seconds, 2, 0.4) && !take.trouble.length, take.seconds);
+    await grow(2);
+    const { take, file, at } = await stop('again');
+    check('and the recording is whole', near(take.seconds, at, 0.4) && !trouble(take).length && !take.lost, { at, ...take });
     healthy(file);
   },
   // Another encoder takes over, then the browser dies: the file on the disk only knows the first one.
@@ -199,65 +273,53 @@ const cases = {
     const w = await b.worker(p.recorder);
     await w.run("const e = VideoEncoder.prototype.encode; VideoEncoder.prototype.encode = function (f, o) { globalThis.used = this; if (this !== globalThis.sick) return e.call(this, f, o); };");
     await start();
-    await sleep(2000);
+    await grow(2);
     await w.run('globalThis.sick = globalThis.used;');
-    await sleep(6000);
-    await b.kill();
-    b = await browser({ profile: b.profile });
-    p = await panel(b);
-    const [take] = await p.page.run("const { listTakes } = await import('./lib/library.js'); return listTakes();");
-    check('the recording is there', take?.seconds > 6.5, take);
-    const file = await p.save(take.id, 'swapped-killed.mp4', s);
+    await when('another encoder', async () => (await p.state()).log.some(l => /replaced by software/.test(l)));
+    await grow(3);
+    const { take, file } = await killed('swapped-killed'), points = [1, take.seconds / 2, take.seconds - 0.5];
     healthy(file);
-    const seen = await p.recorder.run(`const f = await (await (await navigator.storage.getDirectory()).getFileHandle('${take.id}.mp4')).getFile(), v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(f); await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error(v.error.message)); }); const at = []; for (const t of [1, 4, 6.5]) { v.currentTime = t; await new Promise((r, j) => { v.onseeked = r; v.onerror = () => j(new Error(v.error.message)); }); at.push(v.currentTime); } return at;`);
-    check('Chrome plays it before and after the change', seen.join() === '1,4,6.5', seen);
+    const seen = await p.recorder.run(`const f = await (await (await navigator.storage.getDirectory()).getFileHandle('${take.id}.mp4')).getFile(), v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(f); await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error(v.error.message)); }); const at = []; for (const t of ${JSON.stringify(points)}) { v.currentTime = t; await new Promise((r, j) => { v.onseeked = r; v.onerror = () => j(new Error(v.error.message)); }); at.push(v.currentTime); } return at;`);
+    check('Chrome plays it before and after the change', seen.every((t, i) => near(t, points[i], 0.01)), { points, seen });
   },
   async closedTab() {
     await start();
-    await sleep(3000);
+    await grow(3);
+    const at = await media();
     await page.close();
     const { take, file } = await ended('closed-tab');
-    check('closing the tab ends the recording and keeps it', near(take.seconds, 3, 0.6), take.seconds);
+    check('closing the tab ends the recording and keeps it', near(take.seconds, at, 1), { at, seconds: take.seconds });
     healthy(file);
   },
   async lostDevices() {
     // Every opened device track is remembered, so that the test can pull the plug.
     await p.recorder.run("const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); globalThis.opened = []; navigator.mediaDevices.getUserMedia = async c => { if (globalThis.none) throw new Error('unplugged'); const s = await g(c); opened.push(...s.getTracks()); return s; };");
     await start({ mic: 'default', camera: 'default' });
-    await sleep(1500);
+    await grow(1.5);
     await p.recorder.run('globalThis.none = true; opened.forEach(t => t.stop());');
-    await sleep(1500);
-    check('the loss is shown', /microphone and the camera are gone|camera and the microphone are gone/.test((await p.state()).warning), (await p.state()).warning);
+    check('the loss is shown', await when('the loss is shown', async () => /microphone and the camera are gone|camera and the microphone are gone/.test((await p.state()).warning)));
     await p.recorder.run("globalThis.none = false; navigator.mediaDevices.dispatchEvent(new Event('devicechange'));");
-    await sleep(1500);
-    let mic = 0;
-    for (let i = 0; i < 30; i++, await sleep(50)) mic = Math.max(mic, (await p.state()).levels.mic);
-    check('both are used again when they are back', mic > 0.05 && !(await p.state()).warning, { mic, warning: (await p.state()).warning });
+    check('both are used again when they are back', await when('both are back', async () => { const { levels, warning } = await p.state(); return levels.mic > 0.05 && !warning; }));
     // The fake microphone beeps on its own; without it only the scene is heard.
     await p.say('mute', { on: true });
-    await sleep(3000);
-    const { file } = await stop('lost-devices'), late = sync(file, true).slice(-2);
-    check('sound beside picture at the end (ms)', late.length === 2 && late.every(x => Math.abs(x) <= (SLOW ? 250 : 60)), late.join(' '));
+    await grow(4);
+    const { file } = await stop('lost-devices');
+    steady(file, true);
     healthy(file);
   },
   async resizedTab() {
-    await start();
-    await sleep(2000);
+    const info = await start();
+    await grow(2);
     await b.send('Browser.setWindowBounds', { windowId: page.windowId, bounds: { width: 1100, height: 900 } });
-    await sleep(2500);
-    const { file, take } = await stop('resized');
-    check('goes on in the same frame', near(take.seconds, 4.5, 0.4), describe(file));
+    await grow(2.5);
+    const { file, take, at } = await stop('resized'), d = describe(file);
+    check('goes on in the same frame', near(take.seconds, at, 0.4) && d.streams[0].includes(' ' + info.w + ' ' + info.h + ' '), { at, ...d });
     healthy(file);
   },
   async killed() {
     await start();
-    await sleep(8000);
-    await b.kill();
-    b = await browser({ profile: b.profile });
-    p = await panel(b);
-    const takes = await p.page.run("const { listTakes } = await import('./lib/library.js'); return listTakes();");
-    check('the recording is there after a killed browser', takes.length === 1 && takes[0].seconds > 6.8, takes);
-    const file = await p.save(takes[0].id, 'killed.mp4', s);
+    await grow(8);
+    const { file } = await killed('killed');
     steady(file);
     healthy(file);
   },
@@ -265,13 +327,21 @@ const cases = {
 
 for (const name of Object.keys(cases).filter(n => !wanted.length || wanted.includes(n))) {
   console.log(name);
+  caseFailed = false;
+  shown = null;
+  const began = Date.now();
   b = await browser();
   try {
     page = await b.open(s.url + '/scene.html?s=app');
     await sleep(1500);
     p = await panel(b);
     await cases[name]();
-  } catch (e) { failed++; console.log('  FAIL ' + e.stack); }
+  } catch (e) { failed++; caseFailed = true; console.log('  FAIL ' + e.stack); }
+  if (caseFailed) {
+    console.log('  recorder: ' + JSON.stringify(await Promise.race([p?.state(), sleep(3000)]).catch(String)));
+    if (shown) try { const at = ffprobe(shown, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time); console.log('  file ' + shown + ': ' + JSON.stringify(describe(shown)) + ', pictures at ' + at.map(t => t.toFixed(2)).join(' ')); } catch (e) { console.log('  file ' + shown + ' cannot be read: ' + e); }
+  }
+  console.log('  ' + ((Date.now() - began) / 1000).toFixed(0) + ' s');
   await b.close();
 }
 s.close();

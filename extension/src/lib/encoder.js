@@ -1,5 +1,6 @@
 import { concat, videoEntry, view } from './mp4.js';
 
+const MOST = 8; // pictures that may be under way: they are kept until they come out, and there are not many to be had
 const STALL = 2500; // ms without output after which an encoder counts as dead; browsers' encoders can go silent without an error
 
 /** H.264 High at the lowest level that allows this size. */
@@ -51,7 +52,7 @@ export class PictureEncoder {
   entries = [];
   lost = 0;
   avoid = []; // names of ways that do not work on this computer
-  #sent = []; // when each picture went in, for the watchdog
+  #sent = []; // pictures that went in and have not come out: {own, key, qp, at}
   #way = 0;
 
   constructor(w, h, fps, output, trouble = () => {}) { Object.assign(this, { w, h, fps, output, trouble }); }
@@ -74,7 +75,7 @@ export class PictureEncoder {
 
   #warming = false;
   get kind() { const c = this.ways?.[this.#way]; return c ? nameOf(c) : 'none'; }
-  get busy() { return this.encoder?.state !== 'configured' || this.encoder.encodeQueueSize > 3; }
+  get busy() { return this.encoder?.state !== 'configured' || this.encoder.encodeQueueSize > 3 || this.#sent.length >= MOST; }
 
   #open(warming) {
     this.#warming = warming;
@@ -89,7 +90,7 @@ export class PictureEncoder {
           this.current = view(config.description).slice();
           this.entries.push(videoEntry(config, this.w, this.h));
         }
-        this.#sent.shift();
+        this.#sent.shift()?.own.close();
         if (this.#warming) return;
         let data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
@@ -105,22 +106,30 @@ export class PictureEncoder {
   #close() { try { if (this.encoder.state !== 'closed') this.encoder.close(); } catch {} }
 
   #replace(why) {
-    this.lost += this.#sent.length;
+    const kept = this.#sent;
     this.#close();
     // The software encoder is the way out; when that one dies too, start it again.
     const next = this.ways.findIndex((c, i) => i > this.#way && c.hardwareAcceleration === 'prefer-software');
     if (next > 0) this.#way = next;
     this.trouble('encoder replaced by ' + this.kind + ': ' + why);
     this.#open(false);
+    // What the old one never gave back goes into the new one, at its own time: hiding the camera must not get lost, for example.
+    for (const k of kept) if (k.again) this.#drop(k); else { k.again = true; this.#put(k); }
+  }
+
+  #drop(k) { this.lost++; k.own.close(); }
+
+  #put(k) {
+    this.#sent.push(k);
+    k.at = performance.now();
+    try {
+      this.encoder.encode(k.own, { keyFrame: k.key || this.wantsKey, avc: { quantizer: k.qp } });
+      this.wantsKey = false;
+    } catch (e) { this.#replace(String(e)); }
   }
 
   encode(frame, us, { key, qp }) {
-    const own = new VideoFrame(frame, { timestamp: Math.round(us) + LEAD });
-    try {
-      this.encoder.encode(own, { keyFrame: key || this.wantsKey, avc: { quantizer: qp } });
-      this.wantsKey = false;
-      this.#sent.push(performance.now());
-    } catch (e) { this.#replace(String(e)); } finally { own.close(); }
+    this.#put({ own: new VideoFrame(frame, { timestamp: Math.round(us) + LEAD }), key, qp });
   }
 
   /** Where the quality cannot be set per picture, the rate goes down with the size that is left: by the steps the scheduler saves. */
@@ -132,11 +141,15 @@ export class PictureEncoder {
   }
 
   /** Call regularly. */
-  watch() { if (this.#sent.length && performance.now() - this.#sent[0] > STALL) this.#replace('no output'); }
+  watch() { if (this.#sent.length && performance.now() - this.#sent[0].at > STALL) this.#replace('no output'); }
 
   async finish() {
-    if (this.encoder.state === 'configured') await Promise.race([this.encoder.flush().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
-    this.lost += this.#sent.length;
+    for (const last of [false, true]) {
+      if (this.encoder.state === 'configured') await Promise.race([this.encoder.flush().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+      if (!this.#sent.length || last) break;
+      this.#replace('no output at the end');
+    }
+    for (const k of this.#sent.splice(0)) this.#drop(k);
     this.#close();
   }
 }

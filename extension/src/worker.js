@@ -11,7 +11,13 @@ import { Uploader } from './lib/upload.js';
 
 const now = () => performance.now() * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// On a slow computer the next picture is there before the last one is done. Without a turn for the others, the orders of the user, the sound
+// and the saving would wait until there is a gap.
+const { port1, port2 } = new MessageChannel(), turns = [];
+port1.onmessage = () => turns.shift()();
+const turn = () => new Promise(r => { turns.push(r); port2.postMessage(0); });
 const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late packets
+const SAVE = 9e5; // how often everything there is goes to the disk: a crash loses about a second
 const LOW_SPACE = 100e6;
 const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost
 const GLIDE = 280e3; // how long the camera takes from the corner to the full picture
@@ -81,6 +87,7 @@ class Recording {
         const { value, done } = await reader.read();
         if (done) return;
         take(value);
+        await turn();
       }
     } catch (e) { this.trouble('a source failed: ' + e); } finally { this.readers.delete(reader); }
   }
@@ -110,8 +117,11 @@ class Recording {
     this.cameraReader = null;
     this.delay.camera = Infinity;
     if (!stream) { this.camera?.close(); this.camera = this.moving = this.at = null; this.fresh.layout = true; return; }
-    const reader = this.cameraReader = stream.getReader();
+    const reader = this.cameraReader = stream.getReader(), gone = () => { this.setCamera(null); postMessage({ type: 'lost', name: 'camera' }); };
+    let seen = false;
     this.cameraAlive = now();
+    // A camera may be open and send nothing, for example when another program holds it. It is opened again.
+    const watch = setInterval(() => { if (reader !== this.cameraReader || this.stopping) clearInterval(watch); else if (now() - this.cameraAlive > NO_PICTURE) gone(); }, 250);
     (async () => {
       for (;;) {
         const { value, done } = await reader.read().catch(() => ({ done: true }));
@@ -122,10 +132,13 @@ class Recording {
         this.cameraAlive = now();
         this.cameraShot = this.taken(value, 'camera');
         this.fresh.camera = true;
+        if (!seen) postMessage({ type: 'camera' });
+        seen = true;
         this.wake();
+        await turn();
       }
       // A camera that was unplugged disappears from the picture instead of freezing in it.
-      if (reader === this.cameraReader && !this.stopping) { this.setCamera(null); postMessage({ type: 'lost', name: 'camera' }); }
+      if (reader === this.cameraReader && !this.stopping) gone();
     })();
   }
 
@@ -141,8 +154,9 @@ class Recording {
     const filled = box && box.w === this.w && box.h === this.h;
     const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout || this.fresh.camera && filled, this.fresh.camera && !!box, this.force);
     if (!hint) return;
-    const shot = this.timeline.at(this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time);
+    const shot = this.timeline.at(this.asked ?? (this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time));
     const newCamera = this.fresh.camera;
+    this.asked = null;
     this.fresh.screen = this.fresh.camera = this.force = false;
     this.fresh.layout = !!this.moving; // goes on until the camera has arrived
     this.lastTs = Math.max(this.lastTs + 1000, shot ?? at);
@@ -165,8 +179,10 @@ class Recording {
   }
 
   /** Dragging moves the camera at once; from the corner to the full picture it glides. */
-  arrange(layout) {
+  arrange(layout, asked) {
     const other = layout.mode !== this.layout.mode;
+    // The change belongs to the moment of the press, however late this computer gets to it.
+    if (other && asked) this.asked = Math.min(now(), Math.max(now() - 3e6, (asked - performance.timeOrigin) * 1000));
     if (other && this.at && layout.mode !== 'hidden') this.moving = { from: this.at, began: now() };
     this.layout = layout;
     this.fresh.layout = true;
@@ -233,6 +249,7 @@ class Recording {
     postMessage({ type: 'started', w: this.w, h: this.h });
     this.timeline.start(now());
     this.fresh.screen = true;
+    this.saved = now();
     this.beat = setInterval(() => this.pulse(), 100);
     this.wake();
   }
@@ -248,20 +265,19 @@ class Recording {
   pulse() {
     this.beats = (this.beats ?? 0) + 1;
     this.wake();
-    // A camera may be open and send nothing, for example when another program holds it. It is opened again.
-    if (this.cameraReader && now() - this.cameraAlive > NO_PICTURE) { this.setCamera(null); postMessage({ type: 'lost', name: 'camera' }); }
     this.encoder.watch();
     this.mix(this.timeline.length(now()) - SOUND_LAG);
-    if (this.beats % 10 === 0) this.save();
+    if (now() - this.saved >= SAVE) this.save();
     if (this.target) { this.scheduler.used = this.writer.pos / this.target; this.encoder.economise(this.scheduler.saving); }
     if (this.beats % 100 === 1) navigator.storage.estimate().then(({ quota, usage }) => { if (quota - usage < LOW_SPACE) postMessage({ type: 'full' }); });
-    if (this.beats % 2 === 0) postMessage({ type: 'status', seconds: this.timeline.length(now()) / 1e6, bytes: this.writer.pos, encoder: this.encoder.kind,
+    if (this.beats % 2 === 0) postMessage({ type: 'status', seconds: this.timeline.length(now()) / 1e6, at: performance.timeOrigin + performance.now(), bytes: this.writer.pos, encoder: this.encoder.kind,
       levels: Object.fromEntries([...this.sounds.keys()].map(n => [n, this.mixer.level(n)])), sent: this.upload?.sent });
   }
 
   save() {
+    this.saved = now();
     try {
-      this.writer.fragment();
+      this.writer.fragment(this.timeline.length(this.saved) / 1e6);
       this.file.flush();
       this.upload?.push(this.writer.pos);
     } catch (e) {
@@ -314,7 +330,7 @@ const orders = {
   async open({ options, video, sound }) { recording = new Recording(options); await recording.open({ video, sound }); },
   sound({ name, stream }) { recording?.addSound(name, stream); },
   camera({ stream }) { recording?.setCamera(stream); },
-  layout({ layout }) { recording?.arrange(layout); },
+  layout({ layout, at }) { recording?.arrange(layout, at); },
   async peek() { await recording?.peek(); },
   mute({ name, on }) { if (recording) recording.mixer.source(name).muted = on; },
   async go() { await recording.go(); },

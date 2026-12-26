@@ -63,12 +63,14 @@ export class Mp4Writer {
 
   add(track, sample) { this.tracks[track].pending.push(sample); }
 
-  /** Writes what has been added. The newest sample of a track waits for its successor, which says how long it lasts, unless `end` (s) is given.
+  /** Writes what has been added. The newest sample of a track waits for its successor, which says how long it lasts, unless `end` (s) is given:
+   *  then it lasts until there for now, and until its successor once there is one.
    *  A `plain` writer leaves out the fragments' own tables: smaller, but only playable once it is finished. */
   fragment(end) {
     const parts = [];
     for (const t of this.tracks) {
       const run = t.pending.splice(0, end === undefined ? t.pending.length - 1 : t.pending.length);
+      if (t.tail && (run.length || end !== undefined)) t.tail.dur = Math.max(1, (run[0]?.ts ?? Math.round(end * t.scale)) - t.tail.ts);
       run.forEach((s, i) => {
         const next = run[i + 1] ?? t.pending[0];
         s.dur = t.frame ?? Math.max(1, (next ? next.ts : Math.round(end * t.scale)) - s.ts);
@@ -104,6 +106,7 @@ export class Mp4Writer {
     for (const [t, run] of parts) {
       t.chunks.push({ at, entry: run[0].entry ?? 0, samples: run.map(s => ({ ts: s.ts, dur: s.dur, size: s.data.length, key: s.key })) });
       for (const s of run) at += s.data.length;
+      if (!t.frame) t.tail = t.chunks.at(-1).samples.at(-1);
     }
   }
 
@@ -251,7 +254,12 @@ function readFragment(tracks, moof, base, limit) {
     if (end > limit) return false;
     found.push([t, chunk]);
   }
-  for (const [t, chunk] of found) t.chunks.push(chunk);
+  for (const [t, chunk] of found) {
+    // The last picture of the fragment before was only given a length for the case that nothing follows.
+    const tail = t.chunks.at(-1)?.samples.at(-1);
+    if (tail && !t.frame) tail.dur = Math.max(1, chunk.samples[0].ts - tail.ts);
+    t.chunks.push(chunk);
+  }
   return true;
 }
 

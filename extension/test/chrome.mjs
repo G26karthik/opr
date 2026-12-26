@@ -45,11 +45,15 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
     '--disable-sync', '--disable-audio-output', '--use-fake-device-for-media-stream', '--disable-background-networking', '--disable-component-update', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--autoplay-policy=no-user-gesture-required', pick,
     // The separate capture process loses the fake camera in headless Chrome.
-    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...(process.env.FLAGS?.split(' ') ?? []), ...args, 'about:blank'], { detached: !windows, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  // A test that hangs must not leave a browser behind.
-  const alarm = setTimeout(() => { console.log('Error: the test hung and was stopped'); end(p); process.exit(1); }, 1000 * (process.env.LIMIT ?? 240));
+    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...(process.env.FLAGS?.split(' ').filter(Boolean) ?? []), ...args, 'about:blank'], { detached: !windows, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   let id = 0, rest = Buffer.alloc(0);
   const waiting = new Map(), hear = new Set();
+  // A test that hangs must not leave a browser behind, and says what it was waiting for.
+  const alarm = setTimeout(() => {
+    console.log('Error: the test hung and was stopped. Not answered by the browser: ' + ([...waiting.values()].map(([, , what, at]) => ((Date.now() - at) / 1000).toFixed(0) + ' s ' + what).join('; ') || 'nothing') + (p.exitCode === null ? '' : '; the browser ended with ' + p.exitCode));
+    end(p);
+    process.exit(1);
+  }, 1000 * (process.env.LIMIT || 240));
   p.stdio[3].on('error', () => {});
   p.stdio[4].on('error', () => {});
   p.stdio[4].on('data', d => {
@@ -62,7 +66,7 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
       m.error ? w[1](new Error(JSON.stringify(m.error))) : w[0](m.result);
     }
   });
-  const send = (method, params = {}, sessionId) => new Promise((yes, no) => { waiting.set(++id, [yes, no]); p.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0'); });
+  const send = (method, params = {}, sessionId) => new Promise((yes, no) => { waiting.set(++id, [yes, no, method + ' ' + (params.expression ?? JSON.stringify(params)).slice(0, 300), Date.now()]); p.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0'); });
   const targets = async () => (await send('Target.getTargets', { filter: [{}] })).targetInfos;
   const attach = async (targetId, sessionId) => {
     sessionId ??= (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;

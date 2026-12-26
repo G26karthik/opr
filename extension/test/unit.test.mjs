@@ -65,6 +65,28 @@ test('a file cut off anywhere keeps every complete fragment, and finishing it gi
   assert.ok(w.pos > 0);
 });
 
+test('what is written while recording holds the newest picture, whose length is put right by the next one', async () => {
+  const disk = new Disk(), entries = [videoEntry(config, 640, 360)], w = new Mp4Writer(disk.write, [{ video: true, scale: 90000, w: 640, h: 360, entries }]);
+  const add = (ms, key = false) => w.add(0, { data: new Uint8Array(30), ts: ms * 90, key, entry: 0 }), read = async () => { const m = await readMp4(disk.blob); return [m.seconds, ...[...samplesOf(m.tracks[0])].map(s => [s.ts / 90, s.dur / 90])]; };
+  add(0, true); add(100);
+  w.fragment(0.9);
+  assert.deepEqual(await read(), [0.9, [0, 100], [100, 800]]);
+  add(700); // taken before the saving, encoded after it
+  w.fragment(1.8);
+  assert.deepEqual(await read(), [1.8, [0, 100], [100, 600], [700, 1100]]);
+  w.fragment(2.7); // nothing new
+  add(2500);
+  w.fragment(3);
+  const cut = new Disk();
+  cut.data = disk.data.slice();
+  const expected = [[0, 100], [100, 600], [700, 1800], [2500, 500]], m = await readMp4(cut.blob), r = Mp4Writer.resume(cut.write, m);
+  cut.data = cut.data.slice(0, r.finish(m.seconds));
+  assert.deepEqual([...samplesOf((await readMp4(cut.blob)).tracks[0])].map(s => [s.ts / 90, s.dur / 90]), expected);
+  // A recording that ends by itself says the same, and its last picture lasts until the end.
+  w.finish(3.4);
+  assert.deepEqual(await read(), [3.4, ...expected.slice(0, 3), [2500, 900]]);
+});
+
 test('parameter sets are taken out of the avcC with 32-bit lengths', () => {
   assert.deepEqual([...parameterSets(avcC)], [0, 0, 0, 3, 103, 100, 0, 0, 0, 0, 2, 104, 1]);
 });
