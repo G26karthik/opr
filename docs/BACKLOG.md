@@ -1,6 +1,6 @@
 # Engineering backlog
 
-Version 1.1.1 is released, and V1 gets no further features of its own accord: later work answers reports from users, security problems
+Version 1.2.0 closes V1. The desktop application is in maintenance: later work answers reports from users, security problems
 and defects that can be reproduced. What was left open is under "Left open"; the sections before it are the record of the V1
 programme (desktop excellence on Windows, macOS and Linux; vision in [DESIGN.md](DESIGN.md)).
 
@@ -308,13 +308,18 @@ Each is done when people ask for it. What comes after 1.x is in [DESIGN.md](DESI
 - Window picker: application icons on macOS; pictures on X11 without a compositing manager.
 - Memory below 100 MB with camera and sound (now about 110 mixed, 137 with separate tracks); AppImage below 5 MB (now 6.17).
 - Smaller copies for sharing on Linux and macOS, and better ones of fast video at 10 MB.
-- Frame-accurate cutting (kept on a branch of its own); microphone noise suppression (measured, not good enough).
+- AV1 is cut at key frames only; microphone noise suppression (measured, not good enough).
+- A microphone without the maker's effects (WASAPI's raw mode) as a choice in Settings: it would save quiet words that a laptop's own noise
+  suppression swallows, but some microphones are nearly silent or very noisy that way. Needs several real laptops to judge.
 - A camera slower than about 150 ms is still visibly late; Bluetooth microphones were not measured.
 - NVENC on a Direct3D device instead of CUDA (about 190 MB less on the fallback route); AV1 there.
 - Linux: windows as a source on Wayland, NVENC without a copy, less polling. macOS: less polling, cameras on real Macs.
 - Hardware nobody here has: NVIDIA or Intel graphics that drive the display, Windows on ARM, physical Linux and Mac computers.
 
 ## Release
+1.2.0 (2026-12-28): tag `v1.2.0` on main, from branch `v1x-engineering` through dev. The owner tried its candidate 1.2.0-rc.1 with a real screen,
+webcam and microphone; after that only the levelling of the voice, texts and the version changed.
+
 1.1.1 (2026-12-25): tag `v1.1.1` on main, 1.1.0 with the NVIDIA fix alone, from branch `release-1.1.1` through dev.
 
 1.1.0 (2026-12-25): tag `v1.1.0` on main, from branch `v1x-usability` through dev. The hashes that count are in `SHA256SUMS` on the release page.

@@ -1,0 +1,13 @@
+# OPR
+
+> A free, open-source screen recorder for Windows, macOS and Linux. The Windows download is {{win_mb}} MB. It records the screen, one window or an area, with an optional camera picture, microphone and system sound, into an MP4 file on the user's own computer. No account, no upload, no watermark, no time limit. MIT or Apache 2.0.
+
+- [Home and downloads]({{base}})
+- [Comparison with OBS Studio, ShareX, Cap, Loom and others, with sources]({{base}}compare/)
+- [Installing, first start, troubleshooting]({{base}}help/)
+- [Privacy]({{base}}privacy/)
+- [Source code]({{repo}})
+- [Benchmarks: method and raw data]({{docs}}/BENCHMARKS.md)
+- [Known limitations]({{docs}}/KNOWN-LIMITATIONS.md)
+
+OPR does not stream, does not host videos, does not make share links and has no video editor beyond cutting the start and the end.

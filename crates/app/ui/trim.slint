@@ -1,0 +1,87 @@
+import { Theme } from "theme.slint";
+import { FocusRing } from "widgets.slint";
+
+// One end of the part that stays.
+component Handle inherits Rectangle {
+    in property <string> label;
+    in property <string> written;
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    /// Seconds in one pixel.
+    in property <float> scale;
+    callback moved(float);
+    function to(v: float) { root.moved(clamp(v, root.minimum, root.maximum)); }
+    width: 16px;
+    border-radius: 8px;
+    background: touch.pressed ? Theme.on.darker(0.2) : touch.has-hover ? Theme.on.brighter(0.15) : Theme.on;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: written;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-action-increment => { root.to(root.value + 0.1); }
+    accessible-action-decrement => { root.to(root.value - 0.1); }
+    Rectangle { width: 2px; height: 14px; border-radius: 1px; background: Theme.on-ink; }
+    FocusRing { show: keys.has-focus; radius: 11px; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.to(root.value + (e.modifiers.shift ? 1 : 0.1)); return accept; }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.to(root.value - (e.modifiers.shift ? 1 : 0.1)); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        // Wider than it looks: 16 px are hard to hit.
+        x: -8px;
+        width: parent.width + 16px;
+        mouse-cursor: MouseCursor.ew-resize;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { keys.focus(); } }
+        moved => { if (self.pressed) { root.to(root.value + (self.mouse-x - self.pressed-x) / 1px * root.scale); } }
+    }
+}
+
+// The length of a recording with the part that stays between two handles.
+export component TrimBar inherits Rectangle {
+    in property <float> length;
+    in property <float> from;
+    in property <float> to;
+    in property <string> from-written;
+    in property <string> to-written;
+    callback from-moved(float);
+    callback to-moved(float);
+    // The handles stand outside the part, so that they never lie on each other.
+    property <length> run: root.width - 32px;
+    property <float> least: min(0.1, root.length);
+    height: 48px;
+    border-radius: 12px;
+    background: Theme.surface;
+    Rectangle {
+        x: first.x + 8px;
+        width: second.x - first.x;
+        background: Theme.hover;
+        border-width: 2px;
+        border-color: Theme.on;
+    }
+    first := Handle {
+        label: "Start of the cut";
+        x: root.run * clamp(root.from / root.length, 0, 1);
+        value: root.from;
+        written: root.from-written;
+        maximum: root.to - root.least;
+        scale: root.length / (root.run / 1px);
+        moved(v) => { root.from-moved(v); }
+    }
+    second := Handle {
+        label: "End of the cut";
+        x: 16px + root.run * clamp(root.to / root.length, 0, 1);
+        value: root.to;
+        written: root.to-written;
+        minimum: root.from + root.least;
+        maximum: root.length;
+        scale: root.length / (root.run / 1px);
+        moved(v) => { root.to-moved(v); }
+    }
+}

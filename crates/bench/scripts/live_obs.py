@@ -11,10 +11,14 @@ PROFILES = {
     # Nothing but the recording folder: OBS decides (simple mode, "same as stream" quality, its default encoder).
     "default": "",
     # Advanced output, AMD hardware H.264 (the same silicon the OPR hardware path uses), constant QP.
+    # The same on a computer without a hardware encoder.
+    "x264": "[Output]\nMode=Advanced\n[AdvOut]\nRecType=Standard\nRecEncoder=obs_x264\nRecFormat2=mp4\nRecTracks=1\nRecAudioEncoder=ffmpeg_aac\nApplyServiceSettings=false\n",
     "quality": "[Output]\nMode=Advanced\n[AdvOut]\nRecType=Standard\nRecEncoder=h264_texture_amf\nRecFormat2=mp4\nRecTracks=1\nRecAudioEncoder=ffmpeg_aac\nApplyServiceSettings=false\n",
 }
-QUALITY_ENCODER = {"rate_control": "CQP", "cqp": 24, "preset": "balanced", "bf": 0, "keyint_sec": 5}
+ENCODERS = {"quality": {"rate_control": "CQP", "cqp": 24, "preset": "balanced", "bf": 0, "keyint_sec": 5},
+            "x264": {"rate_control": "CRF", "crf": 23, "preset": "veryfast", "keyint_sec": 5}}
 SETTINGS = {
+    "x264": "OBS portable, advanced output, x264 CRF 23 veryfast (its default preset), keyframe 5 s, MP4, Display Capture (cursor off) + Desktop Audio, minimised to tray",
     "default": "OBS 33 portable, simple output with no output settings in the profile (OBS defaults), Display Capture (WGC, cursor off) + Desktop Audio, minimised to tray",
     "quality": "OBS 33 portable, advanced output, h264_texture_amf CQP 24 balanced, keyframe 5 s, MP4, Display Capture (WGC, cursor off) + Desktop Audio, minimised to tray",
 }
@@ -85,13 +89,16 @@ class Obs:
         # Left behind when a run had to be ended: OBS would ask about it in a dialog and wait.
         for marker in (cfg / ".sentinel").glob("run_*"):
             marker.unlink()
+        # Without this plugin OBS cannot open a camera; a microphone would have to be in the collection below.
+        for plugin in (self.root / "obs-plugins" / "64bit").glob("win-dshow*"):
+            plugin.unlink()
         folder = str(out_dir).replace("\\", "/")
         profile = cfg / "basic" / "profiles" / self.profile
         if self.profile == "default":
             output = f"[SimpleOutput]\nFilePath={folder}\n"
         else:
-            output = PROFILES["quality"].replace("[AdvOut]\n", f"[AdvOut]\nRecFilePath={folder}\n")
-            (profile / "recordEncoder.json").write_text(json.dumps(QUALITY_ENCODER))
+            output = PROFILES[self.profile].replace("[AdvOut]\n", f"[AdvOut]\nRecFilePath={folder}\n")
+            (profile / "recordEncoder.json").write_text(json.dumps(ENCODERS[self.profile]))
         video = ("[General]\nName=%s\n[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon=%d\n"
                  "ColorFormat=NV12\nColorSpace=709\nColorRange=Partial\n[Audio]\nSampleRate=48000\nChannelSetup=Stereo\n" % (self.profile, fps))
         (profile / "basic.ini").write_text(video + output)

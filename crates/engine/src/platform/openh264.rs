@@ -5,10 +5,12 @@ use super::h264lib;
 use crate::{
     Error, Result,
     frame::Nv12,
+    mp4::Each,
     video::{FrameHint, Nv12Encoder, PacketSink, VideoPacket},
 };
 use ::openh264::{
     Timestamp,
+    decoder::{DecodedYUV, Decoder, DecoderConfig, Flush},
     encoder::{Complexity, Encoder, EncoderConfig, FrameRate, FrameType, Profile, RateControlMode, UsageType},
     formats::YUVSource,
 };
@@ -47,6 +49,8 @@ impl OpenH264 {
         let mut this = Self { encoder, u: Vec::new(), v: Vec::new(), qp: 26 };
         this.adjust(|p| {
             p.sSpatialLayers[0].iDLayerQp = 26;
+            // CABAC: 12 to 28 % smaller at the same quality and processor time, and what an exact cut needs.
+            p.iEntropyCodingModeFlag = 1;
             p.iMultipleThreadIdc = SLICES as u16;
             p.sSpatialLayers[0].sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
             p.sSpatialLayers[0].sSliceArgument.uiSliceNum = SLICES;
@@ -75,6 +79,12 @@ impl OpenH264 {
 
 fn fail(e: ::openh264::Error) -> Error {
     Error::platform("Encoding video", e)
+}
+
+/// The encoder of a computer without another one, for tests on a computer that has one.
+#[cfg(test)]
+pub(crate) fn software_encoder((w, h): (u32, u32), fps: u32) -> Result<Box<dyn Nv12Encoder>> {
+    Ok(Box::new(OpenH264::new(w, h, fps)?))
 }
 
 /// An NV12 picture seen as I420: the luma plane is shared, the chroma planes are split.
@@ -142,6 +152,39 @@ impl Nv12Encoder for OpenH264 {
     fn name(&self) -> String {
         "OpenH264".into()
     }
+}
+
+/// Decodes Annex B access units, the first a key frame with its parameter sets, to the pictures of one stream, all of
+/// `size`, bit for bit what the standard says.
+pub(crate) fn pictures(stream: &[Vec<u8>], (w, h): (u32, u32), each: Each) -> Result<()> {
+    let err = |e: ::openh264::Error| Error::platform("Decoding video", e);
+    // It hands pictures out in order when it is ready, and the rest at the end.
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    let mut decoder = Decoder::with_api_config(h264lib::load()?, config).map_err(err)?;
+    let (mut picture, mut count) = (Nv12::new(w, h), 0);
+    let mut show = |yuv: &DecodedYUV| {
+        if yuv.dimensions() != (w as usize, h as usize) {
+            return Err(Error::platform("Decoding video", "a picture has another size"));
+        }
+        let (luma, chroma) = picture.planes_mut();
+        let (w, (ys, us, vs)) = (w as usize, yuv.strides());
+        for (to, from) in luma.chunks_exact_mut(w).zip(yuv.y().chunks(ys)) {
+            to.copy_from_slice(&from[..w]);
+        }
+        for (to, (u, v)) in chroma.chunks_exact_mut(w).zip(yuv.u().chunks(us).zip(yuv.v().chunks(vs))) {
+            for (to, (u, v)) in to.as_chunks_mut::<2>().0.iter_mut().zip(u.iter().zip(v)) {
+                *to = [*u, *v];
+            }
+        }
+        count += 1;
+        each(count - 1, &picture)
+    };
+    for unit in stream {
+        if let Some(yuv) = decoder.decode(unit).map_err(err)? {
+            show(&yuv)?;
+        }
+    }
+    decoder.flush_remaining().map_err(err)?.iter().try_for_each(show)
 }
 
 #[cfg(test)]

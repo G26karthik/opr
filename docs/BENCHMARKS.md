@@ -1,8 +1,26 @@
 # Benchmarks
 
-Measured on 13 December 2026 on one Windows laptop (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)). They say nothing about other graphics cards, macOS or
-Linux. All 158 runs are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
+Measured on 13 December 2026 on one Windows laptop (the commit under Method, before 0.1.2; a development build from before 0.1.3 is compared with v0.1.2 [below](#the-development-version-against-v012)), and [on 25 December](#without-a-graphics-chip-against-obs-25-december-2026) with 1.2.0 on hosted computers without a graphics chip. They say nothing about other graphics cards, macOS or
+Linux. All 158 runs of 13 December are in [live_raw.csv](../crates/bench/results/live_raw.csv); every median with its range is
 in [live.md](../crates/bench/results/live.md).
+
+## Before the first recording
+
+What a recorder costs before it records, on one hosted Windows computer of GitHub (four threads, no graphics chip, camera or microphone), 25 December 2026. Eight starts each,
+taking turns; the time is the median of starts two to eight until a window was up, the memory (private) what the program holds ten seconds after that. OBS Studio and ShareX as their
+portable packages, Cap as its installer leaves it. All starts: [footprint.csv](../crates/bench/results/footprint.csv), made by [footprint.py](../crates/bench/scripts/footprint.py)
+in [compare.yml](../.github/workflows/compare.yml) (run 51796682478).
+
+| | OPR 1.2.0 | OBS Studio 33.0.3 | ShareX 22.5.0 | Cap 0.7.1 |
+|---|---|---|---|---|
+| Download, Windows x64 | **4.1 MB** | 193.8 MB | 168.2 MB | 148.1 MB |
+| On the disk | **9.4 MB**, 4 files | 617 MB, 2,298 files | 542 MB, 852 files | 440 MB, 147 files |
+| First start | **0.07 s** | 3.9 s | 1.1 s | 0.17 s |
+| Later starts | **0.07 s** | 0.30 s | 0.91 s | 0.11 s |
+| Memory, waiting | **6 MB** | 113 MB | 99 MB | 183 MB |
+
+The first window counts, whatever it shows: nobody looked, and on a fresh installation it may be a welcome page. With a camera preview or a microphone level on the screen every one of them needs more. Not measured: Loom (its terms
+forbid publishing measurements of the free plan), Camtasia (the same for its trial), ShareX's recordings (its new recorder wants a hardware encoder, which this computer has not).
 
 ## Method
 
@@ -25,7 +43,7 @@ No other screen recorder was measured; see [competitors](research/competitors.md
 
 ## File size and sharpness
 
-Average bit rate in kbit/s with sound; lower is smaller. Below it the sharpness of edges and text (SSIM on edge
+Average bit rate in kbit/s with a sound track in which nothing plays (speech would add 96 to 128 kbit/s to OPR's files); lower is smaller. Below it the sharpness of edges and text (SSIM on edge
 areas, weighted by the time each picture is on the screen; 1 is identical to the screen). OBS open is within 7% of OBS quality in size and
 0.0001 in sharpness.
 
@@ -168,6 +186,36 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
   held in 11 of 11 runs and the video engine was busy 7.2 to 9.8 % against 16.1 to 22.4 % without it; at 60 with it,
   1 of 6 runs fell to 31.9, without it 6 of 6 held 59.7 to 60.1. Details: [windows.md](research/windows.md).
 
+## Without a graphics chip, against OBS (25 December 2026)
+
+A hosted Windows computer of GitHub (four threads of an AMD EPYC 9V45, 16 GB, no graphics chip, camera or microphone), started with the
+label `compare` on a pull request ([compare.yml](../.github/workflows/compare.yml)). Each scene three times for 20 seconds at 1920x1080 and 30
+frames per second, 48 runs, all valid: [hosted_raw.csv](../crates/bench/results/hosted_raw.csv). Everybody encodes on the processor: OPR with the
+Windows encoder at Automatic, OBS Studio 33.0.3 with x264 at CRF 23 veryfast, and OBS as installed (6000 kbit/s). Medians; sharpness as above.
+
+| Scene | OPR, kbit/s | OBS x264, kbit/s | OPR, sharpness | OBS x264, sharpness | OPR, CPU | OBS x264, CPU |
+|---|---|---|---|---|---|---|
+| Still document | 45 | 119 | 0.9974 | 0.9971 | 13 % | 215 % |
+| Typing code | 58 | 131 | 0.9940 | 0.9948 | 18 % | 215 % |
+| Scrolling a page | 507 | 1130 | 0.9954 | 0.9895 | 23 % | 230 % |
+| Desktop work | 187 | 246 | 0.9968 | 0.9963 | 26 % | 224 % |
+
+- OPR's files are 51 % smaller by total bytes, as sharp or sharper in three scenes and slightly softer while typing. OBS as installed is the
+  sharpest (0.998 to 1.000) and writes 12 to 133 times as much.
+- Processor time is in percent of one thread, of 400. **Do not carry this gap over to a normal computer.** OBS draws its picture with the graphics
+  chip; here the processor has to pretend to be one. With a graphics chip the figures were 4 to 7 % against 21 to 27 % (above).
+- Memory: 166 to 169 MB against 430 MB.
+- Pictures missing on this slow computer, scrolling and desktop work: OPR 9 of 143 and 26 of 313, OBS 28 of 144 and 52 of 313.
+- Not covered: other settings of either program, sound, 60 frames per second, any computer with a hardware encoder.
+
+The same comparison on a second, slower hosted computer ([hosted_raw_2.csv](../crates/bench/results/hosted_raw_2.csv)): files 43 % smaller, sharpness
+within 0.001 of OBS or better, processor 23 to 42 % against 345 to 359 %, memory 166 to 172 MB against 430 MB.
+
+**1.2.0 against 1.1.0** (a build from before its last two fixes: a very short pause, and the levelling of the voice). In the runs above 1.1.0 seemed to need 5 % of a thread less on still scenes, but it always ran after OPR and the
+new version after OBS. Taking turns alone, eight times on three scenes ([hosted_pair_raw.csv](../crates/bench/results/hosted_pair_raw.csv)), they are
+the same: processor 19, 27 and 44 % against 20, 29 and 43 %, memory 167 to 169 MB for both, file sizes within 0.5 %. On the laptop of this page, five
+alternating runs of the engine alone gave the same answer with the hardware encoder at 30 and 60 frames per second and with the software one.
+
 ## 60 frames per second, `dev` against v0.1.2
 
 Measured on 20 December 2026, same laptop and method as the section above, at 60 frames per second: `dev` (`795dbc6`)
@@ -199,7 +247,7 @@ Medians, `dev` / v0.1.2:
 
 ## Not measured
 
-Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
+OPR 1.2.0 against OBS on a computer with a graphics chip (the laptop's figures are from before 0.1.2), Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
 recordings of the competitors, and any recorder on macOS. On Linux there is only a check that recording keeps up:
 see [PROGRESS](PROGRESS.md).
 

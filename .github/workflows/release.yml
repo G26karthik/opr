@@ -1,14 +1,20 @@
 name: Release
 
-# Builds every download and attaches them to a DRAFT GitHub release. Nothing is published here: a person
-# with write access reviews the draft and publishes it by hand.
+# Builds every download, starts each on a computer of its own kind, records with it, and attaches the same files to a DRAFT
+# GitHub release. Nothing is published here: a person with write access reviews the draft, puts in its notes, and publishes it by hand or with
+# publish.yml.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      run:
+        description: Number of an earlier run whose files to try, instead of building
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -26,6 +32,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   licences:
+    if: "!inputs.run"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -148,10 +155,103 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Every download starts on a computer of its own kind and records its screen: these are the very files a release gets.
+  try:
+    needs: build
+    if: "!cancelled() && (inputs.run || needs.build.result == 'success')"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          # The oldest supported system: glibc 2.35.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: What a Linux desktop has
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth xdotool tk libfuse2 fuse3 libpipewire-0.3-0 libfontconfig1 libasound2 libopus0 libxkbcommon-x11-0 libegl1 libgl1 fonts-dejavu-core
+      - name: Close the page that Windows shows to a new user, which covers everything on this image
+        if: matrix.os == 'windows-11-arm'
+        run: |
+          Get-Process -Name WWAHost, WebExperienceHostApp, CloudExperienceHostBroker, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru
+          Start-Sleep 3
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
+      - name: What Microsoft Defender says about it
+        if: runner.os == 'Windows'
+        run: |
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $scanner -SignatureUpdate
+          Expand-Archive (Get-Item dist\*.zip) unpacked
+          foreach ($folder in 'dist', 'unpacked') {
+            $said = & $scanner -Scan -ScanType 3 -File "$PWD\$folder" -DisableRemediation | Out-String
+            $said
+            if ($said -notmatch 'found no threats') { throw "Defender did not call $folder clean" }
+          }
+          (Get-MpComputerStatus).AntivirusSignatureLastUpdated
+          exit 0
+      - name: Start and record
+        shell: bash
+        run: |
+          python -m pip install -q pillow==13.0.0
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$RUNNER_OS" = Linux ]; then set -- xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"; else set --; fi
+          "$@" python packaging/try.py dist "$version" tried
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tried-${{ matrix.target }}
+          path: tried
+
+  recordings:
+    needs: try
+    if: "!cancelled() && needs.try.result == 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tried-*
+          path: tried
+          merge-multiple: true
+      - name: All eight recordings decode
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          [ "$(ls tried/*.mp4 | wc -l)" = 8 ]
+          for f in tried/*.mp4; do
+            ffmpeg -v error -xerror -i "$f" -fps_mode passthrough -enc_time_base:v demux -f null -
+            # In the order of ffprobe, whatever is asked for.
+            read -r codec width height seconds frames < <(ffprobe -v error -count_frames -select_streams v \
+              -show_entries stream=codec_name,width,height,duration,nb_read_frames -of csv=p=0 "$f" | tr , ' ')
+            echo "$f: $codec, ${width}x$height, $frames pictures in $seconds s"
+            # Hosted computers draw on their processor, are slow to start and drop pictures: this asks whether it works, not how well.
+            awk -v n="$frames" -v s="$seconds" 'BEGIN { exit !(n > 60 && s > 6 && s < 20) }'
+          done
+
   draft-release:
     # Started by hand, the workflow only builds the files, to try them.
-    if: github.ref_type == 'tag'
-    needs: build
+    if: "!cancelled() && github.ref_type == 'tag' && needs.recordings.result == 'success'"
+    needs: recordings
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -172,7 +272,11 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           tag="v$version"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
-          (cd dist && sha256sum OPR-* > SHA256SUMS)
+          [ "$GITHUB_REF_NAME" = "$tag" ] || { echo "the tag $GITHUB_REF_NAME is not the version $version"; exit 1; }
+          (cd dist && [ "$(ls OPR-"$version"-* | wc -l)" = 8 ] && sha256sum OPR-* > SHA256SUMS)
           gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" --title "OPR $version" \
             --notes "Draft. The builds are not code-signed: the README explains the Windows and macOS first-launch steps. Check the files against SHA256SUMS."
+          # What GitHub gives out must be what was built and tried above.
+          gh release download "$tag" --dir back
+          diff -r dist back
+          (cd back && sha256sum --strict -c SHA256SUMS)

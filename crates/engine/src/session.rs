@@ -900,7 +900,7 @@ impl VideoLoop<'_> {
         // Nothing but the screen can change the picture, so that a still one is looked at once per frame. The
         // camera and the pointer have no signal of their own.
         let screen_only = self.camera.is_none() && self.pointer.is_none();
-        let mut resumed = false;
+        let (mut resumed, mut pauses) = (false, 0);
         // However it ends, what the encoder still holds is flushed afterwards.
         let ran = (|| -> Result<()> {
             while !shared.stop.load(Relaxed) {
@@ -951,11 +951,15 @@ impl VideoLoop<'_> {
                     }
                 }
 
-                let Some(pts) = shared.clock(|t, now| t.media_time(now)).flatten() else {
+                let Some((pts, seen)) = shared.clock(|t, now| Some((t.media_time(now)?, t.pauses()))).flatten() else {
                     changed = Some(Change::WHOLE); // show the present state right after a pause
-                    resumed = true;
                     continue;
                 };
+                // A pause can also begin and end while a frame is encoded.
+                if mem::replace(&mut pauses, seen) != seen {
+                    changed = Some(Change::WHOLE);
+                    resumed = true;
+                }
                 rest = after_resume(&mut resumed, self.last_pts, pts, step);
                 if rest.is_some() {
                     continue;

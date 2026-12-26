@@ -835,6 +835,7 @@ fn assert_clean_cut(out: &Path, clip: &Clip, start_ns: i64, audio_tracks: usize)
 
 #[test]
 fn trim_starts_at_the_first_key_frame_at_or_after_the_cut_and_keeps_nothing_before_it() {
+    // The clip's frames have several references, so it can only be cut at its key frames (`splice`).
     let clip = clip();
     let src = finished3("trim-src.mp4", &clip);
     let (out, exact, again) = (dir().join("trim-out.mp4"), dir().join("trim-exact.mp4"), dir().join("trim-again.mp4"));
@@ -904,7 +905,7 @@ fn trim_refuses_unfinished_files_and_empty_cuts_and_leaves_nothing_behind() {
     assert!(trim(&src, &out, duration(&clip) + 1_000_000_000, i64::MAX / 2).is_err());
     // After the last key frame there is no clean place to start.
     let last_key = (0..clip.video.len()).rfind(|&i| clip.video[i].1).unwrap();
-    let why = trim(&src, &out, pts(last_key) + 1_000_000, duration(&clip)).unwrap_err().to_string();
+    let why = trim(&src, &out, pts(last_key + 1) + 1_000_000, duration(&clip)).unwrap_err().to_string();
     assert!(why.contains("clean starting point"), "{why}");
     assert!(!out.exists());
     assert!(trim(&src, &src, 0, 1_000_000_000).is_err(), "never overwrites");

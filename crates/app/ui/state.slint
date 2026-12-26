@@ -4,7 +4,7 @@ export enum Page { home, settings, result, draw, windows }
 export struct WindowCard { title: string, app: string, initial: string, icon: image, picture: image }
 
 // Names the control that changed; the application reads its value from State.
-export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, codec, strength, resolution, audio, fps, cursor, countdown, separate-audio, reduce-echo, pointer, click-zoom, camera-file, desktop-shortcuts, replay, mirror, border, border-color, shadow, zoom, framing, camera-size, corner, camera-hint }
+export enum Field { source, source-item, camera-on, camera, mic-on, mic, system-on, quality, codec, strength, resolution, audio, fps, cursor, countdown, separate-audio, even-voice, reduce-echo, pointer, click-zoom, camera-file, desktop-shortcuts, replay, mirror, border, border-color, shadow, zoom, framing, camera-size, corner, camera-hint }
 
 // Which device list the user is about to look at, so that it can be refreshed.
 export enum List { displays, windows, cameras, microphones }
@@ -86,6 +86,7 @@ export global State {
     in-out property <bool> cursor: true;
     in-out property <bool> countdown: true;
     in-out property <bool> separate-audio: false;
+    in-out property <bool> even-voice: true;
     in-out property <bool> reduce-echo: false;
     in-out property <bool> pointer: false;
     in-out property <bool> click-zoom: false;
@@ -152,6 +153,18 @@ export global State {
     /// From and to, as written: "1:30", "90" or empty for the start and the end.
     callback trim(string, string);
     in property <bool> trimmable;
+    /// The page of the finished recording shows where to cut it.
+    in-out property <bool> cutting;
+    /// Seconds; 0 when it is not known.
+    in property <float> length;
+    /// What the recording shows: at its start, and while cutting at the handle that was moved last. Empty until it is there.
+    in property <image> still;
+    /// Why there is none, and what that means for a cut.
+    in property <string> cut-note;
+    callback cut-at(float);
+    /// Seconds as they are written, and back; the second argument stands for an empty text.
+    pure callback clock(float) -> string;
+    pure callback seconds(string, float) -> float;
     /// Sizes in MB that a smaller copy of the shown recording can be made for; none where that is not possible.
     in property <[int]> smaller;
     /// What a smaller copy being made says; empty when none is.

@@ -1,5 +1,6 @@
-//! Cuts a finished recording without encoding again. Video starts at the first key frame at or after the
-//! cut, so the cut moves forward by up to one key frame distance but the file holds nothing from before it.
+//! Cuts a finished recording without encoding again. Video starts at the cut, with the picture that is on the screen
+//! then (`splice`). Where that cannot be done (AV1, a foreign stream, no decoder on this computer) it starts at the
+//! first key frame after the cut. Either way the file holds nothing from before it.
 //! It ends exactly at the requested end: the last frame is shown until then and no longer. Audio keeps the
 //! packets from the cut on, plus the one packet the decoder needs before the new start when that packet also
 //! starts at or after the cut; an edit list hides that packet. It stops at the last packet whose sound ends
@@ -10,8 +11,9 @@ use super::{
     boxes::{self, FTYP_LEN, Kind, MOVIE_SCALE, Track, rescale},
     index::{Sample, Samples},
     recover::{be16, be32, box_at, child, kids, read_at},
+    splice::{last_picture, splice},
 };
-use crate::{Error, Result};
+use crate::{Error, Result, color::BT709, frame::Image, platform};
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
@@ -21,6 +23,10 @@ use std::{
 
 /// The final moov of a ten hour recording at 60 fps is about 0.2 GB.
 const MAX_MOOV: u64 = 1 << 30;
+/// Items from here on lie in the new samples of a cut, not in the file.
+const NEW: u64 = 1 << 62;
+/// The most video between two key frames that is held in memory for a cut.
+const MAX_GROUP: u64 = 1 << 29;
 
 #[derive(Clone, Copy)]
 pub(super) struct Item {
@@ -42,18 +48,92 @@ fn unfit(why: &'static str) -> Error {
     Error::platform("trim", why)
 }
 
-/// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The start moves
-/// forward to the first key frame at or after it; the end stays, or becomes the end of `input` when it is
+/// Writes the part of `input` between `start_ns` and `end_ns` to the new file `output`. The start may move
+/// forward to the first key frame after it, see above; the end stays, or becomes the end of `input` when it is
 /// later. Returns the start and end used, in ns on the timeline of `input`. Nothing is left at `output` when this fails.
 pub fn trim(input: &Path, output: &Path, start_ns: i64, end_ns: i64) -> Result<(i64, i64)> {
     let mut f = File::open(input)?;
-    let sources = sources(&mut f)?;
+    let mut sources = sources(&mut f)?;
+    let new = restart(&mut f, &mut sources[0], start_ns, end_ns).unwrap_or_default();
     let (tracks, kept, ticks, span) = cut(sources, start_ns, end_ns)?;
     super::complete(output, |part| {
         let out = File::create_new(part)?;
-        write(&mut f, out, &tracks, &kept, ticks).inspect_err(|_| drop(fs::remove_file(part)))
+        write(&mut f, &new, out, &tracks, &kept, ticks).inspect_err(|_| drop(fs::remove_file(part)))
     })?;
     Ok(span)
+}
+
+/// How long a finished recording is, in ns.
+pub fn length(input: &Path) -> Result<i64> {
+    let v = &sources(&mut File::open(input)?)?[0];
+    let end = v.items.last().map_or(0, |s| s.dts + u64::from(s.dur));
+    Ok(i64::try_from(rescale(end.saturating_sub(v.start), v.track.scale, 1_000_000_000)).unwrap_or(i64::MAX))
+}
+
+/// The picture that a finished recording shows at `at_ns`, opaque.
+pub fn still(input: &Path, at_ns: i64) -> Result<Image> {
+    let none = || unfit("this recording cannot be shown here");
+    let mut f = File::open(input)?;
+    let v = &sources(&mut f)?[0];
+    let at = v.start + units(at_ns, v.track.scale);
+    let shown = v.items.partition_point(|s| s.dts <= at).max(1);
+    let (_, samples) = group(&mut f, v, shown - 1, shown).ok_or_else(none)?;
+    let picture = last_picture(avcc(v).ok_or_else(none)?, &samples, &platform::pictures)?.ok_or_else(none)?;
+    let Kind::Video { w, h, .. } = v.track.kind else { return Err(none()) };
+    let (w, h, stride) = (usize::from(w), usize::from(h), picture.w as usize);
+    if w > stride || h > picture.h as usize {
+        return Err(none());
+    }
+    let (luma, chroma) = picture.data.split_at(stride * picture.h as usize);
+    let colors = BT709.inverse(false);
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        let (ys, cs) = (&luma[y * stride..][..w], &chroma[y / 2 * stride..][..stride]);
+        data.extend(ys.iter().enumerate().flat_map(|(x, &luma)| {
+            let [b, g, r] = colors.bgr(luma, cs[x & !1], cs[x | 1]);
+            [b, g, r, 255]
+        }));
+    }
+    Ok(Image { w: w as u32, h: h as u32, data })
+}
+
+/// The body of the `avcC` box of an H.264 track.
+fn avcc(v: &Source) -> Option<&[u8]> {
+    v.track.entry.get(4..8).filter(|kind| kind == b"avc1")?;
+    child(v.track.entry.get(86..)?, b"avcC")
+}
+
+/// The samples up to `end` from the last key frame up to `first` on, and which one that is.
+fn group(f: &mut File, v: &Source, first: usize, end: usize) -> Option<(usize, Vec<Vec<u8>>)> {
+    let key = v.items[..=first].iter().rposition(|s| s.key)?;
+    let items = &v.items[key..end];
+    if items.iter().map(|s| u64::from(s.size)).sum::<u64>() > MAX_GROUP {
+        return None;
+    }
+    let len = f.metadata().ok()?.len();
+    Some((key, items.iter().map(|s| read_at(f, s.at, s.size.into(), len).ok()?).collect::<Option<_>>()?))
+}
+
+/// Makes the picture that is on the screen at the cut a key frame that starts there. Returns the new samples; None when
+/// this video has to start at one of its own key frames, and `v` is as it was then.
+fn restart(f: &mut File, v: &mut Source, start_ns: i64, end_ns: i64) -> Option<Vec<u8>> {
+    let (from, to) = (v.start + units(start_ns, v.track.scale), v.start + units(end_ns, v.track.scale));
+    let first = v.items.partition_point(|s| s.dts <= from).checked_sub(1)?;
+    let mut new = Vec::new();
+    if !v.items[first].key {
+        let next = first + v.items[first..].iter().position(|s| s.key || s.dts >= to).unwrap_or(v.items.len() - first);
+        let (key, samples) = group(f, v, first, next)?;
+        let samples = splice(avcc(v)?, &samples, first - key, &platform::pictures).ok()??;
+        for (item, sample) in v.items[first..next].iter_mut().zip(samples) {
+            (item.at, item.size) = (NEW + new.len() as u64, u32::try_from(sample.len()).ok()?);
+            new.extend(sample);
+        }
+    }
+    let item = &mut v.items[first];
+    let late = u32::try_from(from - item.dts).ok().filter(|&late| late < item.dur)?;
+    (item.key, item.dts, item.dur) = (true, from, item.dur - late);
+    v.items.drain(..first);
+    Some(new)
 }
 
 pub(super) fn sources(f: &mut File) -> Result<Vec<Source>> {
@@ -242,7 +322,7 @@ fn cut(sources: Vec<Source>, start_ns: i64, end_ns: i64) -> Result<(Vec<Track>, 
 }
 
 /// Writes `ftyp | mdat | moov` like a finished recording, with the tracks interleaved in chunks of about a second.
-fn write(f: &mut File, out: File, tracks: &[Track], kept: &[Vec<Item>], ticks: u64) -> Result<()> {
+fn write(f: &mut File, new: &[u8], out: File, tracks: &[Track], kept: &[Vec<Item>], ticks: u64) -> Result<()> {
     let mut chunks = Vec::new();
     for (t, (track, items)) in tracks.iter().zip(kept).enumerate() {
         let mut from = 0;
@@ -273,6 +353,12 @@ fn write(f: &mut File, out: File, tracks: &[Track], kept: &[Vec<Item>], ticks: u
                 let s = &items[i];
                 lanes[t].push(Sample { size: s.size, dur: s.dur, key: s.key });
                 i += 1;
+            }
+            if at >= NEW {
+                let at = (at - NEW) as usize;
+                o.write_all(&new[at..at + n as usize])?;
+                pos += n;
+                continue;
             }
             f.seek(SeekFrom::Start(at))?;
             if io::copy(&mut (&mut *f).take(n), &mut o)? != n {

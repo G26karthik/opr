@@ -1,6 +1,6 @@
 # Install and first start
 
-Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.1.1 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
+Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.2.0 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
@@ -11,7 +11,8 @@ Each release has a `SHA256SUMS` file. Check your download against it:
 Unzip the file and double-click `opr.exe`. There is no installer.
 
 The builds are not code-signed, so Windows shows "Windows protected your PC". Click **More info**, then
-**Run anyway**. The wording can differ between Windows versions. Windows on ARM builds (`-arm64`) were built but never run.
+**Run anyway**. The wording can differ between Windows versions. The Windows on ARM build (`-arm64`) starts and
+records on a hosted computer; nobody has tried it on a real one. OPR needs Windows 10 version 1903 or later, and was tested on Windows 11 only.
 
 ## macOS (Gatekeeper)
 
@@ -20,7 +21,7 @@ Open the `.dmg` and drag OPR into Applications. The builds are not notarised by 
 1. Open OPR once. macOS refuses to open it.
 2. Open **System Settings > Privacy & Security**, scroll down to the message about OPR, and click
    **Open Anyway**. The button stays available for about an hour after the first attempt.
-3. Enter your password. macOS asks again on the next start.
+3. Enter your password, start OPR again and confirm once more.
 
 Apple removed the older right-click > Open shortcut in macOS Sequoia, so use the settings page.
 If you are comfortable in Terminal, `xattr -dr com.apple.quarantine /Applications/OPR.app` does the same.
