@@ -1,0 +1,12 @@
+<!doctype html><title>Composers</title><style>body{font:16px system-ui;margin:40px;max-width:900px}textarea,#rich{display:block;width:800px;height:120px;border:1px solid #999;margin:12px 0;padding:8px}</style>
+<h1>A page where something is being written</h1>
+<file-box><textarea id="drop" placeholder="takes a dropped file, like GitHub"></textarea></file-box><div id="rich" contenteditable role="textbox">takes a pasted file, like chats</div><form id="f"><input id="subject"><input type="file" accept="video/*"></form><div id="nothing"><input id="plain"></div>
+<script>
+globalThis.got = [];
+const take = async (where, file) => { const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join(''), v = document.createElement('video'); v.src = URL.createObjectURL(file); const plays = await new Promise(r => { v.onloadeddata = () => r(v.videoWidth + ' x ' + v.videoHeight + ', ' + v.duration.toFixed(2) + ' s'); v.onerror = () => r('does not play'); }); got.push({ where, name: file.name, type: file.type, size: file.size, sha, plays }); };
+const b = document.querySelector('file-box');
+b.addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+b.addEventListener('drop', e => { if (![...e.dataTransfer.types].includes('Files')) return; e.preventDefault(); e.stopPropagation(); take('drop', e.dataTransfer.files[0]); });
+rich.addEventListener('paste', e => { const x = e.clipboardData.files[0]; if (x) { e.preventDefault(); take('paste', x); } });
+f.querySelector('[type=file]').addEventListener('change', e => take('field', e.target.files[0]));
+</script>

@@ -1,0 +1,13 @@
+<!doctype html><title>Shop</title><style>
+*{box-sizing:border-box}body{margin:0;font:18px/1.5 "Segoe UI",system-ui,sans-serif;color:#1d2a26;background:#f4f1ea}
+header{display:flex;align-items:center;gap:40px;padding:26px 60px;background:#1f4035;color:#f4f1ea;font-size:20px}header b{font:600 30px Georgia,serif}
+main{display:grid;grid-template-columns:1fr 520px;gap:60px;padding:56px 60px;max-width:1700px;margin:0 auto}h1{font:600 44px Georgia,serif;margin:0 0 26px}
+.item{display:grid;grid-template-columns:150px 1fr auto;gap:28px;align-items:center;padding:24px 0;border-top:1px solid #1d2a2622}.pot{height:150px;border-radius:12px;background:#dfe7dc;display:grid;place-content:center}
+.sum{background:#fff;border-radius:16px;padding:34px;align-self:start}.sum p{display:flex;justify-content:space-between;margin:0 0 14px}input{width:100%;font:inherit;padding:14px 16px;border:1px solid #1d2a2644;border-radius:10px;margin:8px 0 22px}
+button{width:100%;font:600 20px "Segoe UI",system-ui;padding:18px;border:0;border-radius:10px;background:#c8552d;color:#fff}.jump{transform:translate(38px,26px) rotate(1.5deg)}.err{color:#a63a16;margin:-12px 0 20px!important;font-size:16px}
+</style><header><b>Fern &amp; Clay</b><span>Plants</span><span>Pots</span><span>Care</span></header>
+<main><section><h1>Your basket</h1>
+<div class=item><div class=pot><svg width=90 height=110><path d="M20 70h50l-6 40H26z" fill="#c07a52"/><path d="M45 70C20 50 18 20 22 6c18 8 26 34 23 64zM45 70c25-20 27-46 24-60-18 8-27 32-24 60z" fill="#4f7a5d"/></svg></div><div><b>Rubber fig, small</b><br>Clay pot, 12 cm</div><b>24.00</b></div>
+<div class=item><div class=pot><svg width=90 height=110><path d="M16 60h58l-8 50H24z" fill="#8b9aa3"/><path d="M45 60C10 58 6 30 8 18c22 2 36 20 37 42zM45 60c4-30 20-44 38-46-2 24-14 42-38 46zM45 60c-8-24-4-44 2-56 10 14 10 36-2 56z" fill="#6b8f5e"/></svg></div><div><b>Peace lily</b><br>Glazed pot, 15 cm</div><b>31.50</b></div></section>
+<aside class=sum><p><span>Goods</span><b>55.50</b></p><p><span>Delivery</span><b>4.90</b></p><label>Coupon<input value="SPRING-26"></label><p class=err>This coupon has ended.</p><p style="font-size:24px"><span>Total</span><b>60.40</b></p><button class=jump>Pay now</button></aside></main>
+<script>let on=false;setInterval(()=>{on=!on;document.querySelector('button').classList.toggle('jump',on);document.querySelector('.err').style.visibility=on?'':'hidden'},1600)</script>

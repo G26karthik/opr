@@ -1,0 +1,25 @@
+<!doctype html><title>opr-scene</title><style>html,body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style><canvas id="c" width="1920" height="1080"></canvas>
+<script type="module">
+// A synthetic screen. Everything is drawn from the picture number, so a reference can be drawn again for comparison; the number stands in the
+// bottom left corner. Once a second a white square and a 1 kHz tone start together, for sound against picture. ?tone=0 leaves the sound out.
+import { mark, scenes } from './scenes.js';
+const q = new URL(location).searchParams, scene = scenes[q.get('s') ?? 'app'], x = c.getContext('2d'), a = new AudioContext(), t0 = a.currentTime + 0.5;
+const second = a.createBuffer(1, a.sampleRate, a.sampleRate), d = second.getChannelData(0);
+for (let i = 0; i < a.sampleRate * 0.1; i++) d[i] = 0.2 * Math.sin(i / a.sampleRate * 6283.2);
+const s = a.createBufferSource();
+s.buffer = second; s.loop = true;
+if (q.get('tone') !== '0') s.connect(a.destination);
+s.start(t0);
+let last = -1;
+(function draw() {
+  const o = a.getOutputTimestamp(), t = (o.contextTime || a.currentTime) - t0, i = Math.max(0, Math.floor(t * 30));
+  if (i !== last && (last < 0 || scene.changed(i) || Math.floor(i / 3) % 10 !== Math.floor(last / 3) % 10 && (i % 30 < 3 || i % 30 === 3) || q.get('all'))) {
+    scene.draw(x, i);
+    x.fillStyle = t > 0 && t % 1 < 0.1 ? '#fff' : '#000';
+    x.fillRect(0, 0, 80, 80);
+    mark(x, i);
+  }
+  last = i;
+  requestAnimationFrame(draw);
+})();
+</script>

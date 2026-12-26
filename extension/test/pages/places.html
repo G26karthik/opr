@@ -1,0 +1,43 @@
+<!doctype html><title>Places</title><style>body{font:16px system-ui;margin:30px}textarea,.ed{display:block;width:700px;height:120px;border:1px solid #999;margin:10px 0}dialog{width:740px}.zone{position:fixed;inset:0;background:#fffc}</style>
+<body>
+<script>
+// Every way in which a page may take a file, one at a time: places.html?<name>. Each is modelled on what a real product does.
+globalThis.got = [];
+const take = (where, f) => { if (f) got.push([where, f.name, f.type, f.size]); }, add = html => document.body.insertAdjacentHTML('beforeend', html), $ = s => document.querySelector(s);
+const over = e => { e.preventDefault(); };
+const drops = (e, where) => { e.addEventListener('dragover', over); e.addEventListener('drop', x => { x.preventDefault(); x.stopPropagation(); take(where, x.dataTransfer.files[0]); }); };
+const cases = {
+  // GitHub: the title has the cursor, the description takes the file.
+  title() { add('<form><input id=t><textarea id=d></textarea></form><textarea id=other style="height:400px"></textarea>'); drops($('#d'), 'description'); drops($('#other'), 'WRONG'); $('#t').focus(); },
+  // A page that stops every drop so that the browser does not open the file, and takes files by paste only.
+  stopper() { add('<div class=ed contenteditable id=e></div>'); addEventListener('dragover', over); addEventListener('drop', over); $('#e').addEventListener('paste', x => { const f = x.clipboardData.files[0]; if (f) { x.preventDefault(); take('paste', f); } }); $('#e').focus(); },
+  // Gmail: the drop zone appears over the message a moment after the drag has begun.
+  zone() { add('<div class=ed contenteditable id=e></div>'); addEventListener('dragenter', () => setTimeout(() => { if ($('.zone')) return; add('<div class=zone>Drop files here</div>'); drops($('.zone'), 'zone'); }, 30)); $('#e').focus(); },
+  // A welcome lies over everything, takes no file, but stops the drop and looks at it.
+  welcome() { add('<div class=ed contenteditable id=e></div><div class=zone id=w>Welcome!</div>'); drops($('#e'), 'editor'); $('#w').addEventListener('dragover', over); $('#w').addEventListener('drop', x => { x.preventDefault(); x.dataTransfer.files.length; }); $('#e').focus(); },
+  // Reads the list of items, as drop libraries do, and refuses text.
+  items() { add('<div id=z><textarea id=d></textarea></div>'); $('#z').addEventListener('dragover', x => { if ([...x.dataTransfer.items].some(i => i.kind === 'file')) x.preventDefault(); }); $('#z').addEventListener('drop', x => { x.preventDefault(); const i = x.dataTransfer.items[0]; take(i.webkitGetAsEntry() ? 'entry' : 'item', i.getAsFile()); }); $('#d').focus(); },
+  // An editor in a frame of the same site.
+  frame() { add('<iframe id=i style="width:700px;height:200px" srcdoc="<body contenteditable style=height:150px>"></iframe>'); $('#i').onload = () => { const d = $('#i').contentDocument; drops(d.body, 'frame'); d.body.focus(); $('#i').focus(); d.body.focus(); globalThis.ready = true; }; return true; },
+  // A component that hides its inside.
+  shadow() { add('<div id=h></div>'); const s = $('#h').attachShadow({ mode: 'open' }); s.innerHTML = '<textarea style="width:600px;height:100px"></textarea>'; drops(s.firstChild, 'shadow'); },
+  // Only a hidden field in a dialog; another one on the page is for pictures of the profile.
+  field() { add('<input type=file accept="image/*" id=avatar><input type=file id=csv><dialog open><textarea id=d></textarea><input type=file hidden id=f></dialog>'); for (const i of ['avatar', 'csv', 'f']) $('#' + i).onchange = x => take(i, x.target.files[0]); $('#d').focus(); },
+  // Nothing but a button that makes a field which is never part of the page.
+  button() { add('<textarea id=d></textarea><button id=b>Attach</button>'); $('#b').onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.onchange = () => take('button', i.files[0]); i.click(); }; $('#d').focus(); },
+  // A label over a hidden field that says nothing about what it takes.
+  label() { add('<textarea id=d></textarea><label id=b>Upload<input type=file hidden></label>'); $('label input').onchange = x => take('label', x.target.files[0]); $('#d').focus(); },
+  picker() { add('<textarea id=d></textarea><button id=b>Open</button>'); $('#b').onclick = async () => { const [h] = await showOpenFilePicker(); take('picker', await h.getFile()); }; $('#d').focus(); },
+  nothing() { add('<p>Only text.</p>'); },
+  // Two drafts are open; the one with the cursor takes no files.
+  drafts() { add('<div role=dialog><div class=ed contenteditable id=a></div></div><div role=dialog><div class=ed contenteditable id=b style="height:300px"></div></div>'); drops($('#b'), 'WRONG'); $('#a').focus(); },
+  // Two drafts are open and neither has the cursor.
+  two() { add('<div role=dialog><div class=ed contenteditable id=a></div></div><div role=dialog><div class=ed contenteditable id=b style="height:300px"></div></div>'); drops($('#a'), 'a'); drops($('#b'), 'b'); },
+  // Beside the text are two fields that could both be meant.
+  fields() { add('<form><textarea id=d></textarea><input type=file id=cv><input type=file id=proof><button type=button id=b>Attach</button></form>'); for (const i of ['cv', 'proof']) $('#' + i).onchange = x => take(i, x.target.files[0]); $('#b').onclick = () => $('#proof').click(); $('#d').focus(); },
+  // A chat in which the same text box serves every conversation.
+  chat() { add('<button id=other>Bob</button><div class=ed contenteditable id=e aria-label="Message to Alice"></div>'); drops($('#e'), 'chat'); $('#other').onclick = () => { $('#e').setAttribute('aria-label', 'Message to Bob'); }; $('#e').focus(); },
+};
+const waits = cases[location.search.slice(1)]();
+if (!waits) globalThis.ready = true;
+</script>
