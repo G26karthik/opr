@@ -57,5 +57,11 @@
       },
       "description": "Camera: bubble, full picture, hidden"
     }
-  }
+  },
+  "optional_permissions": [
+    "identity"
+  ],
+  "optional_host_permissions": [
+    "https://www.googleapis.com/*"
+  ]
 }

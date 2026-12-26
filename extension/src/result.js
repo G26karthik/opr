@@ -3,6 +3,7 @@ import { el, icon, size, time } from './lib/ui.js';
 import { fileName, removeCopy, removeTake, takeFile, updateTake } from './lib/library.js';
 import { aim, askBox, giveUp, insert, leave, lendToButton } from './lib/insert.js';
 import { removeLink, uploadFile } from './lib/upload.js';
+import { allowDrive, hasDrive, toDrive } from './lib/drive.js';
 import { say } from './lib/talk.js';
 import { here, keep, options, show, sizeChoice, target, tell } from './panel.js';
 
@@ -199,23 +200,24 @@ export function result(take, why) {
         el('div.pair', {}, el('button.pill', { onclick: () => yes() }, 'Upload'), el('button.pill', { onclick: () => no(null) }, 'Cancel'))));
       note.hidden = false;
     }).finally(() => { note.hidden = true; });
+    if (!options.server && !(await allowDrive())) throw null;
     keep({ agreed: [...(options.agreed ?? []), where] });
   };
-  const link = el('button', { hidden: !options.server, onclick: act(async () => {
-    const where = new URL(options.server.url).host, key = [range.start, range.end].join();
+  const link = el('button', { hidden: !options.server && !hasDrive, onclick: act(async () => {
+    const where = options.server ? new URL(options.server.url).host : 'your Google Drive', key = [range.start, range.end].join();
     if (shared?.key !== key) {
       await agreed(where, 'This uploads the recording to ' + where + '. Everybody who has the link can then watch it.');
       const file = await prepare(0);
       progress.hidden = false;
       progress.removeAttribute('value'); // how far it is, is not known
-      const url = await uploadFile(options.server, file, take.title).finally(() => { progress.hidden = true; });
+      const url = await (options.server ? uploadFile(options.server, file, take.title) : toDrive(file, share => { progress.value = share; })).finally(() => { progress.hidden = true; });
       shared = { key, url };
       take.links = [...(take.links ?? []), url];
       if (range.start < 0.01 && range.end > take.seconds - 0.01) take.link = url;
-      gone(new URL(url).host);
+      gone(options.server ? new URL(url).host : 'Google Drive');
     }
     await copy(shared.url);
-  }) }, icon('link'), 'Upload, copy link');
+  }) }, icon('link'), options.server ? 'Upload, copy link' : 'Upload to Drive');
   let sure;
   const bin = el('button.danger', { onclick: async () => { if (!sure) { sure = true; bin.lastChild.textContent = 'Really?'; setTimeout(() => { sure = false; bin.lastChild.textContent = 'Delete'; }, 3000); return; } for (const l of new Set([take.link, ...(take.links ?? [])])) if (l && options.server && l.startsWith(options.server.url)) await removeLink(options.server, l).catch(() => tell('The copy on your server could not be removed.')); await removeTake(take.id); show('home'); } }, icon('bin'), 'Delete');
   const buttons = [send, save, link, bin], chosen = sizeChoice(() => { note.hidden = true; drawWhere(); });
