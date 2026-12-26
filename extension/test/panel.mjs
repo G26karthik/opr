@@ -81,7 +81,7 @@ try {
   const all = await page.run('return got');
   check('the cut is sent without its start', Math.abs(parseFloat(all.at(-1).plays.split(', ')[1]) - (parseFloat(all[0].plays.split(', ')[1]) - 2)) < 0.05, all.at(-1));
   // A size that would blur text: OPR says so, and offers parts.
-  const small = Math.round(all[0].size * (process.env.SLOW ? 0.45 : 0.27)); // software cannot go as low as a graphics card
+  const small = Math.round(all[0].size * (process.env.SLOW && process.platform !== 'darwin' ? 0.45 : 0.27)); // software cannot go as low as a graphics card
   await p.run(`(await import('./panel.js')).options.target = ${small};`);
   await press('Put into');
   await until('no longer be readable', 20000);

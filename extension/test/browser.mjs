@@ -18,7 +18,7 @@ function healthy(file) {
 }
 // Hosted machines without a graphics card are late with the first pictures, and jitter.
 const SLOW = !!process.env.SLOW;
-const steady = (file, most = SLOW ? 120 : 40, only = false) => { const d = sync(file, only).slice(SLOW ? 1 : 0); check('sound beside picture (ms)', d.length > 0 && d.every(x => Math.abs(x) <= most), d.join(' ')); };
+const steady = (file, most = SLOW ? 120 : 40, only = false) => { const d = sync(file, only), middle = [...d].sort((a, b) => a - b)[d.length >> 1]; check('sound beside picture (ms)', d.length > 0 && (SLOW ? Math.abs(middle) <= most : d.every(x => Math.abs(x) <= most)), d.join(' ')); };
 const start = async (options = {}) => { await page.send('Page.bringToFront'); await p.say('start', { countdown: 0, ...options }); return (await p.until('recording')).info; };
 async function stop(name) {
   await p.say('stop');

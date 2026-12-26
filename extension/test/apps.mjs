@@ -53,13 +53,13 @@ const APPS = {
   },
   gitlab: {
     async start() {
-      docker('run', '-d', '--name', 'app', '--shm-size', '256m', '-p', '8080:8080', '-e', "GITLAB_OMNIBUS_CONFIG=external_url 'http://localhost:8080'; puma['worker_processes'] = 0; prometheus_monitoring['enable'] = false", '-e', 'GITLAB_ROOT_PASSWORD=' + SECRET, 'gitlab/gitlab-ce:latest');
-      await up('http://localhost:8080/users/sign_in', 14, r => r.status === 200);
-      const { access_token } = await json('http://localhost:8080/oauth/token', { grant_type: 'password', username: 'root', password: SECRET });
-      await json('http://localhost:8080/api/v4/projects', { name: 'project', initialize_with_readme: true }, { authorization: 'Bearer ' + access_token });
+      docker('run', '-d', '--name', 'app', '--shm-size', '256m', '-p', '8090:8090', '-e', "GITLAB_OMNIBUS_CONFIG=external_url 'http://localhost:8090'; puma['worker_processes'] = 0; prometheus_monitoring['enable'] = false", '-e', 'GITLAB_ROOT_PASSWORD=' + SECRET, 'gitlab/gitlab-ce:latest');
+      await up('http://localhost:8090/users/sign_in', 14, r => r.status === 200);
+      const { access_token } = await json('http://localhost:8090/oauth/token', { grant_type: 'password', username: 'root', password: SECRET });
+      await json('http://localhost:8090/api/v4/projects', { name: 'project', initialize_with_readme: true }, { authorization: 'Bearer ' + access_token });
     },
-    login: 'http://localhost:8080/users/sign_in', enter: page => fill(page, { '#user_login': 'root', '#user_password': SECRET }, 'button[type=submit]'),
-    page: 'http://localhost:8080/root/project/-/issues/new', ready: "document.querySelector('textarea, [contenteditable=true]')",
+    login: 'http://localhost:8090/users/sign_in', enter: page => fill(page, { '#user_login': 'root', '#user_password': SECRET }, 'button[type=submit]'),
+    page: 'http://localhost:8090/root/project/-/issues/new', ready: "document.querySelector('textarea, [contenteditable=true]')",
     done: "[...document.querySelectorAll('textarea')].some(t => /\\/uploads\\//.test(t.value)) || document.querySelector('[contenteditable=true] video')",
   },
   webmail: {
@@ -101,4 +101,4 @@ try {
   await picture(page, 'after');
   console.log((ok ? 'ok   ' : 'FAIL ') + NAME + ' took the recording by ' + how + ' in ' + (Date.now() - before) + ' ms; the cursor was in ' + focus);
   failed = !ok;
-} catch (e) { failed = true; console.log('FAIL ' + NAME + ' ' + e.stack); } finally { await b?.close(); s.close(); ext.remove(); process.exit(failed ? 1 : 0); }
+} catch (e) { failed = true; console.log('FAIL ' + NAME + ' ' + e.stack); spawnSync('docker', ['logs', '--tail', '40', 'app'], { stdio: 'inherit' }); } finally { await b?.close(); s.close(); ext.remove(); process.exit(failed ? 1 : 0); }

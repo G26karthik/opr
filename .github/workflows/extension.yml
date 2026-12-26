@@ -46,6 +46,9 @@ jobs:
       - name: The cases that lose recordings elsewhere
         if: "!cancelled()"
         run: node test/browser.mjs
+      - name: Cancel and record again
+        if: "!cancelled()"
+        run: node test/again.mjs
       - name: Every way into a page
         if: "!cancelled()"
         run: node test/insert.mjs
