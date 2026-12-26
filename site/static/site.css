@@ -39,9 +39,9 @@ nav { display: flex; gap: clamp(14px, 2.6vw, 34px); font-size: 17px; } nav a { t
 .floor p { width: calc(50% - 40px); }
 .stand .blocks { margin-bottom: -40px; position: relative; z-index: 1; }
 
-.film { background: #0b0d11; color: #eceae5; padding: 0; position: relative; }
-.film video { display: block; width: 100%; max-height: 92vh; aspect-ratio: 16 / 9; object-fit: contain; background: #0b0d11; }
-.film button { position: absolute; left: var(--side); bottom: clamp(18px, 4vw, 54px); font: 600 19px/1.2 "Instrument Sans", sans-serif; color: #15181d; background: #f1eee7; border: 0; border-radius: 34px; padding: 16px 28px 16px 22px; display: flex; gap: 12px; align-items: center; cursor: pointer; }
+.film { background: #0b0d11; color: #eceae5; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.film video { grid-area: 1 / 1; display: block; width: 100%; max-height: 92vh; aspect-ratio: 16 / 9; object-fit: contain; background: #0b0d11; }
+.film button { grid-area: 1 / 1; place-self: end start; margin: 0 var(--side) clamp(14px, 4vw, 54px); font: 600 19px/1.2 "Instrument Sans", sans-serif; color: #15181d; background: #f1eee7; border: 0; border-radius: 34px; padding: 16px 28px 16px 22px; display: flex; gap: 12px; align-items: center; cursor: pointer; }
 .film button:hover { background: #fff; } .film button svg { width: 18px; height: 18px; fill: var(--tally); } .film.on button { display: none; }
 .film details { padding: 14px var(--side) 18px; font-size: 15.5px; color: #b9bdc6; } .film details p { margin-top: 10px; max-width: 80ch; }
 
@@ -81,6 +81,6 @@ footer { background: var(--graphite); color: #c3c9d3; padding: 56px var(--side) 
   .stand, .step, .step:nth-child(odd), .two { grid-template-columns: minmax(0, 1fr); } .step video, .step:nth-child(odd) video { order: 0; max-width: 320px; } .pitch { padding-bottom: 18px; } .floor { padding-top: 46px; } .floor p { width: auto; } footer { grid-template-columns: 1fr 1fr; } footer div { grid-column: 1 / -1; }
 }
 @media (max-width: 560px) {
-  body { font-size: 17px; } header { padding-top: 16px; padding-bottom: 14px; } .brand { font-size: 21px; } nav { font-size: 15.5px; gap: 14px; } .button { width: 100%; align-items: center; } .hour { grid-template-columns: minmax(0, 1fr) 47%; gap: 16px; } .pair .below { display: none; } .pair .obs { flex: 2.1; } .hour .say { top: 9vh; } .hour .say p:not(.count) { font-size: 15.5px; } .hour .say .count { font-size: 44px; } .hour h2 { font-size: 34px; } .obs b, .obs p { left: 14px; right: 6px; } .obs b { font-size: 22px; } .obs p { font-size: 13.5px; } .obs p::before { left: -14px; width: 9px; } .pair { gap: 6px; } .ours b { font-size: 20px; } .files strong { width: 100%; }
+  body { font-size: 17px; } header { padding-top: 16px; padding-bottom: 14px; } .brand { font-size: 21px; } nav { font-size: 15.5px; gap: 14px; } .button { width: 100%; align-items: center; } .hour { grid-template-columns: minmax(0, 1fr) 47%; gap: 16px; } .pair .below { display: none; } .pair .obs { flex: 2.1; } .hour .say { top: 9vh; } .hour .say p:not(.count) { font-size: 15.5px; } .hour .say .count { font-size: 44px; } .hour h2 { font-size: 34px; } .obs b, .obs p { left: 14px; right: 6px; } .obs b { font-size: 22px; } .obs p { font-size: 13.5px; } .obs p::before { left: -14px; width: 9px; } .pair { gap: 6px; } .ours b { font-size: 20px; } .files strong { width: 100%; } .film button { font-size: 16.5px; padding: 14px 20px 14px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
