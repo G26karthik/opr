@@ -10,7 +10,8 @@ crates/engine   capture, composition, encoding, MP4; no UI
   camera/       shape masks, cropping, borders -> one premultiplied sprite
   soft/         CPU-only path: NV12 canvas, dirty rectangles, sprite blending
   audio.rs      mixer on the media timeline: gaps, drift, limiter
-  mp4/          crash-tolerant hybrid MP4 writer and recovery
+  voice.rs      optional levelling of the voice at the microphone
+  mp4/          crash-tolerant hybrid MP4 writer, recovery, and cuts at any frame
   preview.rs    the floating camera bubble; its window is in platform/
   platform/     one module per OS, all with the same functions
 crates/app      user interface, settings

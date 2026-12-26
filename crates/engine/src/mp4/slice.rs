@@ -5,15 +5,23 @@
 use super::sps::{self, BitWriter, Bits, Coding, escape, unescape};
 
 /// No slice header here is longer, in bytes with those that prevent a start code.
-const HEADER: usize = 256;
+pub(super) const HEADER: usize = 256;
 
 pub(super) struct Stream {
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
     pub coding: Coding,
     pub pps_id: u32,
     /// Whether slices state the order of a second field (they never have one here).
     pub bottom: bool,
     /// Whether P slices have to state that they use one reference, because the default is another number.
     pub state_refs: bool,
+    /// Whether slices state what the deblocking filter does. If not, it runs, which changes nothing at quantiser 0.
+    pub deblocking: bool,
+    /// pic_init_qp_minus26
+    pub qp: i32,
+    /// Whether blocks say which transform they use (transform_8x8_mode_flag).
+    pub large: bool,
 }
 
 /// A slice header, without what these streams never have.
@@ -79,17 +87,33 @@ impl Stream {
         let refs = r.ue()?;
         r.ue()?;
         let weighted = r.u(3)? >> 2 == 1; // with weighted_bipred_idc, which is for B slices
-        for _ in 0..3 {
-            r.se()?; // quantisers
-        }
+        let qp = r.se()?;
+        r.se()?;
+        let blue = r.se()?;
         let deblocking = r.u(1)? == 1;
         r.u(1)?; // constrained_intra_pred_flag
         let redundant = r.u(1)? == 1;
-        (cabac && groups == 0 && !weighted && deblocking && !redundant).then_some(Self {
+        let last = rbsp.iter().rposition(|&b| b != 0)?;
+        let (mut large, mut red) = (false, blue);
+        if r.pos < last * 8 + 7 - rbsp[last].trailing_zeros() as usize {
+            large = r.u(1)? == 1;
+            if r.u(1)? == 1 {
+                return None; // scaling matrices
+            }
+            red = r.se()?;
+        }
+        let usual = cabac && groups == 0 && !weighted && !redundant;
+        // A colour that is coarser than the brightness could not be stored exactly (`exact`).
+        (usual && blue.max(red) <= 0).then_some(Self {
+            sps: sps.to_vec(),
+            pps: pps.to_vec(),
             coding,
             pps_id,
             bottom,
             state_refs: refs != 0,
+            deblocking,
+            qp,
+            large,
         })
     }
 
@@ -163,9 +187,11 @@ impl Stream {
             h.cabac = r.ue()?;
         }
         h.qp = r.se()?;
-        h.deblock.0 = r.ue()?;
-        if h.deblock.0 != 1 {
-            (h.deblock.1, h.deblock.2) = (r.se()?, r.se()?);
+        if self.deblocking {
+            h.deblock.0 = r.ue()?;
+            if h.deblock.0 != 1 {
+                (h.deblock.1, h.deblock.2) = (r.se()?, r.se()?);
+            }
         }
         Some((h, r.pos.div_ceil(8)))
     }
@@ -220,10 +246,12 @@ impl Stream {
             w.ue(h.cabac);
         }
         w.se(h.qp);
-        w.ue(h.deblock.0);
-        if h.deblock.0 != 1 {
-            w.se(h.deblock.1);
-            w.se(h.deblock.2);
+        if self.deblocking {
+            w.ue(h.deblock.0);
+            if h.deblock.0 != 1 {
+                w.se(h.deblock.1);
+                w.se(h.deblock.2);
+            }
         }
         while !w.bits.is_multiple_of(8) {
             w.put(1, 1); // cabac_alignment_one_bit
@@ -251,7 +279,7 @@ impl Stream {
 }
 
 /// The NAL units of a sample with 4-byte lengths.
-fn nals(mut sample: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(super) fn nals(mut sample: &[u8]) -> impl Iterator<Item = &[u8]> {
     std::iter::from_fn(move || {
         let (n, rest) = sample.split_first_chunk::<4>()?;
         let (nal, rest) = rest.split_at_checked(u32::from_be_bytes(*n) as usize)?;
@@ -261,20 +289,30 @@ fn nals(mut sample: &[u8]) -> impl Iterator<Item = &[u8]> {
     .filter(|n| !n.is_empty())
 }
 
-fn sized(units: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn sized(units: &[Vec<u8>]) -> Vec<u8> {
     units.iter().flat_map(|u| (u.len() as u32).to_be_bytes().into_iter().chain(u.iter().copied())).collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn stream(order_bits: Option<usize>) -> Stream {
-        let coding = Coding { number_bits: 4, order_bits, refs: 4 };
-        Stream { coding, pps_id: 0, bottom: false, state_refs: false }
+    pub fn stream(order_bits: Option<usize>) -> Stream {
+        let coding = Coding { number_bits: 4, order_bits, refs: 4, blocks: (4, 3) };
+        Stream {
+            sps: vec![],
+            pps: vec![],
+            coding,
+            pps_id: 0,
+            bottom: false,
+            state_refs: false,
+            deblocking: true,
+            qp: 0,
+            large: false,
+        }
     }
 
-    fn nal(s: &Stream, h: &Header, kind: u8, data: &[u8]) -> Vec<u8> {
+    pub fn nal(s: &Stream, h: &Header, kind: u8, data: &[u8]) -> Vec<u8> {
         let mut w = s.write(h, kind >> 5 != 0);
         w.bytes.extend_from_slice(data);
         [&[kind], &escape(&w.bytes)[..]].concat()

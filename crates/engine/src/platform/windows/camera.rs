@@ -33,6 +33,10 @@ pub fn cameras() -> Result<Vec<Device>> {
 /// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped; only the camera
 /// opened first comes back.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
+    #[cfg(test)]
+    if !crate::platform::real_devices() {
+        return Err(Error::DeviceLost("camera"));
+    }
     let shared = Arc::new(Latest::default());
     let (stop, stopped) = mpsc::channel();
     let (first, opened) = mpsc::sync_channel(1);

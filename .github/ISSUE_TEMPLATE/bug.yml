@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: OPR version and download file
-      placeholder: 1.1.1, OPR-1.1.1-windows-x64.zip
+      placeholder: 1.2.0, OPR-1.2.0-windows-x64.zip
     validations:
       required: true
   - type: input

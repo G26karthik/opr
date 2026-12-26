@@ -334,7 +334,7 @@ fn every_view_renders() {
         let typing = Rc::new(std::cell::Cell::new(false));
         let heard = typing.clone();
         st.on_capturing(move |on| heard.set(on));
-        st.set_settings_scroll(-1440.0);
+        st.set_settings_scroll(-1504.0);
         render(main.window(), &adapter, (440, 1100), 1.0, ground);
         click(331.0, 371.0);
         render(main.window(), &adapter, (440, 1100), 1.0, ground);
@@ -368,6 +368,53 @@ fn every_view_renders() {
         shoot("saved-copied", 1.0);
         st.set_copied(false);
         shoot("saved-200", 2.0);
+        // Cutting: the handles, the fields and what is asked for all say the same.
+        st.set_trimmable(true);
+        st.set_length(80.0);
+        let (asked, saved) = (Rc::new(std::cell::Cell::new(-1.0)), Rc::new(std::cell::RefCell::new(None)));
+        let (ask, save_cut) = (asked.clone(), saved.clone());
+        st.on_cut_at(move |at| ask.set(at));
+        st.on_clock(|s| crate::app::written(s).into());
+        st.on_seconds(|text, empty| crate::app::typed_seconds(&text, empty));
+        st.on_trim(move |from, to| *save_cut.borrow_mut() = Some((from.to_string(), to.to_string())));
+        st.set_cutting(true);
+        shoot("cut-open", 1.0);
+        fits("cutting");
+        st.set_cut_note(crate::app::ONLY_AT_POINTS.into());
+        shoot("cut-only-at-points", 1.0);
+        fits("cutting what can only be cut at certain points");
+        st.set_cut_note("".into());
+        let drag = |from: f32, to: f32| {
+            let at = |x| slint::LogicalPosition::new(x, 385.0);
+            let button = slint::platform::PointerEventButton::Left;
+            let send = |e| {
+                main.window().dispatch_event(e);
+                slint::platform::update_timers_and_animations();
+                render(main.window(), &adapter, (440, 1100), 1.0, ground);
+            };
+            send(slint::platform::WindowEvent::PointerMoved { position: at(from) });
+            send(slint::platform::WindowEvent::PointerPressed { position: at(from), button });
+            for i in 1..=8 {
+                send(slint::platform::WindowEvent::PointerMoved { position: at(from + (to - from) * i as f32 / 8.0) });
+            }
+            send(slint::platform::WindowEvent::PointerReleased { position: at(to), button });
+        };
+        // 368 px stand for 80 s: 92 px to the right is a start at 20 s, 46 px to the left an end at 70 s.
+        drag(28.0, 120.0);
+        assert!((asked.get() - 20.0).abs() < 0.3, "the picture at the new start is asked for: {}", asked.get());
+        drag(412.0, 366.0);
+        assert!((asked.get() - 70.0).abs() < 0.3, "and the one at the new end: {}", asked.get());
+        st.set_still(st.get_stage());
+        shoot("cut", 1.0);
+        shoot("cut-125", 1.25);
+        let save_at = main.get_content_height() - 40.0;
+        click(320.0, save_at);
+        let (from, to) = saved.borrow().clone().expect("Save the cut saves it");
+        assert!(from.starts_with("0:20.") || from.starts_with("0:19."), "{from}");
+        assert!(to.starts_with("1:10.") || to.starts_with("1:09."), "{to}");
+        click(120.0, save_at);
+        assert!(!st.get_cutting(), "Cancel leaves it");
+        st.set_still(Default::default());
         st.set_file_name("Recording of the whole afternoon lecture, second half, with questions and answers".into());
         st.set_recovered(true);
         st.set_result_note("The recording continues in 2 files because the graphics driver was reset.".into());

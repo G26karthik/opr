@@ -1,0 +1,130 @@
+# Compares this version, the published one and OBS Studio on a hosted Windows computer. It has no camera, no microphone
+# and no graphics chip, so everybody renders and encodes on four processor threads: these numbers say nothing about a
+# computer with a hardware encoder. Start it by hand, or with the label "compare" on a pull request.
+# With the number of a release run it checks that run's Windows x64 package instead: a program that can open a camera is
+# driven by a script only where there is none. The same run says what that package, OBS Studio, ShareX and Cap cost before they
+# record: size on disk, time until the first window, memory while they wait.
+name: Comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Number of a release run whose Windows x64 package to check instead
+        default: ''
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    if: inputs.packages == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
+    runs-on: windows-latest
+    timeout-minutes: 200
+    env:
+      CARGO_TARGET_DIR: D:\target
+      CARGO_INCREMENTAL: 0
+      LIVE_WORK: D:\live
+      LIVE_RESULTS: D:\results
+      LIVE_OLD_OPR: D:\old\opr.exe
+      FFMPEG: C:\ProgramData\chocolatey\bin\ffmpeg.exe
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This version and the benchmark, as released
+        run: |
+          cargo build --release --locked -p opr
+          cargo build --release --locked --manifest-path crates/bench/Cargo.toml
+      - name: The published version, OBS Studio and ffmpeg
+        run: |
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          gh release download --repo ${{ github.repository }} --pattern '*windows-x64.zip' --dir D:\dl
+          gh release download --repo obsproject/obs-studio --pattern '*-Windows-x64.zip' --dir D:\dl-obs
+          Get-ChildItem D:\dl, D:\dl-obs | ForEach-Object { "$($_.Name) $((Get-FileHash $_).Hash)" }
+          Expand-Archive (Get-Item D:\dl\*.zip) D:\dl\opr
+          New-Item -ItemType Directory D:\old | Out-Null
+          Copy-Item (Get-ChildItem D:\dl\opr -Recurse -Filter opr.exe) D:\old\opr.exe
+          Expand-Archive (Get-Item D:\dl-obs\*.zip) D:\live\obs
+          New-Item D:\live\obs\portable_mode.txt | Out-Null
+      - name: A display of 1920 x 1080
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 3
+          Get-CimInstance Win32_VideoController | Format-List Name, CurrentHorizontalResolution, CurrentVerticalResolution
+      - name: Record the same scenes with each
+        run: >
+          python crates/bench/scripts/live.py run --recorders app,app-old,obs-x264,obs-default
+          --scenes staticdoc,codetyping,browserscroll,desktop --seconds 20 --reps 3 --budget-min 90
+      # Above, one version always follows OBS and the other always follows a version of OPR. Here they take turns.
+      - name: This version and the published one alone
+        run: >
+          $env:LIVE_RESULTS = 'D:\results\pair';
+          python crates/bench/scripts/live.py run --recorders app,app-old
+          --scenes staticdoc,codetyping,desktop --seconds 20 --reps 8 --budget-min 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: comparison
+          path: D:\results
+
+  package:
+    if: inputs.packages != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: D:\target
+      LIVE_WORK: D:\live
+      LIVE_RESULTS: D:\results
+      LIVE_OLD_OPR: D:\opr\opr.exe
+      FFMPEG: C:\ProgramData\chocolatey\bin\ffmpeg.exe
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ inputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The package
+        run: |
+          gh run download $env:RUN --name dist-x86_64-pc-windows-msvc --dir D:\dl
+          Get-ChildItem D:\dl | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_).Hash.ToLower())" }
+          Expand-Archive (Get-Item D:\dl\*.zip) D:\package
+          Get-ChildItem D:\package -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length)" }
+          New-Item -ItemType Directory D:\opr | Out-Null
+          Copy-Item (Get-ChildItem D:\package -Recurse -Filter opr.exe) D:\opr\opr.exe
+          "version $((Get-Item D:\opr\opr.exe).VersionInfo.ProductVersion), signature $((Get-AuthenticodeSignature D:\opr\opr.exe).Status)"
+      - name: The benchmark and ffmpeg
+        run: |
+          cargo build --release --locked --manifest-path crates/bench/Cargo.toml
+          choco install ffmpeg -y --no-progress | Select-Object -Last 3
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Record with it
+        run: |
+          python crates/bench/scripts/live.py run --recorders app-old --scenes staticdoc,desktop --seconds 10 --reps 2 --budget-min 10
+          python -c "import csv; r = list(csv.DictReader(open(r'D:\results\live_raw.csv', encoding='utf-8'))); print([(x['id'], x['status'], x['video_frames'], x['ssim_edge_t']) for x in r]); assert len(r) == 4 and all(x['status'] == 'ok' for x in r)"
+      - name: What it costs before it records, beside OBS Studio, ShareX and Cap
+        run: |
+          gh release download --repo obsproject/obs-studio --pattern '*-Windows-x64.zip' --dir D:\dl-other
+          gh release download --repo ShareX/ShareX --pattern '*-portable-x64.zip' --dir D:\dl-other
+          Invoke-WebRequest https://cap.so/download/windows -OutFile D:\dl-other\cap-setup.exe
+          Get-ChildItem D:\dl-other | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_).Hash.ToLower()) $($_.VersionInfo.ProductVersion)" }
+          Expand-Archive (Get-Item D:\dl-other\OBS*.zip) D:\live\obs -Force
+          Expand-Archive (Get-Item D:\dl-other\ShareX*.zip) D:\sharex
+          Start-Process D:\dl-other\cap-setup.exe /S -Wait
+          $cap = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter 'Cap*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup' } | Sort-Object Length -Descending | Select-Object -First 1
+          "cap: $($cap.FullName) $($cap.VersionInfo.ProductVersion)"
+          $share = Get-ChildItem D:\sharex -Recurse -Filter ShareX.exe | Select-Object -First 1
+          New-Item D:\live\obs\portable_mode.txt -Force | Out-Null
+          New-Item -ItemType Directory D:\obs-out -Force | Out-Null
+          Push-Location crates/bench/scripts
+          python -c "from live_obs import Obs; from pathlib import Path; Obs('default', r'D:\live', tray=False).prepare(Path(r'D:\obs-out'), 30)"
+          python footprint.py D:\results\footprint.csv "OPR=$((Get-ChildItem D:\package -Recurse -Filter opr.exe).DirectoryName)|opr.exe|" "OBS=D:\live\obs|bin\64bit\obs64.exe|--multi --disable-shutdown-check --disable-updater --disable-missing-files-check --profile default --collection livebench" "ShareX=$($share.DirectoryName)|ShareX.exe|" "Cap=$($cap.DirectoryName)|$($cap.Name)|"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: package-check
+          path: D:\results

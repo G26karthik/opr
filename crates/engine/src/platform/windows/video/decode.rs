@@ -2,10 +2,13 @@
 //! reader and the decoders that ship with Windows.
 
 use super::{super::MediaFoundation, device::fail};
-use crate::{Error, Result, audio, frame::Nv12};
-use std::path::Path;
+use crate::{Error, Result, audio, frame::Nv12, mp4::Each, platform::windows::pack};
+use std::{mem::ManuallyDrop, path::Path};
 use windows::{
-    Win32::Media::MediaFoundation::*,
+    Win32::{
+        Media::MediaFoundation::*,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+    },
     core::{HSTRING, Interface},
 };
 
@@ -139,5 +142,141 @@ impl Sound {
             buffer.Unlock().map_err(&err)?;
         }
         Ok(true)
+    }
+}
+
+/// Decodes Annex B access units, the first a key frame with its parameter sets, to the pictures of one stream, all of
+/// `size`, bit for bit what the standard says.
+pub(crate) fn pictures(stream: &[Vec<u8>], size: (u32, u32), each: Each) -> Result<()> {
+    let err = fail("Decoding video");
+    super::init_com();
+    let _startup = MediaFoundation::start(MFSTARTUP_LITE).map_err(&err)?;
+    let mft: IMFTransform =
+        unsafe { CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER) }.map_err(&err)?;
+    unsafe {
+        // Not MF_LOW_LATENCY: it decodes one frame at a time and takes twice as long. The drain below brings the last ones.
+        if let Ok(attributes) = mft.GetAttributes() {
+            let _ = attributes.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, DECODER_THREADS);
+        }
+        let input = MFCreateMediaType().map_err(&err)?;
+        input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(&err)?;
+        input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(&err)?;
+        input.SetUINT64(&MF_MT_FRAME_SIZE, pack(size.0, size.1)).map_err(&err)?;
+        mft.SetInputType(0, &input, 0).map_err(&err)?;
+    }
+    let mut output = Output::new(&mft, size)?;
+    let mut count = 0;
+    for (i, unit) in stream.iter().enumerate() {
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(unit.len() as u32).map_err(&err)?;
+            let mut to = std::ptr::null_mut();
+            buffer.Lock(&mut to, None, None).map_err(&err)?;
+            std::ptr::copy_nonoverlapping(unit.as_ptr(), to, unit.len());
+            buffer.Unlock().map_err(&err)?;
+            buffer.SetCurrentLength(unit.len() as u32).map_err(&err)?;
+            let sample = MFCreateSample().map_err(&err)?;
+            sample.AddBuffer(&buffer).map_err(&err)?;
+            sample.SetSampleTime(i as i64).map_err(&err)?;
+            mft.ProcessInput(0, &sample, 0).map_err(&err)?;
+        }
+        output.drain(&mft, &mut count, each)?;
+    }
+    unsafe { mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }.map_err(&err)?;
+    output.drain(&mft, &mut count, each)?;
+    if count != stream.len() {
+        return Err(Error::platform("Decoding video", "the decoder lost frames"));
+    }
+    Ok(())
+}
+
+/// The NV12 layout the decoder writes, and the buffer for it where the decoder brings none.
+struct Output {
+    /// The size of the buffer to bring, where the decoder brings none.
+    needs: Option<u32>,
+    stride: usize,
+    /// Luma rows before the chroma plane: the height rounded up to the coded size.
+    rows: usize,
+    picture: Nv12,
+}
+
+impl Output {
+    fn new(mft: &IMFTransform, size: (u32, u32)) -> Result<Self> {
+        let err = fail("Decoding video");
+        let kind = unsafe {
+            let mut i = 0;
+            loop {
+                let kind = mft.GetOutputAvailableType(0, i).map_err(&err)?;
+                if kind.GetGUID(&MF_MT_SUBTYPE).map_err(&err)? == MFVideoFormat_NV12 {
+                    mft.SetOutputType(0, &kind, 0).map_err(&err)?;
+                    break kind;
+                }
+                i += 1;
+            }
+        };
+        let frame = unsafe { kind.GetUINT64(&MF_MT_FRAME_SIZE) }.map_err(&err)?;
+        let (w, rows) = ((frame >> 32) as usize, frame as u32 as usize);
+        let stride = unsafe { kind.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(w, |s| s as usize);
+        let info = unsafe { mft.GetOutputStreamInfo(0) }.map_err(&err)?;
+        let provided = MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0;
+        let needs = (info.dwFlags & provided as u32 == 0).then_some(info.cbSize);
+        Ok(Self { needs, stride, rows, picture: Nv12::new(size.0, size.1) })
+    }
+
+    /// Hands every picture that is ready to `each`.
+    fn drain(&mut self, mft: &IMFTransform, count: &mut usize, each: Each) -> Result<()> {
+        let err = fail("Decoding video");
+        loop {
+            // A new buffer each time: the decoder refuses one it has filled before.
+            let sample = self.needs.map(|size| unsafe {
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&MFCreateMemoryBuffer(size)?)?;
+                windows::core::Result::Ok(sample)
+            });
+            let sample = sample.transpose().map_err(&err)?;
+            let mut data = [MFT_OUTPUT_DATA_BUFFER { pSample: ManuallyDrop::new(sample), ..Default::default() }];
+            let mut status = 0;
+            let result = unsafe { mft.ProcessOutput(0, &mut data, &mut status) };
+            let [MFT_OUTPUT_DATA_BUFFER { pSample, pEvents, .. }] = data;
+            let sample = ManuallyDrop::into_inner(pSample);
+            drop(ManuallyDrop::into_inner(pEvents));
+            match result {
+                Ok(()) => {}
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    let size = (self.picture.w, self.picture.h);
+                    *self = Self::new(mft, size)?;
+                    continue;
+                }
+                Err(e) => return Err(err(e)),
+            }
+            let sample = sample.ok_or_else(|| Error::platform("Decoding video", "no picture came out"))?;
+            self.read(&sample)?;
+            each(*count, &self.picture)?;
+            *count += 1;
+        }
+    }
+
+    fn read(&mut self, sample: &IMFSample) -> Result<()> {
+        let err = fail("Decoding video");
+        let (w, h) = (self.picture.w as usize, self.picture.h as usize);
+        unsafe {
+            let buffer = sample.ConvertToContiguousBuffer().map_err(&err)?;
+            let (mut bytes, mut len) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut bytes, None, Some(&mut len)).map_err(&err)?;
+            let whole = w <= self.stride && h <= self.rows && len as usize >= self.stride * (self.rows * 3 / 2);
+            if whole {
+                let from = std::slice::from_raw_parts(bytes, len as usize);
+                // Rows of the luma plane, then of the chroma plane below it.
+                let lines = (0..h).chain(self.rows..self.rows + h / 2);
+                for (to, line) in self.picture.data.chunks_exact_mut(w).zip(lines) {
+                    to.copy_from_slice(&from[line * self.stride..][..w]);
+                }
+            }
+            buffer.Unlock().map_err(&err)?;
+            if !whole {
+                return Err(Error::platform("Decoding video", "the picture has an unexpected layout"));
+            }
+        }
+        Ok(())
     }
 }

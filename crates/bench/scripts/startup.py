@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import file_sha256, git_rev, identity, script_version
+from liveproc import require_test_devices
 
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -131,6 +132,7 @@ def ping(hwnd, timeout=3000):
 
 
 def start(exe, cfg):
+    require_test_devices(exe)
     cfg.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, OPR_CONFIG_DIR=str(cfg))
     t0 = now()

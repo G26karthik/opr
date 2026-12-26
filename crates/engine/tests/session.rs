@@ -224,7 +224,7 @@ fn close(a: f64, b: f64, tolerance: f64) -> bool {
 }
 
 /// Sends the time of every picture to the test.
-struct Timed(Replay, mpsc::Sender<i64>);
+struct Timed(Replay, mpsc::Sender<i64>, Duration);
 
 impl VideoPath for Timed {
     fn update(&mut self) -> Result<Option<Change>> {
@@ -233,6 +233,7 @@ impl VideoPath for Timed {
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {
         let _ = self.1.send(pts);
+        sleep(self.2);
         self.0.encode(layers, pts, hint, sink)
     }
 
@@ -356,7 +357,8 @@ fn a_still_screen_is_looked_at_once_per_frame() {
 fn the_first_frame_after_a_pause_keeps_the_frame_interval() {
     let (sent, frames) = mpsc::channel();
     let sent = Mutex::new(Some(sent));
-    let video: OpenVideo = Box::new(move || Ok(Box::new(Timed(replay(), sent.lock().unwrap().take().unwrap()))));
+    let video: OpenVideo =
+        Box::new(move || Ok(Box::new(Timed(replay(), sent.lock().unwrap().take().unwrap(), Duration::ZERO))));
     let recorder = Recorder::start(config(&output("resume"), video)).unwrap();
     let next = || frames.recv_timeout(Duration::from_secs(10)).unwrap();
     let step = 1_000_000_000 / 30;
@@ -377,6 +379,28 @@ fn the_first_frame_after_a_pause_keeps_the_frame_interval() {
     }
     recorder.stop().unwrap();
     assert!(joins.iter().all(|&gap| gap >= step), "{joins:?}");
+}
+
+/// The same for a pause that begins and ends while a frame is encoded, so that the recorder never looks during it.
+#[test]
+fn a_pause_that_passes_unseen_keeps_the_frame_interval_too() {
+    let (sent, frames) = mpsc::channel();
+    let sent = Mutex::new(Some(sent));
+    let slow = Duration::from_millis(40);
+    let video: OpenVideo = Box::new(move || Ok(Box::new(Timed(replay(), sent.lock().unwrap().take().unwrap(), slow))));
+    let recorder = Recorder::start(config(&output("unseen"), video)).unwrap();
+    let next = || frames.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut joins = Vec::new();
+    for _ in 0..5 {
+        next();
+        let last = next();
+        recorder.pause();
+        sleep(Duration::from_millis(25));
+        recorder.resume();
+        joins.push(next() - last);
+    }
+    recorder.stop().unwrap();
+    assert!(joins.iter().all(|&gap| gap >= 1_000_000_000 / 30), "{joins:?}");
 }
 
 #[test]

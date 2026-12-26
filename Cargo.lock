@@ -3628,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "opr"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "dirs",
  "embed-resource",
@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "opr-engine"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
