@@ -90,8 +90,9 @@ Leave the others empty; what people show or say in a recording counts as website
 
 ## Privacy page
 
-The desktop release replaces the whole website on 28 December at 09:00 in India, so a page added earlier would vanish. The page waits as a draft pull request for the branch `dev`
-and goes online with the website's own script, once the release is out.
+The desktop release replaces the whole website on 28 December at 09:00 in India, so a page added earlier would vanish. The page is in the branch
+`extension-privacy-page` (draft pull request for `dev`). `sh store/publish-privacy.sh <checkout of that branch>` adds this one file to the live website. It refuses until 1.2.0 and
+its website are out, and never overwrites. The pull request has to be merged as well: the next complete build of the website would drop the page otherwise.
 
 ## Checklist
 
