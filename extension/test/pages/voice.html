@@ -1,0 +1,6 @@
+<!doctype html><title>opr-scene</title><h1>Voice</h1><canvas id="c" width="300" height="40"></canvas><script type="module">
+// Plays the synthetic speech in a loop; the picture changes a little so that recorders have something to record.
+const a = new AudioContext({ sampleRate: 48000 }), b = await a.decodeAudioData(await (await fetch('/out/speech.wav')).arrayBuffer()), s = a.createBufferSource();
+s.buffer = b; s.loop = true; s.connect(a.destination); s.start();
+let i = 0; setInterval(() => { const x = c.getContext('2d'); x.clearRect(0, 0, 300, 40); x.fillText(String(i++), 10, 20); }, 200);
+</script>

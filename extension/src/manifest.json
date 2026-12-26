@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "OPR: screen recorder",
+  "short_name": "OPR",
+  "version": "2.0.0",
+  "description": "Record a tab, a window or the screen, and put the small MP4 straight into the page you are writing on. No account, no cloud.",
+  "minimum_chrome_version": "130",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "OPR",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html?side"
+  },
+  "permissions": [
+    "offscreen",
+    "sidePanel",
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      }
+    },
+    "pause": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Pause or go on recording"
+    }
+  }
+}

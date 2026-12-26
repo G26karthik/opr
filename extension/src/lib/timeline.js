@@ -1,0 +1,50 @@
+// Times are microseconds. "Arrival time" is this thread's performance clock; "media time" is the position in the recording.
+
+/** Maps arrival time to media time; pauses take no media time. */
+export class Timeline {
+  spans = [];
+  start(now) { this.spans.push({ from: now, to: Infinity, base: this.length(now) }); }
+  stop(now) { if (this.running) this.spans.at(-1).to = now; }
+  get running() { return this.spans.at(-1)?.to === Infinity; }
+  /** Media time of an arrival time, or null when nothing was being recorded then. */
+  at(time) {
+    const s = this.spans.findLast(s => time >= s.from);
+    return s && time <= s.to ? s.base + time - s.from : null;
+  }
+  length(now) {
+    const s = this.spans.at(-1);
+    return s ? s.base + Math.max(0, Math.min(now, s.to) - s.from) : 0;
+  }
+}
+
+/** Differences beyond this come from another clock, not from a delay. */
+const FOREIGN = 5e5;
+
+/**
+ * Chrome stamps pictures and sound with different clocks. Each stream is placed on the arrival clock by its smallest delay.
+ * Seen in Chrome 159: the first sound packet of some takes carried the clock of the page, the rest that of the worker, so the first
+ * second decides by its median which stamps belong together.
+ */
+export function clockOffset(pairs) {
+  const delays = pairs.map(([stamp, arrival]) => arrival - stamp).sort((a, b) => a - b), middle = delays[delays.length >> 1];
+  return delays.find(d => d >= middle - FOREIGN);
+}
+
+/** Follows the offset of a running stream: the smallest delay of the last 10 to 20 seconds, so that a drifting clock is followed too. */
+export class StreamClock {
+  constructor(offset, now) { this.old = this.young = offset; this.turn = now + 1e7; this.strange = []; }
+  /** When a packet stamped `stamp` would have arrived without any extra delay. */
+  place(stamp, arrival) {
+    const delay = arrival - stamp;
+    if (Math.abs(delay - Math.min(this.old, this.young)) > FOREIGN) {
+      // A single foreign stamp is replaced by the arrival; when they stay, the stream has changed its clock.
+      this.strange.push([stamp, arrival]);
+      if (this.strange.length >= 20) { this.old = this.young = clockOffset(this.strange); this.strange = []; return stamp + this.old; }
+      return arrival;
+    }
+    this.strange = [];
+    if (arrival > this.turn) { this.old = this.young; this.young = delay; this.turn = arrival + 1e7; }
+    this.young = Math.min(this.young, delay);
+    return stamp + Math.min(this.old, this.young);
+  }
+}
