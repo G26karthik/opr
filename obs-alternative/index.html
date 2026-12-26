@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A lighter alternative to OBS Studio, if you only want to record</title>
+<meta name="description" content="OBS Studio is built for streaming. If you just want a screen recording with your voice, here is when OPR is the better fit, when OBS is, and what we measured.">
+<link rel="canonical" href="https://g26karthik.github.io/opr/obs-alternative/">
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../img/icon-180.png">
+<link rel="preload" href="../fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../site.css">
+<meta name="theme-color" content="#e4e8ee">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OPR">
+<meta property="og:title" content="A lighter alternative to OBS Studio, if you only want to record">
+<meta property="og:description" content="OBS Studio is built for streaming. If you just want a screen recording with your voice, here is when OPR is the better fit, when OBS is, and what we measured.">
+<meta property="og:url" content="https://g26karthik.github.io/opr/obs-alternative/">
+<meta property="og:image" content="https://g26karthik.github.io/opr/img/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "A lighter alternative to OBS Studio, if you only want to record", "description": "OBS Studio is built for streaming. If you just want a screen recording with your voice, here is when OPR is the better fit, when OBS is, and what we measured.", "url": "https://g26karthik.github.io/opr/obs-alternative/", "image": "https://g26karthik.github.io/opr/img/card.jpg"}</script>
+<script src="../site.js" defer></script>
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<a class="brand" href="../"><img src="../img/logo.svg" alt="" width="34" height="34">OPR</a>
+<nav aria-label="Main">
+<a href="../compare/">Compare</a>
+<a href="../help/">Help</a>
+<a href="../privacy/">Privacy</a>
+<a href="https://github.com/G26karthik/opr">GitHub</a>
+</nav>
+</header>
+<main id="main">
+
+<article class="text">
+<h1>OPR or OBS Studio?</h1>
+<p>OBS Studio is one of the best pieces of free software there is. It's also a television studio. If you came here because you wanted to record your screen for five minutes and ended up reading about scenes, sources and bitrates, OPR was made for that afternoon.</p>
+<h2>Take OBS if</h2>
+<ul><li>you stream to Twitch or YouTube,</li><li>you switch between scenes, or mix several cameras and images,</li><li>you need filters, plugins or virtual cameras.</li></ul>
+<p>OPR does none of that, and won't.</p>
+<h2>Take OPR if</h2>
+<ul><li>you want to pick a window, press one button and get a file,</li><li>your computer is already busy with what you're showing,</li><li>you record long, mostly quiet things: lectures, code, documents, meetings you're allowed to record,</li><li>you want to cut the start and the end without a second program.</li></ul>
+<h2>The difference in numbers</h2>
+<p>One Windows laptop, the same scenes, 1080p at 30 frames a second, sound on but nobody speaking (speech adds 96 to 128 kbit/s to OPR's files; OBS writes its sound at a constant rate either way):</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Measurements"><table>
+<thead><tr><td></td><th scope="col">OPR</th><th scope="col">OBS, constant quality</th><th scope="col">OBS, as installed</th></tr></thead>
+<tbody>
+<tr><th scope="row">Typing code</th><td><b>66 kbit/s</b></td><td>157 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Slides</th><td><b>257 kbit/s</b></td><td>326 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Scrolling a page</th><td><b>1,469 kbit/s</b></td><td>2,080 kbit/s</td><td>6,012 kbit/s</td></tr>
+<tr><th scope="row">Processor, one thread</th><td><b>4 to 7 %</b></td><td>21 to 27 %</td><td>17 to 22 %</td></tr>
+<tr><th scope="row">Memory</th><td><b>111 to 120 MB</b>, later about 145 MB</td><td>283 to 286 MB</td><td>501 to 508 MB</td></tr>
+<tr><th scope="row">First picture after pressing record</th><td>0.17 s</td><td><b>0.07 s</b></td><td><b>0.07 s</b></td></tr>
+</tbody></table></div>
+<p>OBS as installed also gave the sharpest picture in five of six scenes, though on documents and code the difference is small. OPR's column is the build of 13 December 2026. All tables, and the scenes where OPR is the softer one, are on the <a href="https://github.com/G26karthik/opr/blob/main/docs/BENCHMARKS.md">benchmark page</a>.</p>
+<h2>If you stay with OBS</h2>
+<p>One setting helps a lot with file size. In Settings, Output, switch the output mode to Advanced, open Recording and change the rate control from a fixed bitrate to constant quality (CQP or CRF). Values around 20 to 24 are a good start. Your lecture recordings will shrink to a fraction.</p>
+<p><a class="button" href="../#download">Get OPR<small>4.1 MB for Windows, also for macOS and Linux</small></a></p>
+</article>
+
+</main>
+<footer>
+<div>
+<p><strong>OPR</strong> is free software under the MIT or Apache 2.0 licence, whichever you prefer.</p>
+<p>This site sets no cookies and counts nobody. It is hosted by GitHub, which <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages">logs visitors' IP addresses</a> for security.</p>
+</div>
+<ul>
+<li><a href="../#download">Download</a></li>
+<li><a href="https://github.com/G26karthik/opr/releases">All versions</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CHANGELOG.md">What changed</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/KNOWN-LIMITATIONS.md">Known limitations</a></li>
+</ul>
+<ul>
+<li><a href="../obs-alternative/">OPR or OBS Studio?</a></li>
+<li><a href="../loom-alternative/">OPR or Loom?</a></li>
+<li><a href="../guides/record-one-window/">Record one window only</a></li>
+<li><a href="../guides/muffled-voice/">When your voice sounds muffled</a></li>
+</ul>
+<ul>
+<li><a href="https://github.com/G26karthik/opr/issues/new/choose">Report a problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/security/advisories/new">Report a security problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CONTRIBUTING.md">Contribute</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
+</ul>
+</footer>
+</body>
+</html>

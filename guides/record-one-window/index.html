@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to record only one window on Windows, macOS and Linux</title>
+<meta name="description" content="Keep mail, chats and notifications out of a screen recording. How to record a single window with OPR, OBS Studio or the tools your system already has, and what each one really captures.">
+<link rel="canonical" href="https://g26karthik.github.io/opr/guides/record-one-window/">
+<link rel="icon" href="../../img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../../img/icon-180.png">
+<link rel="preload" href="../../fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../site.css">
+<meta name="theme-color" content="#e4e8ee">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OPR">
+<meta property="og:title" content="How to record only one window on Windows, macOS and Linux">
+<meta property="og:description" content="Keep mail, chats and notifications out of a screen recording. How to record a single window with OPR, OBS Studio or the tools your system already has, and what each one really captures.">
+<meta property="og:url" content="https://g26karthik.github.io/opr/guides/record-one-window/">
+<meta property="og:image" content="https://g26karthik.github.io/opr/img/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "How to record only one window on Windows, macOS and Linux", "description": "Keep mail, chats and notifications out of a screen recording. How to record a single window with OPR, OBS Studio or the tools your system already has, and what each one really captures.", "url": "https://g26karthik.github.io/opr/guides/record-one-window/", "image": "https://g26karthik.github.io/opr/img/card.jpg"}</script>
+<script src="../../site.js" defer></script>
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<a class="brand" href="../../"><img src="../../img/logo.svg" alt="" width="34" height="34">OPR</a>
+<nav aria-label="Main">
+<a href="../../compare/">Compare</a>
+<a href="../../help/">Help</a>
+<a href="../../privacy/">Privacy</a>
+<a href="https://github.com/G26karthik/opr">GitHub</a>
+</nav>
+</header>
+<main id="main">
+
+<article class="text">
+<h1>Record one window and nothing else</h1>
+<p>You're showing somebody a spreadsheet, and in the middle of it a message slides in from a person who should not be in this video. Recording a window instead of the screen prevents that, but programs mean different things by it.</p>
+<h2>Two things that sound the same</h2>
+<p>Some tools record the <em>place on the screen</em> where the window is. Whatever moves in front of it ends up in the video. Others ask the system for the <em>picture of the window</em>. Then you can put anything on top, or work in another window, and the recording doesn't notice.</p>
+<p>A quick test for any program: start recording a window, drag your file manager across it, stop, and look.</p>
+<h2>With OPR</h2>
+<ol><li>Click <b>Window</b>. OPR shows a picture of every open window.</li><li>Click the one you want.</li><li>Press the red button, or Ctrl+Alt+R.</li></ol>
+<p>OPR takes the picture of the window, so popups in front of it stay out. Two things to know. Menus, tooltips and dialogs are often small windows of their own, and then they're missing from the picture too. If you need them, record the area. And on Wayland OPR can't show you the windows: your desktop asks which one to share.</p>
+<h2>With OBS Studio</h2>
+<p>Add a <b>Window Capture</b> source instead of Display Capture. On Windows, choose the capture method "Windows 10 (1903 and up)" if the picture stays black. If the window is smaller than your canvas, right-click the source and pick Transform, Fit to screen.</p>
+<h2>With what you already have</h2>
+<ul><li><b>Windows:</b> the <a href="https://support.microsoft.com/en-us/windows/use-snipping-tool-to-capture-screenshots-00246869-1843-655f-f220-97299b865f6b">Snipping Tool</a> (Win+Shift+R) records a rectangle that you draw. Notifications that appear inside it are recorded.</li><li><b>macOS:</b> <a href="https://support.apple.com/en-us/102618">Shift+Command+5</a> records the screen or a part of it. Since macOS 26 it can also record one selected window.</li><li><b>GNOME:</b> the <a href="https://help.gnome.org/users/gnome-help/stable/screen-shot-record.html">screenshot tool</a> has a recording mode for the screen or an area.</li></ul>
+<h2>Whatever you use</h2>
+<p>Turn on do not disturb first. It takes a second and also stops the sound of a notification, which no window setting can keep out.</p>
+<p><a class="button" href="../../#download">Get OPR<small>Free, 4.1 MB for Windows</small></a></p>
+</article>
+
+</main>
+<footer>
+<div>
+<p><strong>OPR</strong> is free software under the MIT or Apache 2.0 licence, whichever you prefer.</p>
+<p>This site sets no cookies and counts nobody. It is hosted by GitHub, which <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages">logs visitors' IP addresses</a> for security.</p>
+</div>
+<ul>
+<li><a href="../../#download">Download</a></li>
+<li><a href="https://github.com/G26karthik/opr/releases">All versions</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CHANGELOG.md">What changed</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/KNOWN-LIMITATIONS.md">Known limitations</a></li>
+</ul>
+<ul>
+<li><a href="../../obs-alternative/">OPR or OBS Studio?</a></li>
+<li><a href="../../loom-alternative/">OPR or Loom?</a></li>
+<li><a href="../../guides/record-one-window/">Record one window only</a></li>
+<li><a href="../../guides/muffled-voice/">When your voice sounds muffled</a></li>
+</ul>
+<ul>
+<li><a href="https://github.com/G26karthik/opr/issues/new/choose">Report a problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/security/advisories/new">Report a security problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CONTRIBUTING.md">Contribute</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
+</ul>
+</footer>
+</body>
+</html>

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Installing OPR, first start and troubleshooting</title>
+<meta name="description" content="How to install OPR on Windows, macOS and Linux, get past the first warning, find your recordings, and fix the usual problems with sound, camera and black screens.">
+<link rel="canonical" href="https://g26karthik.github.io/opr/help/">
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../img/icon-180.png">
+<link rel="preload" href="../fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../site.css">
+<meta name="theme-color" content="#e4e8ee">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OPR">
+<meta property="og:title" content="Installing OPR, first start and troubleshooting">
+<meta property="og:description" content="How to install OPR on Windows, macOS and Linux, get past the first warning, find your recordings, and fix the usual problems with sound, camera and black screens.">
+<meta property="og:url" content="https://g26karthik.github.io/opr/help/">
+<meta property="og:image" content="https://g26karthik.github.io/opr/img/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Installing OPR, first start and troubleshooting", "description": "How to install OPR on Windows, macOS and Linux, get past the first warning, find your recordings, and fix the usual problems with sound, camera and black screens.", "url": "https://g26karthik.github.io/opr/help/", "image": "https://g26karthik.github.io/opr/img/card.jpg"}</script>
+<script src="../site.js" defer></script>
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<a class="brand" href="../"><img src="../img/logo.svg" alt="" width="34" height="34">OPR</a>
+<nav aria-label="Main">
+<a href="../compare/">Compare</a>
+<a href="../help/">Help</a>
+<a href="../privacy/">Privacy</a>
+<a href="https://github.com/G26karthik/opr">GitHub</a>
+</nav>
+</header>
+<main id="main">
+
+<article class="text">
+<h1>Help</h1>
+<p>Most questions are about the first start. If yours isn't here, <a href="https://github.com/G26karthik/opr/issues/new/choose">open an issue</a>. You don't need to know anything about programming to do that.</p>
+<h2>Getting it running</h2>
+<h3>Windows</h3>
+<p>Unzip the file and double-click <code>opr.exe</code>. There is no installer. To remove OPR, delete the file, and the folder <code>%APPDATA%\OPR</code> if you want your settings gone too. Windows shows "Windows protected your PC" the first time. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+<h3>macOS</h3>
+<p>Open the disk image and drag OPR into Applications. The first start fails on purpose, because Apple hasn't checked the file. Go to <b>System Settings</b>, <b>Privacy &amp; Security</b>, scroll to the message about OPR and click <b>Open Anyway</b>. The button is there for about an hour after the failed start. Then allow <b>Screen Recording</b>. After each new version macOS asks for that again.</p>
+<h3>Linux</h3>
+<p><code>chmod +x OPR-*.AppImage</code>, then start it. No FUSE? <code>./OPR-*.AppImage --appimage-extract-and-run</code> works too. OPR may offer to download Cisco's OpenH264 library once: it needs it to record on a computer without a video encoder, and to cut at the exact frame.</p>
+<h2>Using it</h2>
+<h3>Where are my recordings?</h3>
+<p>In the <code>OPR</code> folder inside your Videos folder. The folder button in OPR opens it, and Settings can change it.</p>
+<h3>Which shortcuts are there?</h3>
+<ul><li>Start and stop: Ctrl+Alt+R</li><li>Pause: Ctrl+Alt+P</li><li>Camera on or off: Ctrl+Alt+C</li><li>Save the last 30 seconds, once you've turned that on: Ctrl+Alt+S</li></ul>
+<p>On a Mac it's Control and Option instead of Ctrl and Alt. All of them can be changed. On Wayland you have to allow them in Settings first, and your desktop has to support that. Nobody has tried it on a real Wayland computer yet, so tell us.</p>
+<h3>Can I send the file as it is?</h3>
+<p>Yes. It's an MP4 with H.264 video, which practically everything plays. On Windows, the page after a recording can also make a copy of at most 10, 25 or 50 MB, for a chat or a mail with a size limit. Recordings made on Linux carry Opus sound; if a website refuses one, that is why.</p>
+<h2>When something is off</h2>
+<h3>My voice sounds thin, or quiet words are missing</h3>
+<p>Your laptop is probably filtering it before OPR gets it. That's common enough to have <a href="../guides/muffled-voice/">its own page</a>, with the switch that fixes it.</p>
+<h3>Nobody can hear me</h3>
+<p>The microphone is off until you turn it on, so check that the button says "Mic on" and that its level moves when you speak. The list next to it picks the microphone.</p>
+<h3>The computer's own sound is in it and I don't want that</h3>
+<p>Turn off "Sound on". It is on at first.</p>
+<h3>The recording is black</h3>
+<p>Films and streaming services protect their windows from being recorded, and OPR doesn't get around that. On a Mac, check that Screen Recording is allowed for OPR.</p>
+<h3>OPR, or the computer, stopped in the middle</h3>
+<p>Start OPR again before you touch the file. It repairs what was cut off and shows it to you.</p>
+<h3>Is there an update?</h3>
+<p>OPR doesn't look for one, because that would mean contacting a server. Watch the <a href="https://github.com/G26karthik/opr/releases">releases on GitHub</a>, or come back here now and then. Settings, About tells you which version you have; this site has 1.2.0.</p>
+</article>
+
+</main>
+<footer>
+<div>
+<p><strong>OPR</strong> is free software under the MIT or Apache 2.0 licence, whichever you prefer.</p>
+<p>This site sets no cookies and counts nobody. It is hosted by GitHub, which <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages">logs visitors' IP addresses</a> for security.</p>
+</div>
+<ul>
+<li><a href="../#download">Download</a></li>
+<li><a href="https://github.com/G26karthik/opr/releases">All versions</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CHANGELOG.md">What changed</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/KNOWN-LIMITATIONS.md">Known limitations</a></li>
+</ul>
+<ul>
+<li><a href="../obs-alternative/">OPR or OBS Studio?</a></li>
+<li><a href="../loom-alternative/">OPR or Loom?</a></li>
+<li><a href="../guides/record-one-window/">Record one window only</a></li>
+<li><a href="../guides/muffled-voice/">When your voice sounds muffled</a></li>
+</ul>
+<ul>
+<li><a href="https://github.com/G26karthik/opr/issues/new/choose">Report a problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/security/advisories/new">Report a security problem</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/CONTRIBUTING.md">Contribute</a></li>
+<li><a href="https://github.com/G26karthik/opr/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
+</ul>
+</footer>
+</body>
+</html>
