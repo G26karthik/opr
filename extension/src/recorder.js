@@ -101,9 +101,13 @@ async function openMicrophone() {
   return readable(s.getAudioTracks()[0]);
 }
 
+let webcam;
 async function openCamera() {
+  // One that has stopped sending would hand its silence on to a second opening.
+  webcam?.getTracks().forEach(t => t.stop());
   const s = await navigator.mediaDevices.getUserMedia({ video: { ...exact(options.camera), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
   streams.push(s);
+  webcam = s;
   return readable(s.getVideoTracks()[0]);
 }
 

@@ -13,6 +13,7 @@ const now = () => performance.now() * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late packets
 const LOW_SPACE = 100e6;
+const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost
 const GLIDE = 280e3; // how long the camera takes from the corner to the full picture
 
 /** Stands for the screen when only the camera is recorded, which then covers it. */
@@ -110,6 +111,7 @@ class Recording {
     this.delay.camera = Infinity;
     if (!stream) { this.camera?.close(); this.camera = this.moving = this.at = null; this.fresh.layout = true; return; }
     const reader = this.cameraReader = stream.getReader();
+    this.cameraAlive = now();
     (async () => {
       for (;;) {
         const { value, done } = await reader.read().catch(() => ({ done: true }));
@@ -117,6 +119,7 @@ class Recording {
         if (reader !== this.cameraReader) { value.close(); break; }
         this.camera?.close();
         this.camera = value;
+        this.cameraAlive = now();
         this.cameraShot = this.taken(value, 'camera');
         this.fresh.camera = true;
         this.wake();
@@ -126,11 +129,11 @@ class Recording {
     })();
   }
 
-  /** Encodes the newest pictures when the scheduler wants one. */
-  wake() {
+  /** Encodes the newest pictures when the scheduler wants one; `urgent` does not wait for pictures that are still in the encoder. */
+  wake(urgent = false) {
     if (!this.writer || !this.timeline.running) return;
     const time = now(), at = this.timeline.length(time), wait = this.scheduler.rest(at), box = this.camera && this.box(time);
-    if (wait > 0 || this.encoder.busy) {
+    if (!urgent && (wait > 0 || this.encoder.busy)) {
       this.timer ??= setTimeout(() => { this.timer = null; this.wake(); }, Math.max(4, wait / 1000));
       return;
     }
@@ -163,10 +166,11 @@ class Recording {
 
   /** Dragging moves the camera at once; from the corner to the full picture it glides. */
   arrange(layout) {
-    if (layout.mode !== this.layout.mode && this.at && layout.mode !== 'hidden') this.moving = { from: this.at, began: now() };
+    const other = layout.mode !== this.layout.mode;
+    if (other && this.at && layout.mode !== 'hidden') this.moving = { from: this.at, began: now() };
     this.layout = layout;
     this.fresh.layout = true;
-    this.wake();
+    this.wake(other); // whoever hides the camera wants it gone now
   }
 
   /** A small picture of the screen for the panel, without the camera: that one the panel shows itself. */
@@ -244,6 +248,8 @@ class Recording {
   pulse() {
     this.beats = (this.beats ?? 0) + 1;
     this.wake();
+    // A camera may be open and send nothing, for example when another program holds it. It is opened again.
+    if (this.cameraReader && now() - this.cameraAlive > NO_PICTURE) { this.setCamera(null); postMessage({ type: 'lost', name: 'camera' }); }
     this.encoder.watch();
     this.mix(this.timeline.length(now()) - SOUND_LAG);
     if (this.beats % 10 === 0) this.save();

@@ -75,6 +75,15 @@ const cases = {
     check('full, hidden and back in the corner', JSON.stringify(seen) === JSON.stringify([{ corner: true, far: true }, { corner: false, far: false }, { corner: true, far: false }]), { at, seen });
     healthy(file);
   },
+  // The camera is open but sends nothing, as when another program holds it.
+  async silentCamera() {
+    await p.recorder.run("const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); let first = true; navigator.mediaDevices.getUserMedia = async c => { if (!c.video || !first) return g(c); first = false; const s = document.createElement('canvas').captureStream(0); return s; };");
+    const info = await start({ camera: 'default', layout: { x: 0.9, y: 0.8, size: 0.3, shape: 'square', mirror: false } });
+    await sleep(8000);
+    const { file } = await stop('silent-camera'), X = Math.round(info.w * 0.9), Y = Math.round(info.h * 0.8), c = pixel(file, X, Y - 60, 7);
+    check('it is opened again', c[1] > c[0] + 40, c);
+    healthy(file);
+  },
   async onlyCamera() {
     const info = await start({ source: 'camera', camera: 'default', mic: 'default' });
     await sleep(3000);
