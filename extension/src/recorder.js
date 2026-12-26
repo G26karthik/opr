@@ -114,6 +114,20 @@ const openScreen = ([width, height] = LARGEST[options.look] ?? [1920, 1200]) => 
   systemAudio: 'include', windowAudio: 'system', surfaceSwitching: 'include', selfBrowserSurface: 'exclude', monitorTypeSurfaces: 'include',
 });
 
+/**
+ * Until the recording begins, Chrome is asked for one more picture again and again: a new copy of the track gets one at once. A page at rest
+ * sends a single picture, often 70 ms late, and the worker would take that for the normal delay and put the sound beside the wrong picture.
+ */
+async function keepFresh(track, mine) {
+  while (mine === run && track.readyState === 'live' && !running()) {
+    const copy = track.clone(), reader = readable(copy).getReader();
+    reader.read().then(({ value }) => value?.close(), () => {});
+    await new Promise(r => setTimeout(r, 60));
+    reader.cancel().catch(() => {});
+    copy.stop();
+  }
+}
+
 const orders = {
   hello() { say('panel', { type: 'state', state }); },
 
@@ -136,6 +150,7 @@ const orders = {
       const video = readable(picture);
       const { id, title, fps, look, layout, share, target } = options, surface = picture.getSettings().displaySurface;
       worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, known: fastest[surface] }, video, sound: !!(sound || mic) }, [video]);
+      keepFresh(picture, mine);
       for (const [name, stream] of [['tab', sound && readable(sound)], ['mic', mic]]) if (stream) worker.postMessage({ type: 'sound', name, stream }, [stream]);
       if (camera) worker.postMessage({ type: 'camera', stream: camera }, [camera]);
       set({ phase: 'countdown', surface, hasMic: !!mic, hasCamera: !!camera, missing: missing.length ? 'Recording without ' + missing.join(' and ') : null });

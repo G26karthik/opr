@@ -1,0 +1,58 @@
+# The browser extension in real browsers on hosted Windows, Mac and Linux machines. Everything recorded is synthetic.
+name: Extension
+
+on:
+  pull_request:
+    paths: ['extension/**', '.github/workflows/extension.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ffmpeg
+        run: |
+          case "$RUNNER_OS" in
+            Windows) choco install ffmpeg -y --no-progress ;;
+            macOS) brew install -q ffmpeg ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg ;;
+          esac
+      - run: node --version && npm test
+      - name: What this browser can encode
+        if: "!cancelled()"
+        run: node test/ways.mjs
+      - name: The cases that lose recordings elsewhere
+        if: "!cancelled()"
+        run: node test/browser.mjs
+      - name: The panel
+        if: "!cancelled()"
+        run: node test/panel.mjs
+      - name: The toolbar button
+        if: "!cancelled()"
+        run: node test/button.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: "!cancelled()"
+        with:
+          name: extension-${{ runner.os }}
+          path: extension/test/out
+          retention-days: 7

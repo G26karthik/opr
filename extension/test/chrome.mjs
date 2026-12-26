@@ -9,7 +9,10 @@ import path from 'node:path';
 export const here = import.meta.dirname;
 export const out = path.join(here, 'out');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
-const EXE = process.env.BROWSER ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const windows = process.platform === 'win32';
+export const NOWHERE = windows ? 'NUL' : '/dev/null';
+const EXE = process.env.BROWSER ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
+const end = p => { try { if (windows) execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-p.pid, 'SIGKILL'); } catch {} };
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.mp4': 'video/mp4' };
 
 /** Serves the test pages; whatever is sent to /save/<name> lands in out/. */
@@ -34,9 +37,9 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
     '--disable-sync', '--disable-audio-output', '--use-fake-device-for-media-stream', '--disable-background-networking', '--disable-component-update', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--autoplay-policy=no-user-gesture-required', pick,
     // The separate capture process loses the fake camera in headless Chrome.
-    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    '--disable-features=VideoCaptureServiceProcess,MediaFoundationD3D11VideoCapture', '--window-size=1920,1167', ...args, 'about:blank'], { detached: !windows, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   // A test that hangs must not leave a browser behind.
-  const alarm = setTimeout(() => { console.log('Error: the test hung and was stopped'); execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); process.exit(1); }, 1000 * (process.env.LIMIT ?? 240));
+  const alarm = setTimeout(() => { console.log('Error: the test hung and was stopped'); end(p); process.exit(1); }, 1000 * (process.env.LIMIT ?? 240));
   let id = 0, rest = Buffer.alloc(0);
   const waiting = new Map(), hear = new Set();
   p.stdio[3].on('error', () => {});
@@ -97,7 +100,7 @@ export async function browser({ ext = path.join(here, '../src'), profile = fs.mk
     }),
     pid: p.pid, profile, extension, send, targets, attach, find, open, cpu,
     url: name => 'chrome-extension://' + extension + '/' + name,
-    kill: async () => { clearTimeout(alarm); try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} await sleep(1500); },
+    kill: async () => { clearTimeout(alarm); end(p); await sleep(1500); },
     close: async ({ keep } = {}) => {
       clearTimeout(alarm);
       const gone = new Promise(r => p.on('exit', r));

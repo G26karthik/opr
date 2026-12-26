@@ -89,6 +89,15 @@ test('the first sound packets may carry a foreign clock', () => {
   assert.equal(c.place(8111000, 8171000), 8171000);
 });
 
+test('a foreign clock that is only a little ahead does not shift the sound', () => {
+  // The page is 70 ms older than the worker, and stamps the first packet: that looks like a delay 70 ms shorter than possible.
+  const rows = [[1070000, 1021000], ...Array.from({ length: 90 }, (_, i) => [1010000 + i * 1e4, 1031000 + i * 1e4 + i % 3 * 1000])];
+  const offset = clockOffset(rows), c = new StreamClock(offset, rows.at(-1)[1]);
+  assert.equal(offset, 21000);
+  assert.equal(c.place(...rows[0]), rows[0][1]);
+  assert.equal(c.place(2000000, 2023000), 2021000);
+});
+
 test('a stream that changes its clock is followed', () => {
   const c = new StreamClock(0, 0);
   let at;
