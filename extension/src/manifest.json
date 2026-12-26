@@ -43,7 +43,7 @@
       "suggested_key": {
         "default": "Alt+Shift+P"
       },
-      "description": "Pause or go on recording"
+      "description": "Pause or resume recording"
     },
     "mute": {
       "suggested_key": {
