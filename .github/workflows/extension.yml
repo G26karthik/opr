@@ -43,6 +43,10 @@ jobs:
       - name: What this browser can encode
         if: "!cancelled()"
         run: node test/ways.mjs
+      # The virtual graphics card of hosted Macs has an encoder that says nothing for twelve seconds and holds up the camera meanwhile.
+      - name: The camera on a Mac without its virtual encoder
+        if: runner.os == 'macOS' && !cancelled()
+        run: FLAGS=--disable-accelerated-video-encode node test/browser.mjs camera modes silentCamera onlyCamera
       - name: The cases that lose recordings elsewhere
         if: "!cancelled()"
         run: node test/browser.mjs

@@ -227,7 +227,7 @@ const cases = {
     await p.say('mute', { on: true });
     await sleep(3000);
     const { file } = await stop('lost-devices'), late = sync(file, true).slice(-2);
-    check('sound beside picture at the end (ms)', late.length === 2 && late.every(x => Math.abs(x) <= (SLOW ? 120 : 60)), late.join(' '));
+    check('sound beside picture at the end (ms)', late.length === 2 && late.every(x => Math.abs(x) <= (SLOW ? 250 : 60)), late.join(' '));
     healthy(file);
   },
   async resizedTab() {

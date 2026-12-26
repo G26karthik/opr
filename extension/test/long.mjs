@@ -32,8 +32,10 @@ try {
   await p.until('saving').catch(() => {});
   const { take } = await p.until('idle'), f = await p.save(take.id, 'long.mp4', s);
   console.log('stopped', JSON.stringify({ ...take, id: undefined }), JSON.stringify(describe(f)));
-  const late = sync(f), part = Math.max(1, Math.floor(late.length / 6));
-  console.log('sound late by, median of six stretches (ms):', Array.from({ length: 6 }, (_, i) => late.slice(i * part, (i + 1) * part).sort((x, y) => x - y)[part >> 1]).join(' '));
+  const late = sync(f, true), part = Math.max(1, Math.floor(late.length / 6));
+  // The voice sometimes speaks just before the tone and is taken for it, at any distance. The true offset is the one that comes again and again.
+  const often = l => l.map(x => [l.filter(y => Math.abs(y - x) <= 5).length, x]).sort((a, b) => b[0] - a[0])[0];
+  console.log('sound late by, most frequent in six stretches (how often, ms):', Array.from({ length: 6 }, (_, i) => often(late.slice(i * part, (i + 1) * part)).join(' x ')).join(', '));
   for (const target of [10e6, 5e6]) {
     const r = await p.page.run(`const w = new Worker('editor.js', { type: 'module' }); w.postMessage(${JSON.stringify({ id: take.id, to: 'x-fit', target })}); const r = await new Promise(r => { w.onmessage = e => { if (!('share' in e.data)) r(e.data); }; w.onerror = e => r({ error: e.message }); }); w.terminate(); return r;`);
     console.log('into ' + target / 1e6 + ' MB:', JSON.stringify(r.made ?? r));
