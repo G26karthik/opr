@@ -21,7 +21,10 @@ try {
   console.log('recorded', JSON.stringify(describe(full)));
   const edit = (to, options) => p.page.run(`const w = new Worker('editor.js', { type: 'module' }); w.postMessage(${JSON.stringify({ id: take.id, to, ...options })}); const r = await new Promise(r => { w.onmessage = e => { if (!('share' in e.data)) r(e.data); }; w.onerror = e => r({ error: e.message }); }); w.terminate(); return r;`);
   const original = numbers(full);
-  for (const [start, end] of [[0, 5.5], [3.21, 17.77], [12.5, 13.4], [0.4, 1e9]]) {
+  // Times come rounded to 0.1 ms: when a picture begins that close to a cut, nobody can say from here on which side it lies. Then 1 ms later.
+  const clear = t => { while (original.some(x => Math.abs(x.at - t) < 0.0003)) t += 0.001; return t; };
+  for (const [from, to] of [[0, 5.5], [3.21, 17.77], [12.5, 13.4], [0.4, 1e9]]) {
+    const start = from && clear(from), end = clear(to);
     const r = await edit('cut', { start, end });
     if (r.error) { check('cut ' + start, false, r); continue; }
     const f = await p.save('cut', `cut-${start}.mp4`, s), n = numbers(f), wanted = original.filter((x, i) => (original[i + 1]?.at ?? 1e9) > start + 0.0001 && x.at < end - 0.0001);
