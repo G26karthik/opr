@@ -6,7 +6,7 @@ import { removeLink } from './lib/upload.js';
 
 const SILENT = 0.004; // about -48 dBFS
 const NO_SIGHT = 'The camera sends no picture yet. Recording without it until it does.';
-const SIGHT = 12000; // how long the first picture of a camera is waited for; it is opened again meanwhile
+const SIGHT = 20000; // how long the first picture of a camera is waited for, opened again meanwhile: an encoder that hangs can hold it up for as long
 let state = { phase: 'idle' };
 let worker, streams = [], options, starting, uploads = 0, run = 0;
 let avoid = []; // encoders that did not work on this computer
