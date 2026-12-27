@@ -9,7 +9,7 @@
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
 - Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
-- X11: a window is recorded alone, without the menus, dialogs and tooltips that are windows of their own. Record the display or an area to have them. It needs the COMPOSITE extension, which every current X server has.
+- A window is recorded alone, without the menus, dialogs and tooltips that are windows of their own (tested on X11, expected on Windows). Record the display or an area to have them. On X11 it needs the COMPOSITE extension, which every current X server has.
 - After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
 - A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
 - Window picker: on macOS the cards show the first letter of the application in place of its icon. A window that is minimised, does not answer or refuses pictures has no picture, on X11 neither has any window without a compositing manager (current desktops have one). Wayland keeps the desktop's own dialog.
@@ -20,7 +20,7 @@
 - Linux sound is Opus (system libopus; without it the recording has no sound). Tested 2026-12: Opus in MP4 decodes in Windows 11 Media Foundation (the latest run a Linux recording, 2026-12-23), in Edge, in macOS 26.7 AVFoundation (read to PCM on a CI runner with no audio device, not listened to) and in ffmpeg. Not tested: Windows 10, QuickTime or Safari playback, Firefox, VLC, mpv, phones. The published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
 - macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
   The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
-- Windows on ARM was built but never run. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
+- Windows on ARM: the package starts and records on a hosted computer; it was never run on a real one. Windows 10 and macOS 13 and 14 were never tried. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
 - Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Features new since 0.1.2
@@ -32,11 +32,23 @@ These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)
 - AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
 - Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
 - The redesigned window was checked on Windows 11 only.
-- A cut does not re-encode, so it starts at the first key frame at or after the chosen time (key frames are 5, 10 or 20 seconds apart while the picture changes, depending on quality, and about 31 seconds apart on a still screen) and the result screen shows the actual start. If no key frame lies between start and end, the cut fails. The cut ends at the chosen end: the picture stops there, the sound up to about 43 ms (two audio packets) before it, and the pointer log keeps only the events up to it. The file holds no video or audio from before its start. When the cut starts within a few hundredths of a second of a key frame, the sound can run up to about 21 ms (one audio packet) ahead of the picture, and cutting a cut again can add up to that much again.
+- A cut of an AV1 recording starts at the first key frame after the chosen time (5, 10 or 20 seconds apart while the picture changes, about
+  31 seconds on a still screen). The page says so before the cut and the result says where. On Linux an exact cut needs Cisco's OpenH264 to
+  decode, also where a graphics chip records; OPR offers it in Settings. Recordings that OpenH264 itself made before 1.2.0 can only be
+  cut at key frames.
+- The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut took 0.4 to 2.4 seconds on the laptop,
+  because everything from the last key frame up to the cut is decoded. The picture ends at the chosen end, the sound up to about 43 ms (two
+  audio packets) before it, and it can begin up to 21 ms after the picture. The file holds no video or sound from before its start.
+- "Even out my voice" follows the voice within about a second. Music played into the microphone changes in volume, and room noise
+  is never turned up past -50 dB, so a quiet voice in a loud room stays quiet. It is off by default.
 - Play and Show in folder act on the first part of a recording that continues in several files.
 
 ## Troubleshooting
 
+- **Quiet words sound thin, muffled or are missing (Windows).** Many laptops send the microphone through the maker's own noise suppression before
+  any program gets the sound, and it takes quiet speech for noise. OPR records what arrives; it has no noise suppression of its own (checked: with
+  the same sound going in, words at -40 dB come out at -40 dB, and what carries speech, up to 8 kHz, changes by at most 0.5 dB). Turn the effects off in Windows:
+  Settings > System > Sound, choose the microphone, **Audio enhancements: Off**, and compare. Some makers have their own switch in their own app.
 - **The AppImage does not start.** Check that `libpipewire-0.3`, `libasound` and `fontconfig` are installed. Without FUSE, run
   `./OPR-...AppImage --appimage-extract-and-run`.
 - **Linux: "cannot record" without a graphics-card encoder.** OPR needs OpenH264; accept the download in the app or install the system's `libopenh264` (2.6 or later).

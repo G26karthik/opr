@@ -6,6 +6,7 @@ mod access;
 mod audio;
 mod camera;
 mod capture;
+mod decode;
 mod encoder;
 mod preview;
 mod sck;
@@ -16,6 +17,7 @@ mod surface;
 pub use aac::aac_encoder;
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
+pub(crate) use decode::pictures;
 pub use preview::Preview;
 pub use screen::{
     camera_encoder, displays, open_video, pointer, screenshot, source_rect, window_icon, window_picture, windows,

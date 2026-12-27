@@ -11,8 +11,8 @@
   </developer>
   <description>
     <p>OPR records a display, a window or an area of the screen, with an optional camera picture and
-    microphone and system sound. It writes an MP4 file to your videos folder. It has no accounts, does not
-    connect to the internet and adds no watermark.</p>
+    microphone and system sound. It writes an MP4 file to your videos folder. It has no accounts, uploads
+    nothing and adds no watermark.</p>
   </description>
   <categories>
     <category>AudioVideo</category>

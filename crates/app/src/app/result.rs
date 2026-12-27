@@ -9,15 +9,16 @@ use crate::{
 };
 use opr_engine::{
     Error, Result as EngineResult,
+    frame::Rect,
     mp4::{self, shrink},
-    platform,
+    platform::{self, h264lib},
 };
 use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Mutex, PoisonError,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
@@ -43,6 +44,19 @@ impl Shrinking {
         while self.running.load(Relaxed) && begin.elapsed() < limit {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// The pictures that the cut page asks for while a handle moves. Only the newest question gets an answer.
+#[derive(Default)]
+pub(super) struct Stills {
+    /// The file, the time in it and whether a worker is at it.
+    wanted: Mutex<(Option<(PathBuf, i64)>, bool)>,
+}
+
+impl Stills {
+    fn lock(&self) -> MutexGuard<'_, (Option<(PathBuf, i64)>, bool)> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -99,6 +113,10 @@ impl App {
         let app = self.clone();
         st.on_trim(move |from, to| app.trim(&from, &to));
         let app = self.clone();
+        st.on_cut_at(move |at| app.show_still(at));
+        st.on_clock(|s| written(s).into());
+        st.on_seconds(|text, empty| typed_seconds(&text, empty));
+        let app = self.clone();
         st.on_shrink(move |mb| app.shrink(mb));
         let app = self.clone();
         st.on_cancel_shrink(move || app.shrinking.cancel.store(true, Relaxed));
@@ -107,6 +125,7 @@ impl App {
         let app = self.clone();
         st.on_new_recording(move || {
             app.result.take();
+            app.state().set_still(Default::default());
             app.back_home();
         });
     }
@@ -167,6 +186,11 @@ impl App {
         st.set_result_note(notes.join(" ").into());
         st.set_recovered(done.recovered);
         st.set_trimmable(done.files.len() == 1);
+        st.set_cutting(false);
+        st.set_still(Default::default());
+        st.set_cut_note(Default::default());
+        let length = done.files.first().and_then(|f| mp4::length(f).ok()).unwrap_or(0);
+        st.set_length(length as f32 / 1e9);
         let targets = match &done.files[..] {
             [file] => shrink::offers(file),
             _ => Vec::new(),
@@ -176,6 +200,7 @@ impl App {
         self.toast("", false);
         *self.result.borrow_mut() = Some(done);
         st.set_page(Page::Result);
+        self.show_still(0.0);
         self.sync_preview();
         self.show_main();
     }
@@ -279,6 +304,41 @@ impl App {
         }
     }
 
+    /// Shows what the recording shows at `at` seconds. Without a decoder for it the stage stays as it is.
+    fn show_still(&self, at: f32) {
+        let Some(src) = self.shown_file() else { return };
+        let job = self.stills.clone();
+        let mut wanted = job.lock();
+        wanted.0 = Some((src, (f64::from(at) * 1e9) as i64));
+        if std::mem::replace(&mut wanted.1, true) {
+            return;
+        }
+        drop(wanted);
+        thread::spawn(move || {
+            loop {
+                let mut wanted = job.lock();
+                let Some((src, at)) = wanted.0.take() else {
+                    wanted.1 = false;
+                    return;
+                };
+                drop(wanted);
+                let picture = mp4::still(&src, at).map(|image| {
+                    let whole = Rect { x: 0, y: 0, w: image.w, h: image.h };
+                    super::stage::shrink(&image, whole, (800, 450))
+                });
+                on_ui(move |app| {
+                    let st = app.state();
+                    match picture {
+                        _ if st.get_page() != Page::Result => {}
+                        Ok(pixels) => st.set_still(slint::Image::from_rgba8(pixels)),
+                        // What cannot be shown cannot be cut at any moment either.
+                        Err(_) => st.set_cut_note(if no_decoder() { NEEDS_OPENH264 } else { ONLY_AT_POINTS }.into()),
+                    }
+                });
+            }
+        });
+    }
+
     /// Saves the part between two times as a new file next to the recording, which stays as it is.
     fn trim(&self, from: &str, to: &str) {
         let (t0, t1) = match cut_times(from, to) {
@@ -309,10 +369,12 @@ impl App {
                 Ok((from, to)) => {
                     let duration = length.map(|_| Duration::from_nanos(u64::try_from(to - from).unwrap_or(0)));
                     let notice = (clock(from) != clock(t0)).then(|| {
-                        format!("The cut starts at {}, the first clean point after {}.", clock(from), clock(t0))
+                        let why = if no_decoder() { NEEDS_OPENH264 } else { "" };
+                        format!("The cut starts at {}, the first clean point after {}. {why}", clock(from), clock(t0))
                     });
                     app.show_result(Done { files: vec![out], aux, duration, notice, recovered: false });
                 }
+                Err(_) if no_decoder() => app.toast(NEEDS_OPENH264, true),
                 Err(e) => app.toast(&format!("The cut could not be saved. Check the times and try again - {e}"), true),
             });
         }));
@@ -375,6 +437,30 @@ fn clock(ns: i64) -> String {
     } else {
         format!("{}:{:02}", s / 60, s % 60)
     }
+}
+
+/// Linux brings no H.264 decoder of its own. Recording may not have needed the library that has one.
+const NEEDS_OPENH264: &str =
+    "To cut at any moment and to see it, OPR needs Cisco's OpenH264. Download it in Settings, then cut again.";
+
+/// AV1, and H.264 that this computer cannot read.
+pub(crate) const ONLY_AT_POINTS: &str = "This recording cannot be shown here and can only be cut at certain points. The cut may start \
+    a little later than you ask; OPR then says where.";
+
+fn no_decoder() -> bool {
+    h264lib::applies() && !h264lib::ready()
+}
+
+/// Seconds as "1:30.25", for a time that can be edited.
+pub(crate) fn written(s: f32) -> String {
+    let c = (f64::from(s.max(0.0)) * 100.0).round() as u64;
+    let (h, m, s, c) = (c / 360_000, c / 6000 % 60, c / 100 % 60, c % 100);
+    if h > 0 { format!("{h}:{m:02}:{s:02}.{c:02}") } else { format!("{m}:{s:02}.{c:02}") }
+}
+
+/// A time as typed in seconds, `empty` for none; what cannot be read counts as none until it is saved.
+pub(crate) fn typed_seconds(text: &str, empty: f32) -> f32 {
+    if text.trim().is_empty() { empty } else { seconds(text, 0).map_or(empty, |ns| ns as f32 / 1e9) }
 }
 
 /// The start and end of a cut in nanoseconds; an empty end means the end of the recording.
@@ -478,6 +564,10 @@ mod tests {
         assert_eq!(seconds(" 1:30 ", 0), Some(90 * s));
         assert_eq!(seconds("1:01:30.5", 0), Some(3690 * s + s / 2));
         assert_eq!(seconds("", 7), Some(7));
+        for (s, text) in [(0.0, "0:00.00"), (90.25, "1:30.25"), (59.999, "1:00.00"), (3690.5, "1:01:30.50")] {
+            assert_eq!(written(s), text);
+            assert!((seconds(text, 0).unwrap() as f32 / 1e9 - s).abs() < 0.01);
+        }
         for bad in ["1:2:3:4", "-5", "a", "1:", "inf"] {
             assert_eq!(seconds(bad, 0), None, "{bad}");
         }

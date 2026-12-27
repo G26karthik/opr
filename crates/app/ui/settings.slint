@@ -357,6 +357,11 @@ export component Settings inherits VerticalLayout {
                 }
                 Text { text: "Auto follows the quality of the recording. Higher numbers sound clearer and make larger files (kilobits per second)."; color: Theme.ink-soft; font-size: 12px; wrap: word-wrap; accessible-role: none; }
             }
+            Row {
+                label: "Even out my voice";
+                help: "Makes a quiet microphone louder and a loud one softer. Turn it off to record music.";
+                Switch { label: "Even out my voice"; checked <=> State.even-voice; cross-axis-self-alignment: center; toggled => { State.edited(Field.even-voice); } }
+            }
             if Platform.os == OperatingSystemType.windows: Row {
                 label: "Reduce echo";
                 help: "For recording without headphones: Windows takes the sound of your speakers out of the microphone, as far as the microphone supports it. Some echo can remain.";

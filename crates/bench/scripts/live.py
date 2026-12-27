@@ -170,16 +170,17 @@ class OprApp:
 
     audio = True
 
-    def __init__(self, quality):
-        self.quality = quality
+    def __init__(self, quality, exe=TARGET / "opr.exe"):
+        self.quality, self.exe = quality, Path(exe)
         self.settings = f"the application (opr.exe) with its toolbar on screen, {quality}, system audio, cursor off, countdown off"
 
     def launch(self, out, fps):
+        lp.require_test_devices(self.exe)
         self.dir = Path(out).parent / "opr"
         self.dir.mkdir()
         self.config = self.dir / "settings.json"
         self.config.write_text(json.dumps({"countdown": False, "cursor": False, "quality": self.quality, "fps": fps, "folder": str(self.dir)}))
-        self.proc = subprocess.Popen([TARGET / "opr.exe"], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
+        self.proc = subprocess.Popen([self.exe], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
         time.sleep(4)
         if self.proc.poll() is not None:
             raise RuntimeError("opr.exe ended at once: is OPR already open?")
@@ -262,6 +263,7 @@ class Ffmpeg:
 def make_recorder(name):
     return {"opr": lambda: Opr(False), "opr-sw": lambda: Opr(True), "opr-high": lambda: Opr(False, "high"), "ffmpeg": Ffmpeg,
             "obs-default": lambda: Obs("default", SCRATCH), "obs-quality": lambda: Obs("quality", SCRATCH),
+            "obs-x264": lambda: Obs("x264", SCRATCH), "app-old": lambda: OprApp("Automatic", os.environ["LIVE_OLD_OPR"]),
             "obs-quality-open": lambda: Obs("quality", SCRATCH, tray=False),
             "app": lambda: OprApp("Automatic"), "app-high": lambda: OprApp("High"), "app-compact": lambda: OprApp("Compact")}[name]()
 
@@ -529,7 +531,7 @@ def provenance(rec, config):
         exe = rec.root / "bin" / "64bit" / "obs64.exe"
         version = run_out(["powershell", "-NoProfile", "-Command", f"(Get-Item '{exe}').VersionInfo.ProductVersion"]).stdout.strip()
     else:
-        exe = {Opr: SESSION, OprApp: TARGET / "opr.exe", Ffmpeg: Path(FFMPEG)}[type(rec)]
+        exe = {Opr: SESSION, Ffmpeg: Path(FFMPEG)}.get(type(rec)) or rec.exe
     scripts = script_version(*(HERE / f for f in ("live.py", "live_obs.py", "liveproc.py", "common.py")), BENCH)
     env = {k: v for k, v in os.environ.items() if k.startswith(("OPR_", "LIVE_AFFINITY"))}
     config = dict(config, resolution=f"{W}x{H}", recorder=rec.settings, env=env, script=scripts)
@@ -655,7 +657,7 @@ def env_info():
         "- RAM: " + ps("[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)") + " GB",
         "- GPUs and drivers: " + ps("(Get-CimInstance Win32_VideoController | % { $_.Name + ' ' + $_.DriverVersion }) -join '; '"),
         "- OS: " + ps("(Get-CimInstance Win32_OperatingSystem | % { $_.Caption + ' ' + $_.Version })") + ", power plan " + ps("(powercfg /getactivescheme) -replace '.*\\(|\\)',''"),
-        f"- Display: {W}x{H} physical pixels, 144 Hz, Windows scaling 125 % (the player is per-monitor DPI aware)",
+        f"- Display: {W}x{H} physical pixels (the player is per-monitor DPI aware)",
         "- ffmpeg: " + run_out([FFMPEG, "-version"]).stdout.splitlines()[0],
         f"- OBS Studio: {obs} (portable zip from the official GitHub release)",
         "- OPR commit when this report was written: " + run_out(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"]).stdout.strip(),

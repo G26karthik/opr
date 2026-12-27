@@ -17,9 +17,9 @@ On macOS make the bundle (below) and start that: the bare program records other 
 
 ## Release files
 
-- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 1.1.1 -Arch x64 -OutDir dist`
-- macOS: `sh packaging/macos/bundle.sh target/release/opr 1.1.1 arm64 dist`
-- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 1.1.1 x86_64 dist`
+- Windows: `pwsh packaging/windows/make-zip.ps1 -Binary target\release\opr.exe -Version 1.2.0 -Arch x64 -OutDir dist`
+- macOS: `sh packaging/macos/bundle.sh target/release/opr 1.2.0 arm64 dist`
+- Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 1.2.0 x86_64 dist`
 
 The Linux AppImage explains which libraries it leaves to the system. Releases themselves: [PUBLISHING.md](PUBLISHING.md).
 

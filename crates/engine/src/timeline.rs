@@ -65,6 +65,11 @@ impl Timeline {
         }
     }
 
+    /// How many pauses there have been, so that one that passed between two looks is noticed.
+    pub fn pauses(&self) -> usize {
+        self.ends.len()
+    }
+
     /// Total recorded media time at host time `now`.
     pub fn duration(&self, now: i64) -> i64 {
         let (start, media) = self.spans[self.spans.len() - 1];

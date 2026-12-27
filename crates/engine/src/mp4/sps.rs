@@ -21,6 +21,8 @@ struct Layout {
     vui_at: usize,
     /// video_signal_type_present_flag to the end of the colour description, if the SPS has a VUI.
     signal: Option<Signal>,
+    /// frame_cropping_flag.
+    crop_at: usize,
     coding: Option<Coding>,
 }
 
@@ -33,11 +35,30 @@ pub(super) struct Coding {
     pub order_bits: Option<usize>,
     /// Pictures a decoder keeps to refer to.
     pub refs: usize,
+    /// Size in blocks of 16x16 pixels.
+    pub blocks: (u32, u32),
+}
+
+impl Coding {
+    /// The size of the whole coded picture.
+    pub fn pixels(&self) -> (u32, u32) {
+        (self.blocks.0 * 16, self.blocks.1 * 16)
+    }
 }
 
 /// None for what no encoder here produces: fields, other than 4:2:0 with 8 bits, pictures out of order.
 pub(super) fn coding(sps: &[u8]) -> Option<Coding> {
     layout(sps)?.coding
+}
+
+/// The SPS without its cropping, so that a decoder shows the rows and columns it hides.
+pub(super) fn uncropped(sps: &[u8]) -> Vec<u8> {
+    let Some(l) = layout(sps) else { return sps.to_vec() };
+    let mut w = BitWriter::default();
+    w.copy(&l.rbsp, 0, l.crop_at);
+    w.put(0, 1);
+    w.copy(&l.rbsp, l.vui_at, l.end);
+    [&sps[..1], &escape(&w.finish())].concat()
 }
 
 struct Signal {
@@ -136,22 +157,22 @@ fn layout(sps: &[u8]) -> Option<Layout> {
     }
     let refs = r.ue()?.max(1) as usize;
     r.u(1)?;
-    r.ue()?;
-    r.ue()?;
+    let blocks = (r.ue()?.checked_add(1)?, r.ue()?.checked_add(1)?);
     if r.u(1)? == 0 {
         plain = false;
         r.u(1)?; // mb_adaptive_frame_field_flag
     }
     r.u(1)?; // direct_8x8_inference_flag
-    let small = number_bits <= 16 && order_bits.is_none_or(|b| b <= 16) && refs <= 16;
-    let coding = (plain && small).then_some(Coding { number_bits, order_bits, refs });
+    let small = number_bits <= 16 && order_bits.is_none_or(|b| b <= 16) && refs <= 16 && blocks.0.max(blocks.1) <= 1024;
+    let coding = (plain && small).then_some(Coding { number_bits, order_bits, refs, blocks });
+    let crop_at = r.pos;
     if r.u(1)? == 1 {
         for _ in 0..4 {
             r.ue()?;
         }
     }
     let vui_at = r.pos;
-    let mut layout = Layout { rbsp: Vec::new(), end, vui_at, signal: None, coding };
+    let mut layout = Layout { rbsp: Vec::new(), end, vui_at, signal: None, crop_at, coding };
     if r.u(1)? == 1 {
         if r.u(1)? == 1 && r.u(8)? == 255 {
             r.u(32)?; // Extended_SAR
@@ -215,7 +236,7 @@ impl<'a> Bits<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct BitWriter {
     pub bytes: Vec<u8>,
     pub bits: usize,
@@ -244,7 +265,7 @@ impl BitWriter {
         }
     }
 
-    fn copy(&mut self, data: &[u8], from: usize, to: usize) {
+    pub fn copy(&mut self, data: &[u8], from: usize, to: usize) {
         for p in from..to {
             self.put(u32::from(data[p / 8] >> (7 - p % 8) & 1), 1);
         }

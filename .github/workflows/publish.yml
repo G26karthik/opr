@@ -1,0 +1,113 @@
+name: Publish
+
+# Publishes the draft that release.yml made, and the website prepared for it, at the announced time: no computer of ours has to be on.
+# By hand: Actions, Publish, Run workflow. Without the tick it only rehearses.
+# To stop it: write "Draft" as the first word of the draft's text and save. It is read again right before publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release
+        default: v1.2.0
+      publish:
+        description: Publish it now (otherwise only a rehearsal)
+        type: boolean
+        default: false
+  schedule:
+    # 06:37 to 09:07 in India, on the day before (a rehearsal) and on the day. GitHub starts planned runs late and sometimes not at all:
+    # the first one that starts waits for the exact time, a later one finds the work done. The branch gh-pages-next is a ticket for one
+    # publication, used up by it: a run that comes late can't publish again what was rolled back.
+    - cron: '7,37 1-3 27,28 12 *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write # the release and the branch gh-pages
+      pages: write # a push made with this token doesn't build the website by itself
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || 'v1.2.0' }}
+      BY_HAND: ${{ inputs.publish }}
+      AT: '2026-12-28T03:30:00Z'
+      SITE: https://g26karthik.github.io/opr/
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Publish now, at the planned time, or only rehearse
+        run: |
+          go=no
+          if [ "$BY_HAND" = true ]; then go=yes; AT=$(date -u +%FT%TZ)
+          elif [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%F)" = "${AT%T*}" ]; then go=yes; fi
+          echo "publishing: $go, $TAG at $AT"
+          printf 'GO=%s\nAT=%s\n' "$go" "$AT" >> "$GITHUB_ENV"
+
+      - name: Check the draft and the prepared website
+        run: |
+          if ! gh release view "$TAG" --json isDraft --jq .isDraft > draft; then
+            [ "$GO" = no ] || exit 1
+            echo "::notice::$TAG has no draft yet"; exit 0
+          fi
+          if ! gh api "repos/$GH_REPO/git/ref/heads/gh-pages-next" --jq .object.sha; then
+            if [ "$GO $(cat draft)" = 'yes true' ]; then echo "::error::no website is prepared for $TAG (sh site/publish.sh --draft), or it was published and rolled back: not published"; exit 1; fi
+            echo "::notice::nothing is prepared, or it is done already"; echo GO=no >> "$GITHUB_ENV"; exit 0
+          fi
+          gh release download "$TAG" --dir files
+          [ "$(ls files | wc -l)" = 9 ] && [ "$(wc -l < files/SHA256SUMS)" = 8 ]
+          (cd files && sha256sum --strict -c SHA256SUMS)
+          gh api -H 'Accept: application/vnd.github.raw' "repos/$GH_REPO/contents/index.html?ref=gh-pages-next" > next.html
+          grep -q "download/$TAG/" next.html
+
+      - name: Wait for the time
+        if: env.GO == 'yes'
+        run: |
+          left=$(( $(date -ud "$AT" +%s) - $(date +%s) ))
+          echo "$left seconds left"
+          if [ "$left" -gt 0 ]; then sleep "$left"; fi
+
+      - name: Publish the release
+        if: env.GO == 'yes'
+        run: |
+          gh release view "$TAG" --json isDraft,body > now.json
+          if [ "$(jq .isDraft now.json)" = true ]; then
+            # release.yml writes "Draft." there. Whoever looked at the files puts the release notes in its place.
+            if jq -r .body now.json | head -1 | grep -qi '^draft'; then echo "::error::the text of $TAG still starts with Draft: not published"; exit 1; fi
+            gh release edit "$TAG" --draft=false --latest
+          fi
+
+      - name: Publish the website
+        run: |
+          from=gh-pages-next
+          [ "$GO" = yes ] || from=gh-pages # a rehearsal builds what is there already
+          sha=$(gh api "repos/$GH_REPO/git/ref/heads/$from" --jq .object.sha)
+          gh api -X PATCH "repos/$GH_REPO/git/refs/heads/gh-pages" -f sha="$sha" -F force=true --jq .object.sha
+          gh api -X POST "repos/$GH_REPO/pages/builds" --jq .status
+          if [ "$GO" = yes ]; then gh api -X DELETE "repos/$GH_REPO/git/refs/heads/gh-pages-next"; fi
+
+      - name: What everybody gets, without signing in
+        if: env.GO == 'yes'
+        run: |
+          unset GH_TOKEN
+          mkdir public
+          for f in files/*; do
+            curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "public/$(basename "$f")" "https://github.com/$GH_REPO/releases/download/$TAG/$(basename "$f")"
+          done
+          diff -r files public
+          (cd public && sha256sum --strict -c SHA256SUMS)
+          curl -fsS -o /dev/null -w '%{redirect_url}\n' "https://github.com/$GH_REPO/releases/latest" | tee latest
+          grep -q "/$TAG$" latest
+          for i in $(seq 60); do
+            if curl -fsS "$SITE?$i" > live.html && cmp -s live.html next.html; then echo "the website gives out $TAG"; exit 0; fi
+            sleep 20
+          done
+          echo "::error::the website does not show $TAG after 20 minutes"; exit 1

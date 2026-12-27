@@ -23,9 +23,9 @@ function healthy(file) {
 const SLOW = !!process.env.SLOW;
 /** How fast it is, apart from whether it is right: what a computer with a graphics card has to reach, and what the slowest may not fall below. */
 const pace = (n, normal, least) => check('pictures a second', n >= (SLOW ? least : normal), { seen: +n.toFixed(1), needed: SLOW ? least : normal });
-const steady = (file, only = false) => {
+const steady = (file, only = false, last = 0) => {
   // The offset of the recording is the middle one. A single picture may come late because the page painted it late.
-  const d = sync(file, only), middle = [...d].sort((a, b) => a - b)[d.length >> 1];
+  const d = sync(file, only).slice(-last), middle = [...d].sort((a, b) => a - b)[d.length >> 1];
   check('sound beside picture (ms)', d.length > 1 && Math.abs(middle) <= (SLOW ? 120 : 40) && d.every(x => Math.abs(x) <= (SLOW ? 400 : 100)), d.join(' '));
 };
 const start = async (options = {}) => { await page.send('Page.bringToFront'); await p.say('start', { countdown: 0, ...options }); return (await p.until('recording', 60000)).info; };
@@ -304,7 +304,7 @@ const cases = {
     await p.say('mute', { on: true });
     await grow(4);
     const { file } = await stop('lost-devices');
-    steady(file, true);
+    steady(file, true, 3); // only what came after the microphone, whose beeps hide the tone
     healthy(file);
   },
   async resizedTab() {

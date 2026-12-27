@@ -8,3 +8,4 @@
 /dist
 __pycache__/
 /THIRD-PARTY-LICENSES.md
+/_site/

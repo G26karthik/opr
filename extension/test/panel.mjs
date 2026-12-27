@@ -1,16 +1,11 @@
 // The panel as people use it, in Chrome's real side panel, with pictures of every screen in out/: node test/panel.mjs
-import { browser, here, out, serve, sleep } from './chrome.mjs';
+import { allowed, browser, out, serve, sleep } from './chrome.mjs';
 import { share } from './share.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-// The same extension, allowed to see the test pages: a script cannot press the toolbar button that allows it otherwise.
-const ext = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-ext-'));
-fs.cpSync(path.join(here, '../src'), ext, { recursive: true });
-const manifest = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json')));
-fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify({ ...manifest, host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'] }));
-const s = await serve(), b = await browser({ ext, args: process.env.DARK ? ['--force-dark-mode'] : [] });
+const ext = allowed();
+const s = await serve(), b = await browser({ ext: ext.path, args: process.env.DARK ? ['--force-dark-mode'] : [] });
 let failed = 0;
 const check = (what, ok, seen) => { if (!ok) failed++; console.log((ok ? 'ok   ' : 'FAIL ') + what + (seen === undefined ? '' : ': ' + JSON.stringify(seen))); };
 try {
@@ -186,4 +181,4 @@ try {
   await shot('camera-result');
   check('no errors in the panel', !(await p.run('return problems')).length, await p.run('return problems'));
   } catch (e) { console.log('problems', await p.run('return problems')); throw e; }
-} catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); fs.rmSync(ext, { recursive: true, force: true }); process.exit(failed ? 1 : 0); }
+} catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); ext.remove(); process.exit(failed ? 1 : 0); }

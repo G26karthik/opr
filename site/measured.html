@@ -1,0 +1,10 @@
+<h2>Measured: before the first recording</h2>
+<p>One hosted Windows computer (GitHub, four threads, no graphics chip), 25 December 2026. Each program was started eight times, taking turns. "Ready" is the median time until its window was up, after the first start; memory is what it holds ten seconds later, waiting.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Size and memory before recording"><table>
+<thead><tr><td></td><th scope="col">OPR 1.2.0</th><th scope="col">OBS 33.0.3</th><th scope="col">ShareX 22.5</th><th scope="col">Cap 0.7.1</th></tr></thead>
+<tbody>
+<tr><th scope="row">On the disk</th><td><b>9.4 MB</b>, 4 files</td><td>617 MB, 2,298 files</td><td>542 MB, 852 files</td><td>440 MB, 147 files</td></tr>
+<tr><th scope="row">Ready in</th><td><b>0.07 s</b></td><td>0.30 s</td><td>0.91 s</td><td>0.11 s</td></tr>
+<tr><th scope="row">Memory, waiting</th><td><b>6 MB</b></td><td>113 MB</td><td>99 MB</td><td>183 MB</td></tr>
+</tbody></table></div>
+<p class="quiet">OBS and ShareX as their portable packages, Cap as installed. With a camera or a microphone switched on, each of them needs more. On our laptop OPR waits with 13 to 15 MB; the others weren't measured there. <a href="{{code}}/crates/bench/results/footprint.csv">Every start</a>, <a href="{{code}}/crates/bench/scripts/footprint.py">the script</a>.</p>

@@ -22,6 +22,7 @@ use crate::{
     soft::{SoftwarePath, camera_rect},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoCodec, VideoPath, output_size, seen_scale},
 };
+pub(crate) use decode::pictures;
 pub use decode::{Frames, Sound};
 
 use capture::{Capture, Item};

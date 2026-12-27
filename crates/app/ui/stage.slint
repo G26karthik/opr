@@ -28,7 +28,10 @@ export component Stage inherits Rectangle {
     border-radius: Theme.stage-radius;
     background: Theme.surface;
     clip: true;
-    Image { x: State.pic-x; y: State.pic-y; width: State.pic-w; height: State.pic-h; source: State.stage; image-fit: fill; accessible-role: none; }
+    // The recording itself; where it cannot be decoded, what was on the screen last.
+    property <bool> recorded: playable && State.still.width > 0;
+    if !recorded: Image { x: State.pic-x; y: State.pic-y; width: State.pic-w; height: State.pic-h; source: State.stage; image-fit: fill; accessible-role: none; }
+    if recorded: Image { width: 100%; height: 100%; source: State.still; image-fit: contain; accessible-role: none; }
     if State.stage-note != "" && !playable: Text {
         width: parent.width - 48px;
         x: 24px;
@@ -94,7 +97,7 @@ export component Stage inherits Rectangle {
             }
         }
     }
-    if playable: Pressable {
+    if playable && !State.cutting: Pressable {
         width: 64px;
         height: 64px;
         x: (parent.width - self.width) / 2;

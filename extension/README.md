@@ -27,6 +27,8 @@ Rules that came from faults seen in running code:
 - Only the user or the end of the picture ends a recording. Microphone, camera, encoder and network may fail and come back.
 - The encoder is warm before the countdown; it is watched, and software takes over when it goes silent.
 - The frame is fixed after Chrome's "sharing this tab" bar has opened; a slightly smaller tab is placed pixel by pixel, never stretched.
+- Whatever reads pictures gives the others a turn after each one. An order of the user counts from the press.
+- A recording with a camera begins with its first picture.
 - Every source is placed on one clock; holes in the sound become silence.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
 - A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
@@ -36,6 +38,8 @@ Rules that came from faults seen in running code:
 ## Tests
 
 ```text
+python tools/check.py             from the root, before every push: syntax, rights, unit tests, package, two cases in a browser
+python tools/check.py --full      every case in a browser, on the package as users get it
 npm test                          rules and file format, in Node
 npm run browser                   the cases that lose recordings elsewhere, in a real Chrome
 node test/panel.mjs               the panel in Chrome's side panel, with pictures in test/out
@@ -47,5 +51,6 @@ node test/again.mjs, stress.mjs, long.mjs, voice.mjs
 node test/codec.mjs '{...}'       encoder settings against each other, without a recording
 ```
 
+`FLAGS="--disable-gpu --disable-accelerated-video-encode"` tries a computer without a graphics card, `SLOW=1` lowers what is asked of its speed, `EXT=<folder>` tests an unpacked package.
 They start a throwaway headless Chrome with synthetic pages, a synthetic camera and a synthetic voice; no device is opened. `ffmpeg` has to be on the path.
 Results and limits: [docs/V2.md](../docs/V2.md).

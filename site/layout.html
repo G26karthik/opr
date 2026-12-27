@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{url}}">
+<link rel="icon" href="{{root}}img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{root}}img/icon-180.png">
+<link rel="preload" href="{{root}}fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{root}}site.css">
+<meta name="theme-color" content="#e4e8ee">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OPR">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:image" content="{{base}}img/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{{data}}</script>
+<script src="{{root}}site.js" defer></script>
+</head>
+<body class="{{kind}}">
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<a class="brand" href="{{root}}"><img src="{{root}}img/logo.svg" alt="" width="34" height="34">OPR</a>
+<nav aria-label="Main">
+<a href="{{root}}compare/">Compare</a>
+<a href="{{root}}help/">Help</a>
+<a href="{{root}}privacy/">Privacy</a>
+<a href="{{repo}}">GitHub</a>
+</nav>
+</header>
+<main id="main">
+{{early}}
+{{content}}
+</main>
+<footer>
+<div>
+<p><strong>OPR</strong> is free software under the MIT or Apache 2.0 licence, whichever you prefer.</p>
+<p>This site sets no cookies and counts nobody. It is hosted by GitHub, which <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages">logs visitors' IP addresses</a> for security.</p>
+</div>
+<ul>
+<li><a href="{{root}}#download">Download</a></li>
+<li><a href="{{repo}}/releases">All versions</a></li>
+<li><a href="{{code}}/CHANGELOG.md">What changed</a></li>
+<li><a href="{{docs}}/KNOWN-LIMITATIONS.md">Known limitations</a></li>
+</ul>
+<ul>
+<li><a href="{{root}}obs-alternative/">OPR or OBS Studio?</a></li>
+<li><a href="{{root}}loom-alternative/">OPR or Loom?</a></li>
+<li><a href="{{root}}guides/record-one-window/">Record one window only</a></li>
+<li><a href="{{root}}guides/muffled-voice/">When your voice sounds muffled</a></li>
+</ul>
+<ul>
+<li><a href="{{repo}}/issues/new/choose">Report a problem</a></li>
+<li><a href="{{repo}}/security/advisories/new">Report a security problem</a></li>
+<li><a href="{{code}}/CONTRIBUTING.md">Contribute</a></li>
+<li><a href="{{docs}}/BENCHMARKS.md">Benchmarks</a></li>
+</ul>
+</footer>
+</body>
+</html>

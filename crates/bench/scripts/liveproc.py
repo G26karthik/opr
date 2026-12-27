@@ -1,9 +1,11 @@
 """Windows process measurements for live.py (stdlib + ctypes): input idle time, process trees,
 CPU time / private memory / handles, and GPU engine utilisation through PDH."""
 import ctypes
+import os
 import threading
 import time
 from ctypes import wintypes as wt
+from pathlib import Path
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 u32 = ctypes.WinDLL("user32")
@@ -22,6 +24,13 @@ def idle_seconds():
     info = LII(ctypes.sizeof(LII), 0)
     u32.GetLastInputInfo(ctypes.byref(info))
     return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+def require_test_devices(exe):
+    """Ends the script before a build of the application starts that could open this computer's camera or microphone.
+    A build with the feature test-devices has no code for that; a CI machine has no devices."""
+    if "GITHUB_ACTIONS" not in os.environ and b"opr-test-camera" not in Path(exe).read_bytes():
+        raise SystemExit(f"{exe} could open the real camera and microphone: build it with --features test-devices")
 
 
 def press_record(pid):
@@ -137,11 +146,14 @@ class GpuCounter:
         self.query = ctypes.c_void_p()
         self.counter = ctypes.c_void_p()
         assert pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) == 0
-        assert pdh.PdhAddEnglishCounterW(self.query, r"\GPU Engine(*)\Utilization Percentage", 0, ctypes.byref(self.counter)) == 0
+        # A computer without a graphics chip has no such counter.
+        self.there = pdh.PdhAddEnglishCounterW(self.query, r"\GPU Engine(*)\Utilization Percentage", 0, ctypes.byref(self.counter)) == 0
         pdh.PdhCollectQueryData(self.query)
 
     def read(self):
         """[(pid, 'luid_engine-type', percent)] since the previous call."""
+        if not self.there:
+            return []
         pdh.PdhCollectQueryData(self.query)
         size, count = wt.DWORD(0), wt.DWORD(0)
         pdh.PdhGetFormattedCounterArrayW(self.counter, 0x200, ctypes.byref(size), ctypes.byref(count), None)  # PDH_FMT_DOUBLE

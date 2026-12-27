@@ -2,6 +2,7 @@
 name: Extension in real products
 
 on:
+  # Only what decides how a page gets the file: these downloads are gigabytes.
   pull_request:
     paths: ['extension/src/lib/insert.js', 'extension/test/apps.mjs', '.github/workflows/extension-apps.yml']
   workflow_dispatch:
@@ -16,7 +17,7 @@ concurrency:
 jobs:
   app:
     name: ${{ matrix.app }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -26,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+      - uses: ./.github/actions/ffmpeg
       - run: node test/apps.mjs ${{ matrix.app }}
         working-directory: extension
         env:

@@ -8,6 +8,7 @@ import path from 'node:path';
 
 export const here = import.meta.dirname;
 export const out = path.join(here, 'out');
+export const SRC = process.env.EXT || path.join(here, '../src'); // EXT: an unpacked package, to test what users get
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const windows = process.platform === 'win32';
 export const NOWHERE = windows ? 'NUL' : '/dev/null';
@@ -35,12 +36,12 @@ export function serve(root) {
 /** A copy of the extension that may see the test pages: a script cannot always press the toolbar button that allows it otherwise. */
 export function allowed(hosts = ['http://127.0.0.1/*', 'http://localhost/*']) {
   const to = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-ext-')), manifest = path.join(to, 'manifest.json');
-  fs.cpSync(path.join(here, '../src'), to, { recursive: true });
+  fs.cpSync(SRC, to, { recursive: true });
   fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest)), host_permissions: hosts }));
   return { path: to, remove: () => fs.rmSync(to, { recursive: true, force: true }) };
 }
 
-export async function browser({ ext = path.join(here, '../src'), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-test-')), args = [], pick = '--auto-select-tab-capture-source-by-title=opr-scene', headless = true, screen = '1920x1400' } = {}) {
+export async function browser({ ext = SRC, profile = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-test-')), args = [], pick = '--auto-select-tab-capture-source-by-title=opr-scene', headless = true, screen = '1920x1400' } = {}) {
   const p = spawn(EXE, [...(headless ? ['--headless=new', '--screen-info={' + screen + '}'] : []), '--user-data-dir=' + profile, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check',
     '--disable-sync', '--disable-audio-output', '--use-fake-device-for-media-stream', '--disable-background-networking', '--disable-component-update', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--autoplay-policy=no-user-gesture-required', pick,

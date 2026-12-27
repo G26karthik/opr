@@ -18,13 +18,15 @@
 //! per frame whose duration differs from its predecessor's (at most 1.7 MB per hour).
 
 mod av1;
-mod avc;
+pub(crate) mod avc;
 mod boxes;
+mod exact;
 mod index;
 mod live;
 mod recover;
 pub mod shrink;
 mod slice;
+mod splice;
 mod sps;
 mod trim;
 
@@ -47,7 +49,8 @@ use std::{
 
 pub use live::{Reader, Source};
 pub use recover::recover;
-pub use trim::trim;
+pub(crate) use splice::Each;
+pub use trim::{length, still, trim};
 
 /// Has `write` make a file under a temporary name next to `path` and gives it that name once it is complete, so
 /// that quitting half way leaves nothing that looks like a recording. An existing file is never replaced.

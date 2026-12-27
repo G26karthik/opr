@@ -1,0 +1,106 @@
+path: /
+kind: home
+title: OPR: the 4 MB screen recorder for Windows, macOS and Linux
+description: Record your screen, one window, your voice and your camera into an MP4 on your own computer. Free and open source. No account, no watermark, no time limit. The Windows download is {{win_mb}} MB.
+
+<div class="stand">
+<div class="pitch">
+<h1>The 4&nbsp;MB screen recorder.</h1>
+<p>OPR records your screen, your voice and, if you like, your face. You get an MP4 file on your own computer. It's free, the source is open, and nobody asks you to sign up.</p>
+<p class="get"><a class="button" id="get" href="#download" data-version="{{version}}">Download OPR<small>Windows, macOS and Linux</small></a> <a href="#download">All downloads</a></p>
+<p class="quiet" id="getnote">Pick the file for your system below.</p>
+</div>
+<ul class="blocks" aria-label="Size of the Windows download in megabytes">
+<li style="--mb:335"><b>335</b><span></span><i>Camtasia</i></li>
+<li style="--mb:194"><b>194</b><span></span><i>OBS Studio</i></li>
+<li style="--mb:168"><b>168</b><span></span><i>ShareX</i></li>
+<li style="--mb:148"><b>148</b><span></span><i>Cap</i></li>
+<li style="--mb:142"><b>142</b><span></span><i>Loom</i></li>
+<li class="us" style="--mb:4"><b>{{win_mb}}</b><span></span><i>OPR</i></li>
+</ul>
+</div>
+<div class="floor"><p class="quiet">Drawn to scale: one pixel is one megabyte. Windows downloads from each maker's own release files, <a href="{{root}}compare/#sizes">read on 25 December 2026</a>.</p></div>
+
+<div class="film" id="film">
+<video preload="none" playsinline poster="{{root}}img/film.jpg" aria-label="The OPR film, 56 seconds">
+<source src="{{root}}video/opr-film.av1.mp4" type='video/mp4; codecs="av01.0.09M.08, mp4a.40.2"'>
+<source src="{{root}}video/opr-film.mp4" type="video/mp4">
+</video>
+<button type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10"/></svg>Watch the film, 56 seconds</button>
+<details><summary>What happens in the film</summary>
+<p>Five towers slam onto a dark studio floor: OBS Studio, 194 MB. ShareX, 168. Cap, 148. Loom, 142. Camtasia, 335. "Screen recorders got heavy." Then a thin tile drops with a small tick: "This one is 4 MB." The tile turns into the window of OPR. Among five open windows one is chosen and the others fall into the dark. A clay presenter appears in a round camera picture, moves into the corner and turns square and round again. Three, two, one: a line of code is typed and a sun rises in the preview. Processor use: OPR 4 to 7 % of one thread, OBS Studio as installed 17 to 22 %. One hour of code on screen becomes a tower of 2.7 GB in OBS Studio as installed, and a block of 30 MB in OPR. A strip of frames is cut at one exact frame. The file stays on your computer. No account. No upload. No watermark.</p>
+<p>The interface in the film is OPR's own, drawn by its test program. The windows and the person are invented. Everything was made with code, on one laptop.</p></details>
+</div>
+
+<section class="hour" aria-labelledby="hour">
+<div><div class="say">
+<h2 id="hour">What an hour weighs</h2>
+<p>Recordings have a weight too. The block next to this is what an hour of somebody typing code comes to in OBS Studio, the way it is right after you install it. Same scale as before: one pixel, one megabyte.</p>
+<p>You'll have to scroll a bit. <a href="#same">Or skip to the end.</a></p>
+<p class="count" aria-hidden="true"><span id="count">0</span> <small>MB</small></p>
+</div></div>
+<div class="pair">
+<div class="obs"><b style="top:26px">OBS Studio</b><p style="top:80px">as installed, one hour</p><p style="top:335px">335 MB. All of Camtasia fits above this line.</p><p style="top:700px">700 MB. A film on a CD, back when that was a thing.</p><p style="top:1000px">1 GB, after 22 minutes</p><p style="top:1500px">Still the same hour.</p><p style="top:2000px">2 GB</p><b style="bottom:24px">2,705 MB</b></div>
+<div class="below"><span style="top:26px">OPR's hour stands here, on the same floor. Keep going.</span></div>
+<div class="ours" id="same"><b>30 MB<small>OPR, the same hour</small></b></div>
+</div>
+</section>
+<section class="fine">
+<p class="quiet">Out of the box, OBS writes about 6,000 kbit/s whatever happens on the screen. OPR only stores a picture when something changed, so a quiet screen costs next to nothing. Worked out from the measured rates at 1080p and 30 frames a second, 6,012 and 66 kbit/s, with nobody speaking. If you talk the whole hour, OPR's file grows by 43 to 58 MB; OBS already counts its sound.</p>
+<p class="quiet">To be fair to OBS: with those settings its picture measured sharper than OPR's, and you can tune it. Set to constant quality its files shrank a lot, and OPR's were then 39 % smaller over six scenes. <a href="{{docs}}/BENCHMARKS.md">Method, all results, and where OPR loses.</a></p>
+</section>
+
+<section class="steps" aria-labelledby="how">
+<h2 id="how">Pick, press, cut</h2>
+<div class="step"><video class="clip" muted loop playsinline preload="none" poster="{{root}}img/pick.jpg" src="{{root}}video/pick.mp4" aria-label="In OPR the Window tab is clicked, one of five open windows is chosen, and its picture fills the preview"></video>
+<div><h3>Record one window and leave the rest out</h3><p>OPR shows you a picture of every open window. Click one, and that window is what gets recorded, even if a chat pops up on top of it. Your mail stays your mail.</p><p>You can also take the whole screen or draw a rectangle. On Linux with Wayland, your desktop's own dialog asks what to share.</p></div></div>
+<div class="step"><video class="clip" muted loop playsinline preload="none" poster="{{root}}img/camera.jpg" src="{{root}}video/camera.mp4" aria-label="A camera picture appears in the preview, is dragged into the corner and changes from a circle to a square and back"></video>
+<div><h3>Put your face where it isn't in the way</h3><p>A circle, a rounded square, or a shape you draw yourself. Drag it into a corner and size it with the wheel. On Windows and macOS you can still move or hide it while you record.</p><p>Microphone and computer sound have a switch each. Press record, and stop with the same shortcut you started with.</p></div></div>
+<div class="step"><video class="clip" muted loop playsinline preload="none" poster="{{root}}img/cut.jpg" src="{{root}}video/cut.mp4" aria-label="Two handles are dragged along a finished recording; the picture shows where each one stands"></video>
+<div><h3>Cut off the fumbling at the start</h3><p>Everybody's recording starts with three seconds of looking for the right window. Drag two handles and they're gone. The cut lands on the exact frame you picked.</p><p>OPR writes the first picture anew and every later one comes out bit for bit as recorded, so nothing gets softer. It takes a second or two, and the original stays as it was. (If you picked AV1 instead of the usual H.264, the cut goes to a key frame. OPR tells you which.)</p></div></div>
+</section>
+
+<section class="wall" aria-labelledby="versus">
+<h2 id="versus">Next to the others</h2>
+<div class="scroll" tabindex="0" role="region" aria-labelledby="versus"><table>
+<thead><tr><td></td><th scope="col">OPR</th><th scope="col">OBS Studio</th><th scope="col">ShareX</th><th scope="col">Cap</th><th scope="col">Loom, free</th><th scope="col">Screen Studio</th></tr></thead>
+<tbody>
+<tr><th scope="row">Windows download</th><td><b>{{win_mb}} MB</b></td><td>194 MB</td><td>168 MB</td><td>148 MB</td><td>142 MB</td><td>Mac only, 666 MB</td></tr>
+<tr><th scope="row">On your disk</th><td><b>9.4 MB</b></td><td>617 MB</td><td>542 MB</td><td>440 MB</td><td>Not measured</td><td>Not measured</td></tr>
+<tr><th scope="row">Memory while it waits</th><td><b>6 MB</b></td><td>113 MB</td><td>99 MB</td><td>183 MB</td><td>Not measured</td><td>Not measured</td></tr>
+<tr><th scope="row">Price</th><td><b>Free</b></td><td><b>Free</b></td><td><b>Free</b></td><td>Free for personal use, else $58 once or $29 a year</td><td>Free with limits, else $18 a month</td><td>$29 a month, or $9 a month paid yearly</td></tr>
+<tr><th scope="row">Longest recording</th><td><b>No limit</b></td><td><b>No limit</b></td><td><b>No limit</b></td><td><b>No limit</b>, shared links 5 minutes</td><td>5 minutes, 25 videos</td><td>No free version</td></tr>
+<tr><th scope="row">Your video goes to</th><td><b>your computer</b></td><td><b>your computer</b></td><td><b>your computer</b></td><td>your computer, or Cap's servers for a link</td><td>Loom's servers</td><td><b>your computer</b></td></tr>
+<tr><th scope="row">Runs on</th><td><b>Windows, macOS, Linux</b></td><td><b>Windows, macOS, Linux</b></td><td>Windows</td><td><b>Windows, macOS, Linux</b></td><td>Windows, macOS, browser, phones</td><td>macOS</td></tr>
+<tr><th scope="row">Source code</th><td><b>Open</b>, MIT or Apache</td><td><b>Open</b>, GPL</td><td><b>Open</b>, GPL</td><td><b>Open</b>, AGPL</td><td>Closed</td><td>Closed</td></tr>
+<tr><th scope="row">A link to send right after</th><td>No</td><td>No</td><td><b>Yes</b>, to a service you set up</td><td><b>Yes</b></td><td><b>Yes</b></td><td><b>Yes</b></td></tr>
+<tr><th scope="row">Best at</th><td>Recording, quickly and lightly</td><td>Streaming, mixing scenes</td><td>Screenshots, automation</td><td>Recording and sharing</td><td>Messages for a team</td><td>Polished demos on a Mac</td></tr>
+</tbody></table></div>
+<p class="quiet" style="margin-top:22px">From the makers' own pages on 25 December 2026; disk and memory measured by us that day on a hosted computer without a camera or microphone. On our laptop OPR waits with 13 to 15 MB. Loom's terms don't allow publishing measurements of its free plan. <a href="{{root}}compare/">The full comparison, with sources and method.</a></p>
+</section>
+
+<section class="dark" aria-labelledby="own">
+<h2 id="own">Yours means yours</h2>
+<div class="two">
+<div><h3>There is no server</h3><p>OPR has nowhere to send your recording. It has no account, no telemetry and it doesn't even check for updates. The one download it can make is Cisco's video library on Linux, for computers without a video chip and for exact cuts, and only after you press Download.</p></div>
+<div><h3>You can read the source</h3><p>All of it is on <a href="{{repo}}">GitHub</a>, under a licence that lets you do nearly anything with it. If you'd rather build the program yourself, it's one command.</p></div>
+<div><h3>A crash doesn't eat your take</h3><p>OPR writes the file so that it can be repaired. If the program is killed in minute 48, start it again and it mends what was recorded until then.</p></div>
+<div><h3>It says what it can't do</h3><p>Tested on one Windows laptop, virtual Linux computers and hosted Macs, so not on yours. The <a href="{{docs}}/KNOWN-LIMITATIONS.md">known limitations</a> are written down, and a report from your computer helps more than a star.</p></div>
+</div>
+</section>
+
+<section id="download" aria-labelledby="files">
+<h2 id="files">Download OPR {{version}}</h2>
+<ul class="files">
+<li><strong>Windows</strong> <a data-file="win" data-mb="{{win_mb}}" href="{{win}}">x64, for nearly everybody</a> <span>{{win_mb}} MB, unzip and run</span> <a data-file="winarm" data-mb="{{winarm_mb}}" href="{{winarm}}">ARM</a> <span>{{winarm_mb}} MB, never tried on a real one</span></li>
+<li><strong>macOS</strong> <a data-file="mac" data-mb="{{mac_mb}}" href="{{mac}}">Apple silicon</a> <span>{{mac_mb}} MB</span> <a data-file="macintel" data-mb="{{macintel_mb}}" href="{{macintel}}">Intel</a> <span>{{macintel_mb}} MB, macOS 13 or later</span></li>
+<li><strong>Linux</strong> <a data-file="appimage" data-mb="{{appimage_mb}}" href="{{appimage}}">AppImage, x86_64</a> <span>{{appimage_mb}} MB</span> <a data-file="appimagearm" data-mb="{{appimagearm_mb}}" href="{{appimagearm}}">ARM</a> <span>{{appimagearm_mb}} MB</span> <a href="{{tar}}">tar.xz, x86_64</a> <span>{{tar_mb}} MB</span></li>
+</ul>
+<p class="quiet"><a href="{{sums}}">Checksums</a> and <a href="{{repo}}/releases">older versions</a> are on GitHub. Tried on Windows 11, macOS 15 and 26, Ubuntu 22.04 and 24.04. Windows 10 (from version 1903) and macOS 13 and 14 should work, but nobody has tried them yet.</p>
+<h3 id="first-start" style="margin-top:64px">The first start takes one extra click</h3>
+<p style="margin-top:14px;margin-bottom:22px">OPR isn't signed with a paid certificate, so your computer doesn't know who made it and asks. This is what to do:</p>
+<details><summary>Windows says "Windows protected your PC"</summary><p>Click <b>More info</b>, then <b>Run anyway</b>. That's it, until you get a new version.</p></details>
+<details><summary>macOS refuses to open it</summary><ol><li>Drag OPR into Applications and open it once. macOS refuses.</li><li>Open <b>System Settings</b>, <b>Privacy &amp; Security</b>, scroll down to the line about OPR and click <b>Open Anyway</b>.</li><li>Allow <b>Screen Recording</b> when macOS asks.</li></ol></details>
+<details><summary>Linux</summary><p>Run <code>chmod +x OPR-*.AppImage</code> and start it. It needs PipeWire, ALSA, fontconfig and glibc 2.35, which Ubuntu 22.04, Debian 12, Fedora 36 and anything newer have.</p></details>
+<p style="margin-top:26px">Something else? <a href="{{root}}help/">Help and troubleshooting</a>.</p>
+</section>

@@ -126,6 +126,10 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 /// An empty `id` is the first camera.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
+    #[cfg(test)]
+    if !crate::platform::real_devices() {
+        return Err(Error::DeviceLost("camera"));
+    }
     let id = if id.is_empty() {
         cameras()?.into_iter().next().ok_or(Error::DeviceLost("camera"))?.id
     } else {

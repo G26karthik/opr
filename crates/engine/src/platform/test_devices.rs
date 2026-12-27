@@ -1,14 +1,8 @@
 //! Feature `test-devices`, never in a release: a synthetic camera and a microphone fed from a WAV file, so that the
-//! whole application can be driven without the user's devices. No screen pictures are taken either.
+//! whole application can be driven without the user's devices. A build with it cannot open a real camera, microphone or
+//! system sound, nor even list them: nothing here calls the code that does. No screen pictures are taken either.
 //!
 //! Both devices count from one epoch: the camera flashes and the microphone beeps at every full `PERIOD` of it.
-
-#[cfg(target_os = "linux")]
-use super::linux as real;
-#[cfg(target_os = "macos")]
-use super::macos as real;
-#[cfg(windows)]
-use super::windows as real;
 
 use super::{Device, now};
 use crate::{
@@ -44,30 +38,25 @@ fn epoch() -> i64 {
 }
 
 pub fn cameras() -> Result<Vec<Device>> {
-    let mut list = vec![Device { id: CAMERA_ID.into(), name: "OPR test camera".into() }];
-    list.extend(real::cameras().unwrap_or_default());
-    Ok(list)
+    Ok(vec![Device { id: CAMERA_ID.into(), name: "OPR test camera".into() }])
 }
 
 pub fn microphones() -> Result<Vec<Device>> {
-    let mut list = vec![Device { id: MICROPHONE_ID.into(), name: "OPR test microphone".into() }];
-    list.extend(real::microphones().unwrap_or_default());
-    Ok(list)
+    Ok(vec![Device { id: MICROPHONE_ID.into(), name: "OPR test microphone".into() }])
 }
 
-/// The default camera is the test one, so that no real one opens unless it is chosen.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
     if !id.is_empty() && id != CAMERA_ID {
-        return real::open_camera(id);
+        return Err(Error::DeviceLost("camera"));
     }
     epoch();
     let latency = std::env::var("OPR_TEST_CAMERA_LATENCY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     Ok(Arc::new(TestCamera { scene: Scene::new(), latency: latency * (SECOND / 1000), last: Mutex::new(None) }))
 }
 
-pub fn open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
+pub fn open_microphone(id: &str, _reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
     if !id.is_empty() && id != MICROPHONE_ID {
-        return real::open_microphone(id, reduce_echo);
+        return Err(Error::DeviceLost("microphone"));
     }
     let speech = match std::env::var_os("OPR_TEST_MICROPHONE_WAV") {
         Some(path) => wav(&std::fs::read(path)?)?,
@@ -76,15 +65,11 @@ pub fn open_microphone(id: &str, reduce_echo: bool) -> Result<Box<dyn AudioInput
     Ok(Box::new(Player::new(speech, true)))
 }
 
-/// The real loopback unless `OPR_TEST_SYSTEM_WAV` names a file to play instead.
+/// Silence unless `OPR_TEST_SYSTEM_WAV` names a file to play.
 pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
-    match std::env::var_os("OPR_TEST_SYSTEM_WAV") {
-        Some(path) => Ok(Box::new(Player::new(wav(&std::fs::read(path)?)?, false))),
-        None => real::open_system_audio(),
-    }
+    let sound = std::env::var_os("OPR_TEST_SYSTEM_WAV").map(|path| wav(&std::fs::read(path)?)).transpose()?;
+    Ok(Box::new(Player::new(sound.unwrap_or_default(), false)))
 }
-
-const _: fn(&str) -> Result<Image> = real::screenshot; // replaced, not removed
 
 /// The application's still preview would photograph the real desktop.
 pub fn screenshot(_: &str) -> Result<Image> {
@@ -293,10 +278,12 @@ mod tests {
     }
 
     #[test]
-    fn the_test_devices_are_listed_first_and_are_the_default() {
-        assert_eq!(cameras().unwrap()[0].name, "OPR test camera");
-        assert_eq!(microphones().unwrap()[0].name, "OPR test microphone");
+    fn only_the_test_devices_exist() {
+        assert_eq!((cameras().unwrap().len(), microphones().unwrap().len()), (1, 1));
         assert!(open_camera("").unwrap().latest().is_some());
+        assert!(open_microphone("", false).is_ok() && open_system_audio().is_ok());
+        assert!(matches!(open_camera("another"), Err(Error::DeviceLost(_))));
+        assert!(matches!(open_microphone("another", false), Err(Error::DeviceLost(_))));
     }
 
     #[test]

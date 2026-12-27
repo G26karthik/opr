@@ -2,10 +2,9 @@
 
 ## Which version has what
 
-- **1.1.1** is the version this page describes (tag `v1.1.1`). It has downloads for Windows, macOS and Linux. It is 1.1.0 (tag `v1.1.0`) with one
-  fix, for new recordings made with NVIDIA's encoder.
-- **1.0.0** (tag `v1.0.0`) is the version before them, and **0.1.2** the one before that. "New in" names the first of them with the feature. 0.1.3 and
-  0.1.4 were never published.
+- **1.2.0** is the version this page describes (tag `v1.2.0`). It has downloads for Windows, macOS and Linux.
+- Before it came 1.1.1 (1.1.0 with one fix, for new recordings made with NVIDIA's encoder), 1.1.0, 1.0.0 and 0.1.2. "New in" names the first
+  of them with the feature. 0.1.3 and 0.1.4 were never published.
 
 The check column says how far a new feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).
 
@@ -16,7 +15,8 @@ The check column says how far a new feature was checked. Details and numbers are
 | Linux AppImages (VA-API, NVENC, OpenH264) | Released in 0.1.2 (first Linux release) | Virtual machines only |
 | "Not enough memory to record" message instead of closing (Windows) | Released in 0.1.2 | Memory-capped tests |
 | Instant replay of the last 30 seconds (Settings, off; not on Wayland) | New in 1.0.0 | One Windows recording; shortcut and switch not driven end to end |
-| Cut: trim a recording without re-encoding (button on the result screen); it starts at the first key frame at or after the chosen time (the result screen shows the actual start) and ends at the chosen end | New in 1.0.0 | Unit and file tests; layout not checked by eye |
+| Cut: two handles on the length of the recording, the picture at the one that moves, times that can be typed. It starts and ends at exactly the chosen times. The picture at the start is stored anew without any loss, every other frame is copied | New in 1.0.0; exact and with handles in 1.2.0 | 108 cuts of 27 synthetic recordings by the AMD, NVIDIA and Windows software encoders: every frame is the same, bit for bit. The application under Xvfb. macOS by the test on the hosted Mac. AV1 starts at the next key frame, which the page says before the cut |
+| Even out my voice (off; Settings, Sound) | New in 1.2.0 | Offline, the same sound with and without it: phrases of a synthesised voice between -38 and -12 dB come out within 9 dB of each other instead of 24; a steady voice stays steady. One recording of a real voice |
 | Rename, delete and Copy file on the result screen cover every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file; a rename that would overwrite is refused | New in 1.0.0 | Unit tests with temporary files; clipboard with several files tested on Windows by the list it builds only, not pasted; macOS and Linux code compile-checked by reading only |
 | Crash recovery repairs the recording and only the pointer log and camera file it listed when it started; files of recordings made with 0.1.2 or earlier are left alone | New in 1.0.0 | Unit tests with temporary files |
 | Separate tracks for microphone and system sound (off) | New in 1.0.0 | Windows; Linux (Opus) not run |
@@ -54,7 +54,7 @@ The only network use is optional: on Linux, the download of Cisco's OpenH264 lib
 | Platform | Status | What has been run |
 |---|---|---|
 | Windows 11, x64 | Tested on real hardware | One laptop: Windows 11 build 26300, Ryzen 9 8945HS, Radeon 780M, RTX 4060 Laptop |
-| Windows on ARM | Built, never run | The release workflow builds it on an ARM computer |
+| Windows on ARM | Runs on a hosted computer, never on a real one | The release workflow builds it on an ARM computer, starts the package there and records with it |
 | Linux, X11 | Tested in a virtual machine | Ubuntu 24.04 with GNOME 46 on Xorg: screen, single window, one of two monitors (a split virtual screen), camera and system sound, started and stopped with the shortcut while another window had the focus; area capture, microphone and file copy to the clipboard in tests |
 | Linux, Wayland (portal) | Tested in a virtual machine | Ubuntu 24.04 with the mouse driven by a script. GNOME 46: screen and single window, camera, system sound, pause, stop from the app and from the desktop, cancel, camera unplugged, recovery after the app was killed. KDE Plasma 5.27: screen and single window, camera, stop from the desktop, a second recording |
 | macOS 13 and later (Apple silicon, Intel) | Tested on hosted virtual Macs | macOS 15 and 26 on Apple silicon, macOS 15 on Intel: screen, window, area, system sound, microphone, pause, shortcut, the floating camera bubble (with a synthetic camera), quitting and killing while recording, first start without the permission. No real camera, no Retina display; the frame rate could not be judged there |

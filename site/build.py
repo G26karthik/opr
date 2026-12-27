@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Builds the website into _site: python site/build.py [--out _site] [--draft 2026-12-28]. Standard library only.
+
+pages/*.html are the pages: a few "key: value" lines, an empty line, then the content. {{name}} is replaced.
+The version and the sizes of the downloads come from the latest published release on GitHub, so a build is never ahead of it.
+With --draft and the day it comes out, they come from the draft of DESCRIBES, for publish.yml to put online with it.
+A domain of its own: put it into DOMAIN and point its DNS at GitHub Pages; nothing else changes.
+The film (18 MB) is not in this branch: it is on the published site, and a build fetches it from there.
+"""
+import argparse, html, json, re, shutil, subprocess, urllib.request
+from pathlib import Path
+
+DOMAIN = ""  # for example "opr.example"
+REPO = "G26karthik/opr"
+BASE = f"https://{DOMAIN}/" if DOMAIN else "https://g26karthik.github.io/opr/"
+HERE = Path(__file__).parent
+DESCRIBES = "1.2.0"  # the version whose features the pages describe
+
+
+def release(day):
+    if day:
+        said = subprocess.run(["gh", "release", "view", f"v{DESCRIBES}", "--repo", REPO, "--json", "tagName,assets"], check=True, capture_output=True, text=True).stdout
+        data = json.loads(said) | {"tag_name": f"v{DESCRIBES}", "published_at": day}
+    else:
+        with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=20) as r:
+            data = json.load(r)
+    files = f"https://github.com/{REPO}/releases/download/{data['tag_name']}/"  # a draft names other addresses until it is published
+    return {"version": data["tag_name"].lstrip("v"), "date": data["published_at"][:10], "assets": {a["name"]: [files + a["name"], a["size"]] for a in data["assets"]}}
+
+
+def values(rel):
+    older = tuple(map(int, rel["version"].split("."))) < tuple(map(int, DESCRIBES.split(".")))
+    code = f"https://github.com/{REPO}/blob/main"
+    v = {"version": rel["version"], "date": rel["date"], "repo": f"https://github.com/{REPO}", "code": code, "docs": code + "/docs", "base": BASE}
+    for key, end in {"win": "windows-x64.zip", "winarm": "windows-arm64.zip", "mac": "macos-arm64.dmg", "macintel": "macos-x64.dmg", "appimage": "linux-x86_64.AppImage",
+                     "appimagearm": "linux-aarch64.AppImage", "tar": "linux-x86_64.tar.xz", "tararm": "linux-aarch64.tar.xz"}.items():
+        url, size = next(a for n, a in rel["assets"].items() if n.endswith(end))
+        v[key], v[key + "_mb"] = url, f"{size / 1e6:.1f}"
+    v["sums"] = f"https://github.com/{REPO}/releases/download/v{rel['version']}/SHA256SUMS"
+    v["measured"] = fill((HERE / "measured.html").read_text(encoding="utf-8"), v)
+    v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which isn\'t out yet. Today\'s download is {rel["version"]}: it cuts at key frames instead of the exact frame, and it has no "Even out my voice".</p>' if older else ""
+    return v
+
+
+def fill(text, v):
+    def one(m):
+        if m[1] not in v:
+            raise SystemExit(f"unknown name {{{{{m[1]}}}}}")
+        return v[m[1]]
+    return re.sub(r"\{\{(\w+)\}\}", one, text)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="_site")
+    ap.add_argument("--draft", metavar="DAY")
+    args = ap.parse_args()
+    out = Path(args.out)
+    for name in ("opr-film.mp4", "opr-film.av1.mp4"):
+        if not (HERE / "static/video" / name).exists():
+            urllib.request.urlretrieve(BASE + "video/" + name, HERE / "static/video" / name)
+    shutil.rmtree(out, ignore_errors=True)
+    shutil.copytree(HERE / "static", out)
+    v, layout, urls = values(release(args.draft)), (HERE / "layout.html").read_text(encoding="utf-8"), []
+    for page in sorted((HERE / "pages").glob("*.html")):
+        head, body = page.read_text(encoding="utf-8").split("\n\n", 1)
+        meta = dict(line.split(": ", 1) for line in head.splitlines())
+        path = meta["path"].strip("/")
+        up = "../" * (path.count("/") + 1) if path else "./"
+        url = BASE + (path + "/" if path else "")
+        extra = {"root": up, "url": url, "title": html.escape(fill(meta["title"], v)), "description": html.escape(fill(meta["description"], v), quote=True), "kind": meta.get("kind", "guide")}
+        extra["data"] = fill((HERE / "data.json").read_text(encoding="utf-8"), v | extra) if not path else json.dumps(
+            {"@context": "https://schema.org", "@type": "TechArticle", "headline": fill(meta["title"], v), "description": fill(meta["description"], v), "url": url, "image": BASE + "img/card.jpg"})
+        target = out / path / "index.html"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(fill(layout, v | extra | {"content": fill(body, v | extra)}), encoding="utf-8")
+        urls.append(url)
+    (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "".join(f"<url><loc>{u}</loc><lastmod>{v['date']}</lastmod></url>\n" for u in urls) + "</urlset>\n", encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {BASE}sitemap.xml\n", encoding="utf-8")
+    (out / "llms.txt").write_text(fill((HERE / "llms.txt").read_text(encoding="utf-8"), v), encoding="utf-8")
+    (out / "404.html").write_text(fill(layout, v | {"root": BASE, "url": BASE, "title": "Not here - OPR", "description": "This page does not exist.", "kind": "guide", "data": "{}", "content": '<article class="text"><h1>Nothing here</h1><p>The page may have moved. <a href="' + BASE + '">Go to the start</a>.</p></article>'}), encoding="utf-8")
+    (out / ".nojekyll").write_text("")
+    if DOMAIN:
+        (out / "CNAME").write_text(DOMAIN + "\n")
+    missing = [f"{p.relative_to(out)}: {m}" for p in out.rglob("*.html") if p.name != "404.html" for m in re.findall(r'(?:href|src|poster)="(?!https?:|#|mailto:|data:)([^"#]+)', p.read_text(encoding="utf-8")) if not ((p.parent / m).exists())]
+    if missing:
+        raise SystemExit("broken links:\n" + "\n".join(missing))
+    print(f"{len(urls)} pages for version {v['version']} in {out}")
+
+
+if __name__ == "__main__":
+    main()

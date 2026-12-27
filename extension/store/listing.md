@@ -100,7 +100,8 @@ its website are out, and never overwrites. The pull request has to be merged as 
 2. **Chrome account** (owner): [chrome.google.com/webstore/devconsole](https://chrome.google.com/webstore/devconsole). Two-step sign-in on, one-time fee of 5 dollars, publisher name, a confirmed contact address, trader or non-trader. The contact address is public, and so is what a trader enters: use an address made for this. The account's address cannot be changed later.
 3. **Edge account** (owner): [partner.microsoft.com](https://partner.microsoft.com/dashboard/microsoftedge) with a Microsoft or GitHub sign-in. Free. Type *Individual*; country and type cannot be changed later.
 4. Privacy page online and readable without a sign-in.
-5. `npm run package`; its sha256 is the one that was tested.
+5. The package of the last green run of *Extension* on GitHub (artifact `package`: the zip and `BUILD.json` with its commit and sha256). `python tools/check.py --only extension-package`
+   builds the same bytes from that commit, and `python tools/check.py --release ext-v2.0.0` says whether the versions agree.
 6. Upload to both as a draft, paste the texts above, add the pictures.
 7. **Owner's yes for submitting.** In Chrome, switch off publishing by itself after the review.
 8. Install it from the store as a named tester, once on Chrome and once on Edge.
