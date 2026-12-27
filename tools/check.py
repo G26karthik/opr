@@ -480,9 +480,11 @@ def execute(names):
     for name, said in bad:
         lines = said.strip().splitlines()
         # The lines that say what is wrong first: a long output ends with a summary, not with the reason.
-        reasons = [x for x in lines if re.search(r"FAIL|^error|\berror\[|panicked|^not ok|^Diff in", x)][:12]
+        found = [i for i, x in enumerate(lines) if re.search(r"FAIL|^error|\berror\[|panicked|^not ok|^Diff in", x)][:12]
+        reasons = [x for i in found for x in lines[i:i + 4]]  # what was seen stands below what went wrong
+        last = 400 if os.environ.get("CI") else 40  # on GitHub nobody can open the file
         print(f"\n---- {name} (all of it: target/check/{name}.log)")
-        print("\n".join(dict.fromkeys(reasons + lines[-40:] if len(lines) > 60 else lines)))
+        print("\n".join(dict.fromkeys(reasons + lines[-last:] if len(lines) > last + 20 else lines)))
     print(f"\n{len(results) - len(bad)} of {len(results)} checks passed in {time.time() - began:.0f} s" + (f". Failed: {', '.join(n for n, _ in bad)}" if bad else ""))
     return not bad
 
