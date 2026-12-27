@@ -16,18 +16,18 @@ try {
   await press();
   const p = await b.find(t => t.url.endsWith('panel.html?side'));
   const words = () => p.run('return document.body.innerText.replace(/\\s+/g, " ")');
-  const until = async (text, ms = 15000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w); await sleep(50); } };
+  const until = async (text, ms = 60000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w); await sleep(50); } };
   await until('Record');
   check('the page beside the panel is shown in it', await when('a picture of the page', () => p.run("return !!document.querySelector('.stage > img')")));
   await p.run("document.querySelector('.record').click()");
-  await until('Stop', 60000); // a silent hardware encoder is given 12 s
+  await until('Stop');
   await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
   const t = Date.now();
   await press();
   const w = await until('Put into');
   check('the button stops the recording', w.includes('0:0'), { ms: Date.now() - t, w });
   await p.run("[...document.querySelectorAll('button')].find(b => b.innerText.includes('Put into')).click()");
-  for (let i = 0; i < 100 && !(await page.run('return got.length')); i++) await sleep(50);
+  await when('the page has the file', () => page.run('return got.length'));
   check('the page got the file', (await page.run('return got.length')) === 1, { ...(await page.run('return got[0]')), msAfterStop: Date.now() - t });
   // Another page, on which the button was not pressed.
   const other = await b.attach((await b.send('Target.createTarget', { url: s.url + '/composers.html?other' })).targetId);

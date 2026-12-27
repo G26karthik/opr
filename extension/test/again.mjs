@@ -16,7 +16,7 @@ for (let i = 0; i < times; i++) try {
   await p.say('stop');
   await p.until('idle');
   await p.say('start', { countdown: 0 });
-  await p.until('recording', 25000);
+  await p.until('recording', 60000);
   await sleep(300);
   await p.say('stop');
   await p.until('idle');

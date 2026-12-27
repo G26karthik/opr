@@ -121,10 +121,11 @@ class Recording {
     this.delay.camera = Infinity;
     if (!stream) { this.camera?.close(); this.camera = this.moving = this.at = null; this.fresh.layout = true; return; }
     const reader = this.cameraReader = stream.getReader(), gone = () => { this.setCamera(null); postMessage({ type: 'lost', name: 'camera' }); };
-    let seen = false;
+    let there = false;
+    const tell = now => { if (now !== there) postMessage({ type: 'camera', there: there = now }); };
     this.cameraAlive = now();
     // A camera may be open and send nothing, for example when another program holds it. It is opened again.
-    const watch = setInterval(() => { if (reader !== this.cameraReader || this.stopping) clearInterval(watch); else if (now() - this.cameraAlive > NO_PICTURE) gone(); }, 250);
+    const watch = setInterval(() => { if (reader !== this.cameraReader || this.stopping) clearInterval(watch); else if (now() - this.cameraAlive > NO_PICTURE) gone(); else if (now() - this.cameraAlive > 1e6) tell(false); }, 250);
     (async () => {
       for (;;) {
         const { value, done } = await reader.read().catch(() => ({ done: true }));
@@ -135,8 +136,7 @@ class Recording {
         this.cameraAlive = now();
         this.cameraShot = this.taken(value, 'camera');
         this.fresh.camera = true;
-        if (!seen) postMessage({ type: 'camera' });
-        seen = true;
+        tell(true);
         this.wake();
         await turn();
       }

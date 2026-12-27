@@ -13,7 +13,7 @@ try {
   const p = await panel(b);
   await page.send('Page.bringToFront');
   await p.say('start', { countdown: 0 });
-  await p.until('recording');
+  await p.until('recording', 60000);
   await sleep(seconds * 1000);
   await p.say('stop');
   await p.until('saving').catch(() => {});

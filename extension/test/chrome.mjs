@@ -8,7 +8,31 @@ import path from 'node:path';
 
 export const here = import.meta.dirname;
 export const out = path.join(here, 'out');
-export const SRC = process.env.EXT || path.join(here, '../src'); // EXT: an unpacked package, to test what users get
+/** Makes the hardware encoder of an unpacked extension take pictures and give none back, as on hosted Macs and with some graphics drivers. */
+export function deaden(dir) {
+  const code = path.join(dir, 'worker.js');
+  fs.writeFileSync(path.join(dir, 'dead.js'), `const Real = VideoEncoder;
+globalThis.VideoEncoder = class extends Real {
+  static async isConfigSupported(c) { return c.hardwareAcceleration === 'prefer-hardware' ? { supported: true } : Real.isConfigSupported(c); }
+  configure(c) { this.dead = c.hardwareAcceleration === 'prefer-hardware'; if (!this.dead) super.configure(c); }
+  get state() { return this.dead ? 'configured' : super.state; }
+  encode(f, o) { if (!this.dead) super.encode(f, o); }
+  flush() { return this.dead ? new Promise(() => {}) : super.flush(); }
+};`);
+  if (!fs.readFileSync(code, 'utf8').startsWith("import './dead.js'")) fs.writeFileSync(code, "import './dead.js';\n" + fs.readFileSync(code, 'utf8'));
+  return dir;
+}
+// EXT: an unpacked package, to test what users get. WEAK: like a hosted Mac, without a graphics card and with a hardware encoder that is dead.
+const given = process.env.EXT || path.join(here, '../src');
+export const SRC = process.env.WEAK ? weak() : given;
+function weak() {
+  process.env.SLOW = '1';
+  process.env.FLAGS = '--disable-gpu --disable-accelerated-video-encode';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opr-weak-'));
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync(given, dir, { recursive: true });
+  return deaden(dir);
+}
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** Waits until something is so and returns it, however long this computer takes. A pause of a fixed length is right only on the computer it was tried on. */
 export async function when(what, is, ms = 20000) {

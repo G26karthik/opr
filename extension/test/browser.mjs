@@ -1,10 +1,9 @@
 // The cases that lose recordings elsewhere, each in a real browser: node test/browser.mjs [name...]
-import { NOWHERE, allowed, browser, ffprobe, serve, sleep } from './chrome.mjs';
+import { NOWHERE, allowed, browser, deaden, ffprobe, serve, sleep } from './chrome.mjs';
 import { describe, panel } from './record.mjs';
 import { sync } from './sync.mjs';
 import { share } from './share.mjs';
 import fs from 'node:fs';
-import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const s = await serve(), wanted = process.argv.slice(2);
@@ -140,6 +139,22 @@ const cases = {
     check('it is opened again, and the recording waits for its first picture', opened > 1 && all.every(f => f.seen[0]), { opened, story: story(all) });
     healthy(file);
   },
+  // The camera sends pictures, stops before the recording has begun, and needs seconds to be opened again.
+  async cameraStops() {
+    await p.recorder.run(`const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); globalThis.opened = 0;
+      navigator.mediaDevices.getUserMedia = async c => {
+        if (!c.video) return g(c);
+        if (opened++) { await new Promise(r => setTimeout(r, 5000)); return g(c); }
+        const e = document.createElement('canvas'), x = e.getContext('2d'), s = e.captureStream();
+        let n = 0; const t = setInterval(() => { x.fillStyle = n % 2 ? '#0f0' : '#0e0'; x.fillRect(0, 0, e.width, e.height); if (n++ > 20) clearInterval(t); }, 50);
+        return s;
+      };`);
+    const info = await start({ countdown: 6, camera: 'default', layout: { x: 0.9, y: 0.8, size: 0.3, shape: 'square', mirror: false } });
+    await grow(2);
+    const { file } = await stop('camera-stops'), all = pictures(file, [[Math.round(info.w * 0.9), Math.round(info.h * 0.8) - 60]]), opened = await p.recorder.run('return opened');
+    check('the recording begins when it is back', opened > 1 && all.every(f => f.seen[0]), { opened, story: story(all) });
+    healthy(file);
+  },
   // A camera that never sends anything: with a screen the recording begins without it and says so, alone it does not begin.
   async deadCamera() {
     await p.recorder.run("navigator.mediaDevices.getUserMedia = async () => document.createElement('canvas').captureStream(0);");
@@ -203,14 +218,8 @@ const cases = {
   // The hardware encoder takes pictures and gives none back, from the first moment on: the test that runs since the panel was opened counts.
   async deadHardware() {
     await b.close();
-    const ext = allowed(), code = path.join(ext.path, 'worker.js');
-    fs.writeFileSync(path.join(ext.path, 'dead.js'), `const Real = VideoEncoder;
-globalThis.VideoEncoder = class extends Real {
-  configure(c) { this.dead = c.hardwareAcceleration === 'prefer-hardware'; super.configure(c); }
-  encode(f, o) { if (!this.dead) super.encode(f, o); }
-  flush() { return this.dead ? new Promise(() => {}) : super.flush(); }
-};`);
-    fs.writeFileSync(code, "import './dead.js';\n" + fs.readFileSync(code, 'utf8'));
+    const ext = allowed();
+    deaden(ext.path);
     b = await browser({ ext: ext.path });
     page = await b.open(s.url + '/scene.html?s=app');
     p = await panel(b);
@@ -250,7 +259,7 @@ globalThis.VideoEncoder = class extends Real {
     const t = Date.now(), { file } = await stop('own-link');
     check('the next recording may start before the upload is done', true, Date.now() - t + ' ms after stop');
     let links = [];
-    for (let i = 0; i < 100 && !links.length; i++, await sleep(50)) links = await p.recorder.run('return links');
+    for (let i = 0; i < 600 && !links.length; i++, await sleep(50)) links = await p.recorder.run('return links');
     check('there is a link', links[0]?.url === server.url + '/v/' + id, { ...links[0], after: links[0]?.at - t });
     const got = Buffer.from(await (await fetch(links[0].url + '/video.mp4')).arrayBuffer());
     check('the shared copy is the same file', got.equals(fs.readFileSync(file)), got.length);
@@ -263,7 +272,7 @@ globalThis.VideoEncoder = class extends Real {
     await sleep(2500);
     const { file } = await stop('refused-link');
     let links = [];
-    for (let i = 0; i < 100 && !links.length; i++, await sleep(50)) links = await p.recorder.run('return links');
+    for (let i = 0; i < 600 && !links.length; i++, await sleep(50)) links = await p.recorder.run('return links');
     check('the panel is told, and the recording is there', /401/.test(links[0]?.error ?? ''), links[0]);
     healthy(file);
     server.close();
@@ -274,7 +283,7 @@ globalThis.VideoEncoder = class extends Real {
     await sleep(1000);
     server.store.set(id + '/1', Buffer.from('sent before'));
     await p.say('discard');
-    for (let i = 0; i < 60 && server.store.size; i++) await sleep(50);
+    for (let i = 0; i < 600 && server.store.size; i++) await sleep(50);
     check('a discarded recording leaves nothing on the server', !server.store.size && server.log.some(l => l[0] === 'DELETE' && l[2] === 200), server.log);
     server.close();
   },

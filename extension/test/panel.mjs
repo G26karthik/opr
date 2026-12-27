@@ -33,8 +33,9 @@ try {
     });
     if (waited) console.log('     "' + text + '" was grey at first');
   };
-  const until = async (text, ms = 15000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w + ' ' + JSON.stringify(await p.run('return problems'))); await sleep(50); } };
+  const until = async (text, ms = 60000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w + ' ' + JSON.stringify(await p.run('return problems'))); await sleep(50); } };
   console.log('window', win, await p.run('return [innerWidth, innerHeight]'));
+  const gets = n => when('the page has ' + n + ' files', async () => (await page.run('return got.length')) >= n);
   /** Another page in the same tab; done when it is ready and the panel has noticed. */
   const visit = async query => {
     await page.run('globalThis.old = true');
@@ -62,7 +63,7 @@ try {
   await until('Cancel');
   await sleep(700);
   await shot('countdown');
-  await until('Stop', 60000); // a silent hardware encoder is given 12 s
+  await until('Stop');
   check('the panel shows what is being recorded', await when('a picture of it', () => p.run("const i = document.querySelector('.stage img'); return i?.naturalWidth === 480 && !i.hidden")));
   await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
   await shot('recording');
@@ -80,7 +81,7 @@ try {
     await page.run(`document.getElementById('${where}').focus()`);
     const n = await page.run('return got.length');
     await press('Put into');
-    for (let i = 0; i < 100 && (await page.run('return got.length')) === n; i++) await sleep(50);
+    await gets(n + 1);
     const g = await page.run('return got.at(-1)');
     check('handed over by ' + where, g && g.plays.startsWith('1920 x 1080') && g.type === 'video/mp4', g);
   }
@@ -90,22 +91,22 @@ try {
   await shot('cut');
   const n = await page.run('return got.length');
   await press('Put into');
-  for (let i = 0; i < 200 && (await page.run('return got.length')) === n; i++) await sleep(50);
+  await gets(n + 1);
   const all = await page.run('return got');
   check('the cut is sent without its start', Math.abs(parseFloat(all.at(-1).plays.split(', ')[1]) - (parseFloat(all[0].plays.split(', ')[1]) - 2)) < 0.05, all.at(-1));
   // A size that would blur text: OPR says so, and offers parts.
   const small = Math.round(all[0].size * (process.env.SLOW && process.platform !== 'darwin' ? 0.45 : 0.27)); // software cannot go as low as a graphics card
   await p.run(`(await import('./panel.js')).options.target = ${small};`);
   await press('Put into');
-  console.log('     at ' + small + ' bytes: ' + ((await until('no longer be readable', 20000).catch(async e => { throw new Error('the copy was not refused; ' + JSON.stringify(await p.run("const b = document.querySelector('progress'); return { making: !b.hidden, share: b.value, grey: document.querySelector('.pill.main').disabled }")) + ', the page has ' + (await page.run('return got.length')) + ' files, before ' + (n + 1) + '. ' + e.message); })).match(/About [\d:]+ fit/)?.[0]));
+  console.log('     at ' + small + ' bytes: ' + ((await until('no longer be readable').catch(async e => { throw new Error('the copy was not refused; ' + JSON.stringify(await p.run("const b = document.querySelector('progress'); return { making: !b.hidden, share: b.value, grey: document.querySelector('.pill.main').disabled }")) + ', the page has ' + (await page.run('return got.length')) + ' files, before ' + (n + 1) + '. ' + e.message); })).match(/About [\d:]+ fit/)?.[0]));
   await sleep(300);
   await shot('refused');
   const before = await page.run('return got.length');
   await p.run("[...document.querySelectorAll('button')].find(b => /^Send \\d+ parts/.test(b.innerText)).click()");
-  await until('parts given to', 60000);
+  await until('parts given to');
   // The page notes a file only once it has played it.
   const count = Number((await words()).match(/(\d+) parts given to/)?.[1]);
-  for (let i = 0; i < 200 && (await page.run('return got.length')) < before + count; i++) await sleep(50);
+  await gets(before + count);
   const parts = (await page.run('return got')).slice(before);
   check('sent in parts, each within the size', parts.length > 1 && parts.length === count && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
@@ -113,7 +114,7 @@ try {
   // A page that only takes files through its own button.
   await visit('button');
   await press('Put into');
-  await until('attach or upload button', 20000);
+  await until('attach or upload button');
   await lending(page);
   await shot('button');
   const [bx, by] = await page.run("const r = document.getElementById('b').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
@@ -128,12 +129,12 @@ try {
   await shot('ask');
   const [ax, ay] = await page.run("const r = document.getElementById('a').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
   for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: ax, y: ay, button: 'left', clickCount: 1 });
-  for (let i = 0; i < 60 && !(await page.run('return got.length')); i++) await sleep(50);
+  await gets(1);
   check('of two drafts the clicked one gets it', (await page.run('return got')).map(g => g[0]).join() === 'a');
   await visit('button');
   // Left without an answer: the page's button is its own again.
   await press('Put into');
-  await until('attach or upload button', 20000);
+  await until('attach or upload button');
   await lending(page);
   await press('All recordings');
   await when('the page is its own again', () => page.run("return /native code/.test(HTMLInputElement.prototype.click)"));
@@ -142,7 +143,7 @@ try {
   await sleep(400);
   check('nothing is handed over after leaving', (await page.run('return got')).length === 0);
   await p.run("document.querySelector('.take').click()");
-  await sleep(400);
+  await until('New recording');
   await press('All recordings');
   await until('on this computer');
   await shot('list');
@@ -163,7 +164,7 @@ try {
   check('where recordings went is still known', JSON.stringify(await p.run("return (await (await import('./lib/library.js')).listTakes())[0].sent")) === '["127.0.0.1"]');
   // The welcome page, on which the first recording lands.
   const { targetId } = await b.send('Target.createTarget', { url: b.url('welcome.html') }), welcome = await b.attach(targetId);
-  await sleep(1200);
+  await when('the panel is beside the welcome page', () => p.run("return (await import('./panel.js')).here()?.own"));
   await p.run("document.querySelector('.take').click()");
   await until('practice page');
   await press('Put into');
@@ -185,7 +186,7 @@ try {
   await sleep(900);
   await shot('camera-only');
   await p.run("document.querySelector('.record').click()");
-  await until('Stop', 60000); // a silent hardware encoder is given 12 s
+  await until('Stop');
   await when('two seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:02'"));
   await press('Stop');
   const only = await until('1280 x 720');

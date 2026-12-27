@@ -68,7 +68,7 @@ try {
     await panel('return aim(t);');
     const tab = await panel('return t;');
     await page.send('Page.navigate', { url: 'data:text/html,<textarea autofocus>' });
-    await sleep(500);
+    await when('the other site is there', () => page.run("return location.protocol === 'data:' && document.readyState === 'complete'").catch(() => false));
     const gone = await own.run("return (await import('./lib/insert.js')).insert(" + tab + ", new File([new Uint8Array(9)], 'a.mp4')).then(how => how, () => 'refused');");
     check('another site', gone === 'refused', { gone });
 

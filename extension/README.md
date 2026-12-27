@@ -51,6 +51,7 @@ node test/again.mjs, stress.mjs, long.mjs, voice.mjs
 node test/codec.mjs '{...}'       encoder settings against each other, without a recording
 ```
 
-`FLAGS="--disable-gpu --disable-accelerated-video-encode"` tries a computer without a graphics card, `SLOW=1` lowers what is asked of its speed, `EXT=<folder>` tests an unpacked package.
+`WEAK=1` stands for a hosted Mac: no graphics card, and a hardware encoder that never answers. Try it before a push that touches the recorder (two processor threads: `start /affinity 3`, `taskset -c 0,1`).
+`SLOW=1` lowers what is asked of the speed, `EXT=<folder>` tests an unpacked package.
 They start a throwaway headless Chrome with synthetic pages, a synthetic camera and a synthetic voice; no device is opened. `ffmpeg` has to be on the path.
 Results and limits: [docs/V2.md](../docs/V2.md).

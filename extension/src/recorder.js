@@ -57,14 +57,14 @@ const heard = {
   started({ w, h }) { starting = null; set({ phase: 'recording', left: 0, info: { ...state.info, w, h } }); },
   // The picture ended: the user pressed "Stop sharing" or closed the tab.
   ended() { if (running()) orders.stop(); else starting?.fail(new Error('Sharing was stopped before the recording began.')); },
-  camera() { starting?.camera(); if (state.missing === NO_SIGHT) set({ missing: null }); },
+  camera({ there }) { starting?.camera(there); if (there && state.missing === NO_SIGHT) set({ missing: null }); },
   status({ seconds, bytes, levels, at }) {
     const quiet = 'mic' in levels && !state.muted && levels.mic < SILENT ? (state.quiet ?? 0) + 0.2 : 0;
     const warning = lost.size ? 'The ' + [...lost].join(' and the ') + (lost.size > 1 ? ' are' : ' is') + ' gone. The recording goes on without.' : quiet > 5 ? 'No sound from the microphone.' : state.missing ?? null;
     set({ seconds, at, bytes, levels, quiet, warning });
   },
   peek({ picture }) { say('panel', { type: 'peek', picture }); },
-  lost({ name }) { if (name !== 'tab' && open()) { lost.add(DEVICES[name].title); regain(); } },
+  lost({ name }) { if (name === 'camera') starting?.camera(false); if (name !== 'tab' && open()) { lost.add(DEVICES[name].title); regain(); } },
   full() { if (running()) { set({ note: 'The disk is almost full, so the recording was ended.' }); orders.stop(); } },
   trouble({ message }) { console.warn(message); set({ log: [...(state.log ?? []), message].slice(-20) }); },
   async done(take) {
@@ -152,8 +152,9 @@ const orders = {
         options.mic && openMicrophone().catch(e => { missing.push('microphone (' + e.message + ')'); }),
         options.camera && openCamera().catch(e => { missing.push('camera (' + e.message + ')'); }),
       ]);
-      let seen;
-      const inSight = camera && new Promise(r => { seen = r; }), ready = new Promise((yes, no) => { starting = { ready: yes, fail: no, camera: () => seen?.(true) }; });
+      // Whether the camera sends pictures now: it may have stopped again since the first one.
+      let sight = false, seen;
+      const inSight = ms => new Promise(r => { if (sight) return r(true); seen = r; setTimeout(r, ms, false); }), ready = new Promise((yes, no) => { starting = { ready: yes, fail: no, camera: there => { sight = there; if (there) seen?.(true); } }; });
       ready.catch(() => {});
       if (only && !camera) throw new Error('The camera did not start: ' + missing.join());
       const video = picture ? readable(picture) : null;
@@ -178,7 +179,7 @@ const orders = {
       // Nor before the camera has sent a picture: some need seconds, and the recording would begin without a face, or black.
       for (const [wait, missing] of camera ? [[500, 'Waiting for the camera.'], [SIGHT, only ? null : NO_SIGHT]] : []) {
         const { missing: before } = state;
-        if (await Promise.race([inSight, new Promise(r => setTimeout(r, wait))]) || mine !== run) { if (before === 'Waiting for the camera.') set({ missing: null }); break; }
+        if (await inSight(wait) || mine !== run) { if (before === 'Waiting for the camera.') set({ missing: null }); break; }
         if (!missing) throw new Error('The camera sends no picture. Another program may be using it.');
         set({ missing });
       }
