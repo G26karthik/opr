@@ -62,7 +62,7 @@ try {
   await until('Cancel');
   await sleep(700);
   await shot('countdown');
-  await until('Stop');
+  await until('Stop', 60000); // a silent hardware encoder is given 12 s
   check('the panel shows what is being recorded', await when('a picture of it', () => p.run("const i = document.querySelector('.stage img'); return i?.naturalWidth === 480 && !i.hidden")));
   await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
   await shot('recording');
@@ -185,7 +185,7 @@ try {
   await sleep(900);
   await shot('camera-only');
   await p.run("document.querySelector('.record').click()");
-  await until('Stop');
+  await until('Stop', 60000); // a silent hardware encoder is given 12 s
   await when('two seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:02'"));
   await press('Stop');
   const only = await until('1280 x 720');

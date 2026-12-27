@@ -72,6 +72,9 @@ class Recording {
     this.composer = new Composer(w, h);
     this.encoder = Object.assign(new PictureEncoder(w, h, this.fps, s => this.onEncoded(s), m => this.trouble(m)), { avoid: this.avoid });
     const picture = new VideoFrame(this.composer.draw(this.screen, null), { timestamp: 0 });
+    // What was started with the panel has a head start; a second one beside it would wait as long again for an encoder that is dead.
+    const dead = await warming;
+    if (dead && !this.avoid.includes(dead)) this.avoid.push(dead);
     await this.encoder.start(picture);
     picture.close();
     this.writer = new Mp4Writer((b, at) => this.file.write(b, { at }), [{ video: true, scale: 90000, w, h, entries: this.encoder.entries }, ...(this.sound ? [this.sound.track] : [])]);
@@ -309,23 +312,13 @@ class Recording {
   }
 }
 
-let recording;
+let recording, warming; // the first try of an encoder; ends with its name when it said nothing
 const orders = {
   // The first hardware encoder of a browser session needs about five seconds, so one is started as soon as the panel opens. One that says
   // nothing for twelve is not used in this session.
   async warm({ avoid }) {
-    try {
-      const [way] = await encoders(1280, 720, 30, avoid);
-      if (!way) return;
-      const e = new VideoEncoder({ output() {}, error() {} }), c = new OffscreenCanvas(1280, 720);
-      c.getContext('2d').fillRect(0, 0, 1280, 720);
-      e.configure(way);
-      const f = new VideoFrame(c, { timestamp: 0 });
-      e.encode(f, { keyFrame: true, ...(way.bitrateMode === 'quantizer' && { avc: { quantizer: 30 } }) });
-      f.close();
-      if (await Promise.race([e.flush().then(() => true), sleep(12000)])) return e.close();
-      postMessage({ type: 'avoid', name: way.hardwareAcceleration.slice(7) + ' ' + way.bitrateMode });
-    } catch (e) { console.warn('no warm encoder: ' + e); } // the recording finds a way of its own
+    const name = await (warming = tryOut(avoid));
+    if (name) postMessage({ type: 'avoid', name });
   },
   async open({ options, video, sound }) { recording = new Recording(options); await recording.open({ video, sound }); },
   sound({ name, stream }) { recording?.addSound(name, stream); },
@@ -338,6 +331,23 @@ const orders = {
   resume() { recording.resume(); },
   async stop() { await recording.stop(); },
 };
+
+async function tryOut(avoid) {
+  try {
+    const [way] = await encoders(1280, 720, 30, avoid);
+    if (!way) return;
+    const e = new VideoEncoder({ output() {}, error() {} }), c = new OffscreenCanvas(1280, 720);
+    c.getContext('2d').fillRect(0, 0, 1280, 720);
+    e.configure(way);
+    const f = new VideoFrame(c, { timestamp: 0 });
+    e.encode(f, { keyFrame: true, ...(way.bitrateMode === 'quantizer' && { avc: { quantizer: 30 } }) });
+    f.close();
+    const works = await Promise.race([e.flush().then(() => true), sleep(12000)]);
+    e.close();
+    if (!works) return way.hardwareAcceleration.slice(7) + ' ' + way.bitrateMode;
+  } catch (e) { console.warn('no warm encoder: ' + e); } // the recording finds a way of its own
+}
+
 onmessage = async ({ data }) => {
   try { await orders[data.type](data); } catch (e) { postMessage({ type: 'error', order: data.type, message: String(e?.message ?? e), stack: e?.stack }); }
 };

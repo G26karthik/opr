@@ -1,9 +1,10 @@
 // The cases that lose recordings elsewhere, each in a real browser: node test/browser.mjs [name...]
-import { NOWHERE, browser, ffprobe, serve, sleep } from './chrome.mjs';
+import { NOWHERE, allowed, browser, ffprobe, serve, sleep } from './chrome.mjs';
 import { describe, panel } from './record.mjs';
 import { sync } from './sync.mjs';
 import { share } from './share.mjs';
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const s = await serve(), wanted = process.argv.slice(2);
@@ -198,6 +199,32 @@ const cases = {
     const v = ffprobe(file, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time), hole = Math.max(...v.slice(1).map((t, i) => t - v[i]));
     check('the picture stood still for less than 4 s and went on', hole < 4 && v.at(-1) > take.seconds - 1.5, { hole, last: v.at(-1), seconds: take.seconds });
     healthy(file);
+  },
+  // The hardware encoder takes pictures and gives none back, from the first moment on: the test that runs since the panel was opened counts.
+  async deadHardware() {
+    await b.close();
+    const ext = allowed(), code = path.join(ext.path, 'worker.js');
+    fs.writeFileSync(path.join(ext.path, 'dead.js'), `const Real = VideoEncoder;
+globalThis.VideoEncoder = class extends Real {
+  configure(c) { this.dead = c.hardwareAcceleration === 'prefer-hardware'; super.configure(c); }
+  encode(f, o) { if (!this.dead) super.encode(f, o); }
+  flush() { return this.dead ? new Promise(() => {}) : super.flush(); }
+};`);
+    fs.writeFileSync(code, "import './dead.js';\n" + fs.readFileSync(code, 'utf8'));
+    b = await browser({ ext: ext.path });
+    page = await b.open(s.url + '/scene.html?s=app');
+    p = await panel(b);
+    await page.send('Page.bringToFront');
+    await p.say('start', { countdown: 1 });
+    const said = new Set();
+    const { info } = await when('the recording starts', async () => { const t = await p.state(); if (t.missing) said.add(t.missing); return t.phase === 'recording' && t; }, 60000);
+    await grow(2);
+    const { take, file } = await stop('dead-hardware');
+    check('a dead encoder is waited for only once', !take.trouble.length, take.trouble);
+    // Without a hardware encoder there is nothing to wait for.
+    check('the panel says what it waits for', !info.avoid.length || [...said].some(m => m.includes('video encoder')), { said: [...said], avoid: info.avoid });
+    healthy(file);
+    ext.remove();
   },
   async deadSoundEncoder() {
     const w = await b.worker(p.recorder);

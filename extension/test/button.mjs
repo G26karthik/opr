@@ -20,7 +20,7 @@ try {
   await until('Record');
   check('the page beside the panel is shown in it', await when('a picture of the page', () => p.run("return !!document.querySelector('.stage > img')")));
   await p.run("document.querySelector('.record').click()");
-  await until('Stop');
+  await until('Stop', 60000); // a silent hardware encoder is given 12 s
   await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
   const t = Date.now();
   await press();

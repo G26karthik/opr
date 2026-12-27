@@ -16,7 +16,7 @@ function set(change) {
   const before = state.phase;
   state = { ...state, ...change };
   say('panel', { type: 'state', state });
-  if (state.phase !== before || change.left) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, id: state.take?.id }).catch(() => {});
+  if (state.phase !== before || 'left' in change) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, id: state.take?.id }).catch(() => {});
 }
 
 function newWorker() {
@@ -168,7 +168,13 @@ const orders = {
         await Promise.race([new Promise(r => setTimeout(r, 1000)), ready.then(() => new Promise(() => {}))]);
         if (mine !== run) return;
       }
-      await ready;
+      const { missing: noted } = state;
+      if (!await Promise.race([ready.then(() => true), new Promise(r => setTimeout(r, 300))])) {
+        set({ left: 0, missing: noted ?? 'Getting the video encoder ready. The first time this can take some seconds.' });
+        await ready;
+        if (mine !== run) return;
+        set({ missing: noted });
+      }
       // Nor before the camera has sent a picture: some need seconds, and the recording would begin without a face, or black.
       for (const [wait, missing] of camera ? [[500, 'Waiting for the camera.'], [SIGHT, only ? null : NO_SIGHT]] : []) {
         const { missing: before } = state;
