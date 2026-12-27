@@ -1,6 +1,11 @@
 #!/bin/sh
-# What CI checks first, in a minute instead of after a push. Turn on once: git config core.hooksPath .githooks
+# The quick checks for what is being pushed: tools/check.py. Turn on once, for this checkout only: python tools/check.py --install
 # Skip once with: git push --no-verify
-set -e
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -q -- -D warnings
+cd "$(git rev-parse --show-toplevel)" || exit 1
+[ -f tools/check.py ] || exit 0
+for python in python3 python; do
+  # On Windows, python3 can be a stand-in that only opens a shop.
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then exec "$python" tools/check.py --pre-push; fi
+done
+echo "The checks before a push need Python 3.11 or later (tools/check.py)." >&2
+exit 1

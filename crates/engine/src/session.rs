@@ -1732,6 +1732,8 @@ mod tests {
             };
             thread::spawn(move || record_camera(&shared, camera, &path, (Quality::Automatic, 30), &open, &free))
         };
+        // On a busy computer the thread itself may need a second to begin: the camera's first picture says that it has.
+        until(|| !lock(&times).is_empty());
         Run { shared, camera, times, lumas, thread, path }
     }
 
