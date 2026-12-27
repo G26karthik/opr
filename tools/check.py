@@ -63,6 +63,13 @@ def run(*command, cwd=ROOT, env=None):
 TOOLS = {"cargo": "https://rustup.rs", "node": "https://nodejs.org, version 22 or later", "sh": "It comes with Git for Windows.", "cargo-deny": "cargo install cargo-deny --locked", "ffmpeg": "https://ffmpeg.org"}
 
 
+def unix(shell):
+    """A Unix shell. On Windows the one of Git: the bash on the path there may be the one that starts a virtual Linux."""
+    if WINDOWS:
+        return Path(git("--exec-path")).parents[2] / f"usr/bin/{shell}.exe"
+    return shell if shutil.which(shell) else "sh"
+
+
 def git(*args):
     return run("git", *args).strip()
 
@@ -272,8 +279,9 @@ def packaging_files():
     """Scripts parse, tables are well formed, Unix scripts have Unix line ends, and the version stands where it has to."""
     said = []
     for f in [*tracked("*.sh"), ".githooks/pre-push"]:
+        # With the shell the script asks for; dash where there is one, because a sh that is bash forgives what others do not.
         try:
-            run("sh", "-n", f)
+            run(unix("bash" if "bash" in read(f).split("\n", 1)[0] else "dash"), "-n", f)
         except Failed as e:
             said.append(str(e))
     said += [f"{line.split()[-1]} has Windows line ends in git" for line in git("ls-files", "--eol", "*.sh", ".githooks/*").splitlines() if not line.startswith("i/lf")]
@@ -368,7 +376,7 @@ def hygiene():
         if re.search(rb"gh[pousr]_[A-Za-z0-9]{30}|github_pat_\w{40}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{20}", data):
             said.append(f"{n}: looks like a key or a token")
     private = git("config", "--get", "user.email") if not CI else ""
-    for line in git("log", "--format=%h%x00%ae%x00%ce%x00%B%x01", f"{BASE}..HEAD").split("\x01") if BASE else []:
+    for line in git("log", "--format=%h%x00%ae%x00%ce%x00%B%x01", "HEAD", "--not", "--remotes").split("\x01"):  # those that nobody has yet
         if line.strip():
             commit, author, committer, message = line.strip().split("\0")
             if private.endswith("users.noreply.github.com") and not all(a.endswith(("users.noreply.github.com", "noreply@github.com")) for a in (author, committer)):
