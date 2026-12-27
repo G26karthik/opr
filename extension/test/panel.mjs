@@ -1,5 +1,5 @@
 // The panel as people use it, in Chrome's real side panel, with pictures of every screen in out/: node test/panel.mjs
-import { allowed, browser, out, serve, sleep } from './chrome.mjs';
+import { allowed, asking, browser, lending, out, serve, sleep, when } from './chrome.mjs';
 import { share } from './share.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +11,7 @@ const check = (what, ok, seen) => { if (!ok) failed++; console.log((ok ? 'ok   '
 try {
   await b.open(s.url + '/scene.html?s=app');
   const page = await b.open(s.url + '/composers.html', 1500, 1000);
-  await sleep(1500);
+  await when('the page is there', () => page.run("return !!document.getElementById('drop') && !!globalThis.got"));
   await page.run("document.getElementById('drop').focus()");
   // The side panel opens from a click; here from a script that carries one.
   const helper = await b.open(b.url('panel.html'), 400, 300);
@@ -25,15 +25,22 @@ try {
   const words = () => p.run('return document.body.innerText.replace(/\\s+/g, " ")'), press = text => p.run(`const b = [...document.querySelectorAll('button')].find(b => (b.innerText + ' ' + (b.getAttribute('aria-label') ?? '')).includes(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)} + ' in ' + document.body.innerText); b.focus(); b.click();`);
   const until = async (text, ms = 15000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w + ' ' + JSON.stringify(await p.run('return problems'))); await sleep(50); } };
   console.log('window', win, await p.run('return [innerWidth, innerHeight]'));
+  /** Another page in the same tab; done when it is ready and the panel has noticed. */
+  const visit = async query => {
+    await page.run('globalThis.old = true');
+    await page.send('Page.navigate', { url: s.url + '/places.html?' + query });
+    await when('the page is there', () => page.run('return !globalThis.old && globalThis.ready').catch(() => false));
+    await when('the panel has noticed', () => p.run("return (await import('./panel.js')).here()?.title === 'Places'"));
+  };
   try {
   await until('Record');
   await shot('first');
   const key = k => p.run(`document.querySelector('[data-key="${k}"]').click()`);
   await key('camera');
-  await sleep(1500);
+  await when('the camera is seen', () => p.run("return document.querySelector('.bubble video')?.videoWidth"));
   await key('mic');
-  await sleep(1200);
-  check('the microphone is heard before the recording', parseFloat(await p.run("return document.querySelector('[data-key=mic] .level').style.height")) > 0 || parseFloat(await p.run("await new Promise(r => setTimeout(r, 900)); return document.querySelector('[data-key=mic] .level').style.height")) > 0);
+  // Chrome's microphone beeps for a moment once a second: whoever looks only twice can miss it.
+  check('the microphone is heard before the recording', await when('a level', () => p.run("return parseFloat(document.querySelector('[data-key=mic] .level').style.height) > 0")));
   await shot('home');
   await p.run("document.querySelector('.look summary').click()");
   await key('Shapewide');
@@ -46,9 +53,9 @@ try {
   await sleep(700);
   await shot('countdown');
   await until('Stop');
-  await sleep(3200);
+  check('the panel shows what is being recorded', await when('a picture of it', () => p.run("const i = document.querySelector('.stage img'); return i?.naturalWidth === 480 && !i.hidden")));
+  await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
   await shot('recording');
-  check('the panel shows what is being recorded', await p.run("const i = document.querySelector('.stage img'); return i.naturalWidth === 480 && !i.hidden"));
   await key('Camerafull');
   await sleep(1500);
   await shot('full');
@@ -94,35 +101,32 @@ try {
   await p.run("(await import('./panel.js')).options.target = 'auto';");
   check('the parts are asked for once', !(await words()).includes('Click into'));
   // A page that only takes files through its own button.
-  await page.send('Page.navigate', { url: s.url + '/places.html?button' });
-  await sleep(900);
+  await visit('button');
   await press('Put into');
   await until('attach or upload button', 20000);
-  await sleep(300);
+  await lending(page);
   await shot('button');
-  await sleep(200);
   const [bx, by] = await page.run("const r = document.getElementById('b').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
   for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: bx, y: by, button: 'left', clickCount: 1 });
   await until('given to');
   check('handed over through the button of the page', (await page.run('return got'))[0]?.[0] === 'button', await page.run('return got'));
   // Two drafts and no cursor: OPR asks, and the clicked one gets it.
-  await page.send('Page.navigate', { url: s.url + '/places.html?two' });
-  await sleep(900);
+  await visit('two');
   await press('Put into');
   await until('Click into the text box');
-  await sleep(300);
+  await asking(page);
   await shot('ask');
   const [ax, ay] = await page.run("const r = document.getElementById('a').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]");
   for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: ax, y: ay, button: 'left', clickCount: 1 });
   for (let i = 0; i < 60 && !(await page.run('return got.length')); i++) await sleep(50);
   check('of two drafts the clicked one gets it', (await page.run('return got')).map(g => g[0]).join() === 'a');
-  await page.send('Page.navigate', { url: s.url + '/places.html?button' });
-  await sleep(900);
+  await visit('button');
   // Left without an answer: the page's button is its own again.
   await press('Put into');
   await until('attach or upload button', 20000);
+  await lending(page);
   await press('All recordings');
-  await sleep(400);
+  await when('the page is its own again', () => page.run("return /native code/.test(HTMLInputElement.prototype.click)"));
   await page.send('Page.setInterceptFileChooserDialog', { enabled: true });
   await page.run("document.getElementById('b').click()");
   await sleep(400);
@@ -153,8 +157,7 @@ try {
   await p.run("document.querySelector('.take').click()");
   await until('practice page');
   await press('Put into');
-  await sleep(1500);
-  check('the practice page plays it', await welcome.run("const v = document.querySelector('#box video'); return v?.readyState >= 1 && v.videoWidth === 1920"));
+  check('the practice page plays it', await when('the video in the box', () => welcome.run("const v = document.querySelector('#box video'); return v?.readyState >= 1 && v.videoWidth === 1920")));
   fs.writeFileSync(path.join(out, 'welcome.png'), Buffer.from((await welcome.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   // Choosing the camera before Chrome has allowed it: nothing changes until it has.
   await b.send('Browser.setPermission', { origin: 'chrome-extension://' + b.extension, permission: { name: 'camera' }, setting: 'prompt' });
@@ -165,18 +168,18 @@ try {
   const source = () => p.run("return [...document.querySelectorAll('[aria-label=\\'What to record\\'] [aria-checked=true]')].map(b => b.innerText).join()");
   const asked = await source();
   await b.send('Browser.setPermission', { origin: 'chrome-extension://' + b.extension, permission: { name: 'camera' }, setting: 'granted' });
-  await p.run("const c = new BroadcastChannel('opr'); c.postMessage({ to: 'panel', type: 'permitted', want: 'camera' }); await new Promise(r => setTimeout(r, 600));");
-  check('the camera is chosen once it is allowed', asked === 'Tab' && (await source()) === 'Camera', [asked, await source()]);
+  await p.run("const c = new BroadcastChannel('opr'); c.postMessage({ to: 'panel', type: 'permitted', want: 'camera' });");
+  check('the camera is chosen once it is allowed', asked === 'Tab' && await when('the camera is chosen', async () => (await source()) === 'Camera'), asked);
   await question.close().catch(() => {});
   // Only the camera.
   await sleep(900);
   await shot('camera-only');
   await p.run("document.querySelector('.record').click()");
   await until('Stop');
-  await sleep(2500);
+  await when('two seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:02'"));
   await press('Stop');
   const only = await until('1280 x 720');
-  check('a recording of the camera alone', /0:0[23], /.test(only), only.slice(0, 60));
+  check('a recording of the camera alone', /0:0[2-5], /.test(only), only.slice(0, 60));
   await sleep(700);
   await shot('camera-result');
   check('no errors in the panel', !(await p.run('return problems')).length, await p.run('return problems'));

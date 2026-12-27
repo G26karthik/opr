@@ -6,7 +6,8 @@ const phase = async () => (await chrome.storage.session.get('phase')).phase ?? '
 
 let creating;
 async function recorder() {
-  if (await chrome.offscreen.hasDocument()) return;
+  // While it is being made it exists already, but does not listen yet.
+  if (!creating && await chrome.offscreen.hasDocument()) return;
   creating ??= chrome.offscreen.createDocument({ url: 'recorder.html', reasons: ['DISPLAY_MEDIA', 'USER_MEDIA'], justification: 'Records the screen, the microphone and the camera while other pages are used.' })
     .finally(() => { creating = null; });
   await creating;

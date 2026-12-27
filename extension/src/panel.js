@@ -146,9 +146,14 @@ export function sizeChoice(changed = () => {}) {
   return { field: el('label.field', {}, 'Make it fit', s), name };
 }
 
+let answered;
+/** The recorder has said something: from then on it hears orders. On a slow computer that takes a while after the panel has opened. */
+const listening = new Promise(r => { answered = r; });
+
 async function start() {
   notice = null;
   await chrome.runtime.sendMessage({ to: 'background', type: 'wake' });
+  await listening;
   chrome.storage.session.set({ home: page?.id ?? null });
   const { source, micOn, mic, cameraOn, camera, layout, countdown, look, fps, cleanVoice, server, uploadLive } = options;
   say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: (cameraOn || source === 'camera') && camera, layout, countdown, look, fps, cleanVoice, target: target(), share: server && uploadLive && { ...server, id: newId() } });
@@ -298,6 +303,7 @@ channel.onmessage = ({ data }) => {
   if (data.type === 'link') screen.link?.(data);
   if (data.type === 'peek') screen.peek?.(data.picture);
   if (data.type !== 'state') return;
+  answered();
   const before = state;
   state = data.state;
   // The panel would be in the picture.

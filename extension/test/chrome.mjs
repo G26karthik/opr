@@ -10,6 +10,17 @@ export const here = import.meta.dirname;
 export const out = path.join(here, 'out');
 export const SRC = process.env.EXT || path.join(here, '../src'); // EXT: an unpacked package, to test what users get
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+/** Waits until something is so and returns it, however long this computer takes. A pause of a fixed length is right only on the computer it was tried on. */
+export async function when(what, is, ms = 20000) {
+  for (const end = Date.now() + ms; ; await sleep(50)) {
+    const v = await is();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('never happened within ' + ms / 1000 + ' s: ' + what);
+  }
+}
+/** What a page looks like once OPR listens in it: for a press on the page's own button, or for a click into one of its outlined boxes. */
+export const lending = page => when('OPR waits for the attach button', () => page.run("return !/native code/.test(HTMLInputElement.prototype.click)"));
+export const asking = page => when('OPR outlines the text boxes', () => page.run('return document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity).length'));
 const windows = process.platform === 'win32';
 export const NOWHERE = windows ? 'NUL' : '/dev/null';
 const EXE = process.env.BROWSER ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';

@@ -1,5 +1,5 @@
 // Every way in which a page may take a file, and every way in which it could reach the wrong place: node test/insert.mjs [case...]
-import { allowed, browser, serve, sleep } from './chrome.mjs';
+import { allowed, asking, browser, lending, serve, sleep, when } from './chrome.mjs';
 
 // Where the file has to land without a question; null: it must not land anywhere before the page's own button is pressed.
 const EXPECTED = { title: 'description', stopper: 'paste', zone: 'zone', welcome: 'editor', items: 'entry', frame: 'frame', shadow: 'shadow', field: 'f', button: 'button', label: 'label', picker: 'picker', nothing: null, drafts: null, fields: 'proof' };
@@ -8,7 +8,7 @@ let failed = 0;
 const check = (name, ok, seen) => { if (!ok) failed++; console.log((ok ? 'ok   ' : 'FAIL ') + name + ': ' + JSON.stringify(seen)); };
 try {
   const page = await b.open(s.url + '/blank.html', 1000, 900), own = await b.open(b.url('panel.html'), 420, 900);
-  const open = async name => { await page.send('Page.navigate', { url: s.url + '/places.html?' + name }); await sleep(400); for (let i = 0; i < 50 && !(await page.run('return globalThis.ready')); i++) await sleep(50); await page.send('Page.bringToFront'); };
+  const open = async name => { await page.run('globalThis.old = true'); await page.send('Page.navigate', { url: s.url + '/places.html?' + name }); await when('the page is there', () => page.run('return !globalThis.old && globalThis.ready').catch(() => false)); await page.send('Page.bringToFront'); };
   const panel = code => own.run("const { aim, askBox, giveUp, insert, leave, lendToButton } = await import('./lib/insert.js'), t = (await chrome.tabs.query({ title: 'Places' }))[0].id, f = (n = 4e6) => new File([new Uint8Array(n).fill(7)], 'a b.mp4'), wait = ms => new Promise(r => setTimeout(r, ms));" + code);
   /** A click of a person, which a script in the page cannot make. */
   const click = async what => { const [x, y] = await page.run('const r = document.querySelector(' + JSON.stringify(what) + ').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]'); for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
@@ -20,7 +20,7 @@ try {
     let lent = null;
     if (!how && where) {
       const waiting = panel('return lendToButton(t);');
-      await sleep(300);
+      await lending(page);
       await click('#b');
       lent = await waiting;
     }
@@ -33,7 +33,7 @@ try {
     // Two drafts, no cursor: OPR asks, and only the one that is clicked gets it.
     await open('two');
     const sure = await panel('return aim(t);'), asked = panel('return askBox(t);');
-    await sleep(300);
+    await asking(page);
     const lines = await page.run('return document.getAnimations().length');
     await click('#a');
     const chosen = await asked, how = await panel('const how = await insert(t, f()); await leave(t); return how;');
@@ -50,7 +50,7 @@ try {
       const sure = await panel('return aim(t);');
       await change();
       const how = await panel('return insert(t, f());'), none = await got(), again = panel('return askBox(t);');
-      await sleep(300);
+      await asking(page);
       await click('#e');
       const chosen = await again, then = await panel('const how = await insert(t, f()); await leave(t); return how;');
       check(name, sure && how === 'changed' && !none.length && chosen === 'chosen' && then === 'drop' && (await got()).length === 1 && await clean(), { sure, how, none, chosen, then, got: await got() });
@@ -74,9 +74,9 @@ try {
 
     // Cancelled, then handed again: the first one's end must not take the second one's file away.
     await page.send('Page.navigate', { url: s.url + '/places.html?button' });
-    await sleep(600);
+    await when('the page is there', () => page.run("return !!document.getElementById('b') && globalThis.ready").catch(() => false));
     const seen = await panel('await aim(t); await insert(t, f(1000)); const first = lendToButton(t); await wait(200); await giveUp(t); await leave(t); const a = await first; await aim(t); await insert(t, f(2000)); globalThis.second = lendToButton(t); return a;');
-    await sleep(800);
+    await lending(page);
     // A script that opens a file window by itself gets nothing.
     await page.run("const i = document.createElement('input'); i.type = 'file'; i.onchange = () => got.push(['WRONG']); i.click();", false);
     await click('#b');
