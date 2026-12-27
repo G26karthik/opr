@@ -22,7 +22,17 @@ try {
   await p.run('globalThis.problems = []; addEventListener("error", e => problems.push(e.message)); addEventListener("unhandledrejection", e => problems.push(String(e.reason?.stack ?? e.reason)));');
   await sleep(1200);
   const shot = async name => { const { data } = await p.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, 'panel-' + (process.env.DARK ? 'dark-' : '') + name + '.png'), Buffer.from(data, 'base64')); };
-  const words = () => p.run('return document.body.innerText.replace(/\\s+/g, " ")'), press = text => p.run(`const b = [...document.querySelectorAll('button')].find(b => (b.innerText + ' ' + (b.getAttribute('aria-label') ?? '')).includes(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)} + ' in ' + document.body.innerText); b.focus(); b.click();`);
+  const words = () => p.run('return document.body.innerText.replace(/\\s+/g, " ")');
+  // The page may have the file while the panel still finishes: its buttons are grey until then, and a click on a grey one does nothing.
+  const press = async text => {
+    let waited = 0;
+    await when('a button "' + text + '" that can be pressed', async () => {
+      const did = await p.run(`const b = [...document.querySelectorAll('button')].find(b => (b.innerText + ' ' + (b.getAttribute('aria-label') ?? '')).includes(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)} + ' in ' + document.body.innerText); if (b.disabled) return false; b.focus(); b.click(); return true;`);
+      if (!did) waited++;
+      return did;
+    });
+    if (waited) console.log('     "' + text + '" was grey at first');
+  };
   const until = async (text, ms = 15000) => { for (const end = Date.now() + ms; ;) { const w = await words(); if (w.includes(text)) return w; if (Date.now() > end) throw new Error('no "' + text + '" in: ' + w + ' ' + JSON.stringify(await p.run('return problems'))); await sleep(50); } };
   console.log('window', win, await p.run('return [innerWidth, innerHeight]'));
   /** Another page in the same tab; done when it is ready and the panel has noticed. */
@@ -87,7 +97,7 @@ try {
   const small = Math.round(all[0].size * (process.env.SLOW && process.platform !== 'darwin' ? 0.45 : 0.27)); // software cannot go as low as a graphics card
   await p.run(`(await import('./panel.js')).options.target = ${small};`);
   await press('Put into');
-  await until('no longer be readable', 20000);
+  console.log('     at ' + small + ' bytes: ' + ((await until('no longer be readable', 20000).catch(async e => { throw new Error('the copy was not refused; ' + JSON.stringify(await p.run("const b = document.querySelector('progress'); return { making: !b.hidden, share: b.value, grey: document.querySelector('.pill.main').disabled }")) + ', the page has ' + (await page.run('return got.length')) + ' files, before ' + (n + 1) + '. ' + e.message); })).match(/About [\d:]+ fit/)?.[0]));
   await sleep(300);
   await shot('refused');
   const before = await page.run('return got.length');
@@ -182,6 +192,13 @@ try {
   check('a recording of the camera alone', /0:0[2-5], /.test(only), only.slice(0, 60));
   await sleep(700);
   await shot('camera-result');
+  // The browser owes the panel an answer and never gives it: the panel loads itself again.
+  const stuck = await b.open('about:blank', 420, 900);
+  await stuck.send('Page.enable');
+  await stuck.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (location.protocol === 'chrome-extension:' && !sessionStorage.stuck) { sessionStorage.stuck = 1; chrome.storage.local.get = () => new Promise(() => {}); }" });
+  await stuck.send('Page.navigate', { url: b.url('panel.html') });
+  check('a panel that stays empty loads itself again', await when('the panel draws itself', () => stuck.run("return sessionStorage.tries === '1' && document.getElementById('app').childElementCount > 0").catch(() => false), 40000));
+  await stuck.close();
   check('no errors in the panel', !(await p.run('return problems')).length, await p.run('return problems'));
   } catch (e) { console.log('problems', await p.run('return problems')); throw e; }
 } catch (e) { failed++; console.log('FAIL ' + e.stack); } finally { await b.close(); s.close(); ext.remove(); process.exit(failed ? 1 : 0); }

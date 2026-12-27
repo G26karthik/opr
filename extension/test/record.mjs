@@ -4,7 +4,12 @@ import path from 'node:path';
 
 /** Opens the panel page and gives simple orders to the recorder behind it. */
 export async function panel(b) {
-  const page = await b.open(b.url('panel.html'), 420, 900), recorder = await b.find(t => t.url.endsWith('/recorder.html'));
+  const page = await b.open(b.url('panel.html'), 420, 900), recorder = await b.find(t => t.url.endsWith('/recorder.html')).catch(async e => {
+    // Why there is none, as far as the panel and the service worker can say.
+    const said = await page.run("const quick = (name, p) => Promise.race([p.then(() => name + ' answers', x => name + ' refuses: ' + x.message), new Promise(r => setTimeout(r, 2000, name + ' is silent'))]); return { loaded: performance.getEntriesByType('resource').map(r => r.name.split('/').pop() + (r.responseEnd ? '' : '?')).join(' '), age: Math.round(performance.now()), apis: await Promise.all([quick('storage.local', chrome.storage.local.get('options')), quick('storage.session', chrome.storage.session.get('fresh')), quick('tabs', chrome.tabs.query({ active: true, currentWindow: true })), quick('files', navigator.storage.getDirectory()), quick('locks', navigator.locks.query())]), panel: document.body.innerText.slice(0, 80), workers: (await navigator.serviceWorker?.getRegistrations?.().catch(() => []))?.length, wake: await chrome.runtime.sendMessage({ to: 'background', type: 'wake' }).then(r => r, x => 'refused: ' + x.message), exists: await chrome.offscreen.hasDocument().catch(String) }").catch(String);
+    await sleep(3000);
+    throw new Error('no recorder: ' + JSON.stringify(said) + ', errors: ' + JSON.stringify(await b.errors(page)) + ', after asking again it is ' + ((await b.targets()).some(t => t.url.endsWith('/recorder.html')) ? 'there' : 'still not there') + '. ' + e.message);
+  });
   await recorder.run(`globalThis.test = new BroadcastChannel('opr'); globalThis.last = {}; test.onmessage = e => { if (e.data.state) last = e.data.state; }; test.postMessage({ to: 'recorder', type: 'hello' }); await new Promise(r => setTimeout(r, 200));`);
   const say = (type, more = {}) => recorder.run(`test.postMessage(${JSON.stringify({ to: 'recorder', type, ...more })})`), state = () => recorder.run('return last');
   const until = async (phase, ms = 30000) => {

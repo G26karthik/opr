@@ -87,6 +87,9 @@ export async function browser({ ext = SRC, profile = fs.mkdtempSync(path.join(os
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     };
+    // A page can be found before it has a document, or while it still has the empty one that every page begins with. A worker has none.
+    const { targetInfo: { type, url } } = await send('Target.getTargetInfo', { targetId });
+    if (type === 'page' || type === 'background_page' || type === 'other') await when('a document in ' + url, () => run("return typeof document === 'undefined' || !!document.body && document.readyState !== 'loading' && (location.href !== 'about:blank' || " + (url === 'about:blank' || !url) + ')').catch(() => false), 40000);
     return { targetId, sessionId, run, send: (m, q) => send(m, q, sessionId), close: () => send('Target.closeTarget', { targetId }) };
   };
   const find = async (what, ms = 40000) => {
@@ -124,6 +127,15 @@ export async function browser({ ext = SRC, profile = fs.mkdtempSync(path.join(os
       hear.add(f);
       page.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     }),
+    /** What went wrong in a page before, as the browser remembers it. */
+    errors: async page => {
+      const said = [], f = m => { if (m.sessionId === page.sessionId && /exceptionThrown|consoleAPICalled/.test(m.method)) said.push(m.params.exceptionDetails ? m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text : m.params.type + ' ' + m.params.args.map(a => a.value ?? a.description).join(' ')); };
+      hear.add(f);
+      await page.send('Runtime.enable');
+      await sleep(500);
+      hear.delete(f);
+      return said;
+    },
     pid: p.pid, profile, extension, send, targets, attach, find, open, cpu,
     url: name => 'chrome-extension://' + extension + '/' + name,
     kill: async () => { clearTimeout(alarm); end(p); await sleep(1500); },
