@@ -32,11 +32,13 @@ const start = async (options = {}) => { await page.send('Page.bringToFront'); aw
 /** Seconds of the recording that have passed now, by its own clock: the recorder says with every report when it was made. */
 const media = async () => { const { seconds, at, phase } = await p.state(); return at ? seconds + (phase === 'paused' ? 0 : (await p.recorder.run('return performance.timeOrigin + performance.now()') - at) / 1000) : 0; };
 /** Waits until something is so, however long this computer takes; the reports of a busy one come late. */
-async function when(what, is, ms = 20000) {
+async function when(what, is, ms = 60000) {
   for (const end = Date.now() + ms; ; await sleep(50)) { const v = await is(); if (v) return v; if (Date.now() > end) throw new Error('never happened: ' + what + ', state ' + JSON.stringify(await p.state())); }
 }
 /** Lets the recording grow by `seconds`. */
 const grow = async seconds => { const to = await media() + seconds; await when('the recording reaches ' + to.toFixed(1) + ' s', async () => (await p.state()).seconds >= to, 1000 * seconds * 4 + 10000); };
+/** Lets the recording go on until the page has painted `n` more flashes, each with a tone: without them there is nothing to compare the sound with. */
+const beats = async n => { const count = () => page.run('return flashes'), to = await count() + n; await when(n + ' flashes in the page', async () => await count() >= to); await grow(0.3); };
 async function stop(name) {
   const at = await media();
   await p.say('stop');
@@ -77,7 +79,7 @@ async function killed(name) {
 const cases = {
   async plain() {
     await start();
-    await grow(5);
+    await beats(5);
     const { take, file, at } = await stop('plain'), d = describe(file);
     check('length', near(d.seconds, take.seconds, 0.05) && near(take.seconds, at, 0.4), { at, ...d });
     steady(file);
@@ -127,6 +129,24 @@ const cases = {
     await grow(5);
     const { file, take } = await stop('hidden-while-stuck'), all = pictures(file, [[Math.round(info.w * 0.8), Math.round(info.h * 0.8) - 100]]);
     check('another encoder took over', /replaced by software/.test(take.trouble.join()), take.trouble);
+    check('the camera is gone from the press on', settled(all, hidden, Infinity, false) < 0.25, { hidden, story: story(all) });
+    healthy(file);
+  },
+  // The encoder is not dead, only slow: every picture comes out three seconds after it went in.
+  async slowEncoder() {
+    const w = await b.worker(p.recorder), layout = { x: 0.9, y: 0.8, size: 0.3, shape: 'wide', mirror: false };
+    await w.run(`const Real = VideoEncoder, late = 3000;
+      globalThis.VideoEncoder = class extends Real {
+        constructor({ output, error }) { super({ output: (...a) => setTimeout(output, late, ...a), error }); }
+        async flush() { await super.flush(); await new Promise(r => setTimeout(r, late + 50)); }
+      };`);
+    const info = await start({ camera: 'default', layout });
+    await grow(8);
+    const hidden = await media();
+    await p.say('layout', { layout: { ...layout, mode: 'hidden' } });
+    await grow(2);
+    const { file, take } = await stop('slow-encoder'), all = pictures(file, [[Math.round(info.w * 0.8), Math.round(info.h * 0.8) - 100]]);
+    check('it is given the time it needs, and nothing is lost', trouble(take).length <= 1 && !take.lost, { trouble: take.trouble, lost: take.lost });
     check('the camera is gone from the press on', settled(all, hidden, Infinity, false) < 0.25, { hidden, story: story(all) });
     healthy(file);
   },
@@ -180,7 +200,7 @@ const cases = {
     const { file } = await stop('dead-camera');
     healthy(file);
     await p.say('start', { countdown: 0, source: 'camera', camera: 'default' });
-    const { error } = await when('an answer', async () => { const s = await p.state(); return (s.error || s.phase === 'recording') && s; }, 40000);
+    const { error } = await when('an answer', async () => { const s = await p.state(); return (s.error || s.phase === 'recording') && s; });
     check('alone it is refused, with the reason', /sends no picture/.test(error ?? ''), error);
   },
   async onlyCamera() {
@@ -210,7 +230,7 @@ const cases = {
     await p.say('resume');
     await p.until('recording');
     await when('a report after the pause', async () => (await p.state()).seconds > paused + 0.5);
-    await grow(2);
+    await beats(3);
     const { take, file, at } = await stop('pause');
     check('the pause is not in the file', near(take.seconds, at, 0.4), { paused, at, seconds: take.seconds });
     steady(file);
@@ -242,7 +262,7 @@ const cases = {
     await page.send('Page.bringToFront');
     await p.say('start', { countdown: 1 });
     const said = new Set();
-    const { info } = await when('the recording starts', async () => { const t = await p.state(); if (t.missing) said.add(t.missing); return t.phase === 'recording' && t; }, 60000);
+    const { info } = await when('the recording starts', async () => { const t = await p.state(); if (t.missing) said.add(t.missing); return t.phase === 'recording' && t; });
     await grow(2);
     const { take, file } = await stop('dead-hardware');
     check('a dead encoder is waited for only once', !take.trouble.length, take.trouble);
@@ -257,7 +277,7 @@ const cases = {
     await start();
     await grow(2.5);
     await w.run('globalThis.newest.close();');
-    await grow(3);
+    await beats(4);
     const { take, file } = await stop('dead-sound');
     check('the sound encoder was started again', trouble(take).length === 1, take.trouble);
     steady(file);
@@ -354,7 +374,7 @@ const cases = {
     check('both are used again when they are back', await when('both are back', async () => { const { levels, warning } = await p.state(); return levels.mic > 0.05 && !warning; }));
     // The fake microphone beeps on its own; without it only the scene is heard.
     await p.say('mute', { on: true });
-    await grow(8);
+    await beats(8);
     const { file } = await stop('lost-devices');
     steady(file, true, 7); // only what came after the microphone, whose beeps hide the tone; a starved page paints some late, so not too few
     healthy(file);
@@ -370,7 +390,7 @@ const cases = {
   },
   async killed() {
     await start();
-    await grow(8);
+    await beats(8);
     const { file } = await killed('killed');
     steady(file);
     healthy(file);

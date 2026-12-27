@@ -35,7 +35,7 @@ function weak() {
 }
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** Waits until something is so and returns it, however long this computer takes. A pause of a fixed length is right only on the computer it was tried on. */
-export async function when(what, is, ms = 20000) {
+export async function when(what, is, ms = 60000) {
   for (const end = Date.now() + ms; ; await sleep(50)) {
     const v = await is();
     if (v) return v;
@@ -116,7 +116,7 @@ export async function browser({ ext = SRC, profile = fs.mkdtempSync(path.join(os
     if (type === 'page' || type === 'background_page' || type === 'other') await when('a document in ' + url, () => run("return typeof document === 'undefined' || !!document.body && document.readyState !== 'loading' && (location.href !== 'about:blank' || " + (url === 'about:blank' || !url) + ')').catch(() => false), 40000);
     return { targetId, sessionId, run, send: (m, q) => send(m, q, sessionId), close: () => send('Target.closeTarget', { targetId }) };
   };
-  const find = async (what, ms = 40000) => {
+  const find = async (what, ms = 60000) => {
     for (const end = Date.now() + ms; ;) {
       const all = await targets(), t = all.find(what);
       if (t) return attach(t.targetId);

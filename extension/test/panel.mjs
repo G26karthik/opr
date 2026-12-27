@@ -198,7 +198,7 @@ try {
   await stuck.send('Page.enable');
   await stuck.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (location.protocol === 'chrome-extension:' && !sessionStorage.stuck) { sessionStorage.stuck = 1; chrome.storage.local.get = () => new Promise(() => {}); }" });
   await stuck.send('Page.navigate', { url: b.url('panel.html') });
-  check('a panel that stays empty loads itself again', await when('the panel draws itself', () => stuck.run("return sessionStorage.tries === '1' && document.getElementById('app').childElementCount > 0").catch(() => false), 40000));
+  check('a panel that stays empty loads itself again', await when('the panel draws itself', () => stuck.run("return sessionStorage.tries === '1' && document.getElementById('app').childElementCount > 0").catch(() => false)));
   await stuck.close();
   check('no errors in the panel', !(await p.run('return problems')).length, await p.run('return problems'));
   } catch (e) { console.log('problems', await p.run('return problems')); throw e; }

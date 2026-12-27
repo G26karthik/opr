@@ -1,7 +1,8 @@
 import { concat, videoEntry, view } from './mp4.js';
 
 const MOST = 8; // pictures that may be under way: they are kept until they come out, and there are not many to be had
-const STALL = 2500; // ms without output after which an encoder counts as dead; browsers' encoders can go silent without an error
+const STALL = 2500; // ms without output after which an encoder counts as dead; browsers' encoders can go silent without an error. Doubled
+// with every one that is replaced for it: on a busy computer an encoder may just be slow, and a new one is no faster.
 
 /** H.264 High at the lowest level that allows this size. */
 export function codecFor(w, h) {
@@ -52,6 +53,8 @@ export class PictureEncoder {
   entries = [];
   lost = 0;
   avoid = []; // names of ways that do not work on this computer
+  #patience = STALL;
+  #alive = 0; // when something came out last
   #sent = []; // pictures that went in and have not come out: {own, key, qp, at}
   #way = 0;
 
@@ -62,10 +65,11 @@ export class PictureEncoder {
     this.ways = await encoders(this.w, this.h, this.fps, this.avoid);
     if (!this.ways.length) this.ways = await encoders(this.w, this.h, this.fps);
     for (; this.#way < this.ways.length; this.#way++) {
+      const software = this.ways[this.#way].hardwareAcceleration === 'prefer-software'; // there is nothing better to change to
       this.#open(true);
       try {
         this.encoder.encode(frame, { keyFrame: true, avc: { quantizer: 30 } });
-        await Promise.race([this.encoder.flush(), new Promise((_, no) => setTimeout(no, 12000, new Error('no output')))]);
+        await Promise.race([this.encoder.flush(), new Promise((_, no) => setTimeout(no, software ? 40000 : 12000, new Error('no output')))]);
         if (this.entries.length) { this.#warming = false; return; }
       } catch (e) { this.trouble('encoder ' + this.kind + ' does not start: ' + e); this.avoid.push(this.kind); }
       this.#close();
@@ -85,6 +89,7 @@ export class PictureEncoder {
       error: e => { if (own === this.encoder) this.#replace(String(e)); },
       output: (chunk, meta) => {
         if (own !== this.encoder) return;
+        this.#alive = performance.now();
         const config = meta?.decoderConfig;
         if (config && (!this.current || !same(view(config.description), this.current))) {
           this.current = view(config.description).slice();
@@ -141,11 +146,20 @@ export class PictureEncoder {
   }
 
   /** Call regularly. */
-  watch() { if (this.#sent.length && performance.now() - this.#sent[0].at > STALL) this.#replace('no output'); }
+  watch() {
+    if (!this.#sent.length || performance.now() - Math.max(this.#sent[0].at, this.#alive) < this.#patience) return;
+    this.#patience *= 2;
+    this.#replace('no output');
+  }
 
   async finish() {
     for (const last of [false, true]) {
-      if (this.encoder.state === 'configured') await Promise.race([this.encoder.flush().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+      if (this.encoder.state === 'configured') {
+        let out = false;
+        const began = performance.now(), all = this.encoder.flush().catch(() => {}).then(() => { out = true; });
+        // As long as something comes out it is only slow.
+        while (!out && performance.now() - Math.max(began, this.#alive) < Math.max(4000, this.#patience)) await Promise.race([all, new Promise(r => setTimeout(r, 100))]);
+      }
       if (!this.#sent.length || last) break;
       this.#replace('no output at the end');
     }

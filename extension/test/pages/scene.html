@@ -10,12 +10,16 @@ const s = a.createBufferSource();
 s.buffer = second; s.loop = true;
 if (q.get('tone') !== '0') s.connect(a.destination);
 s.start(t0);
-let last = -1;
+let last = -1, lit = false;
+globalThis.flashes = 0; // how many were painted: a busy computer leaves some out, and a test needs a few
 (function draw() {
   const o = a.getOutputTimestamp(), t = (o.contextTime || a.currentTime) - t0, i = Math.max(0, Math.floor(t * 30));
   if (i !== last && (last < 0 || scene.changed(i) || Math.floor(i / 3) % 10 !== Math.floor(last / 3) % 10 && (i % 30 < 3 || i % 30 === 3) || q.get('all'))) {
     scene.draw(x, i);
-    x.fillStyle = t > 0 && t % 1 < 0.1 ? '#fff' : '#000';
+    const white = t > 0 && t % 1 < 0.1;
+    if (white && !lit) flashes++;
+    lit = white;
+    x.fillStyle = white ? '#fff' : '#000';
     x.fillRect(0, 0, 80, 80);
     mark(x, i);
   }

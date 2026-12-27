@@ -12,7 +12,7 @@ export async function panel(b) {
   });
   await recorder.run(`globalThis.test = new BroadcastChannel('opr'); globalThis.last = {}; test.onmessage = e => { if (e.data.state) last = e.data.state; }; test.postMessage({ to: 'recorder', type: 'hello' }); await new Promise(r => setTimeout(r, 200));`);
   const say = (type, more = {}) => recorder.run(`test.postMessage(${JSON.stringify({ to: 'recorder', type, ...more })})`), state = () => recorder.run('return last');
-  const until = async (phase, ms = 30000) => {
+  const until = async (phase, ms = 60000) => {
     for (const end = Date.now() + ms; ;) {
       const s = await state();
       if (s.phase === phase) return s;
