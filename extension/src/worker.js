@@ -19,7 +19,7 @@ const turn = () => new Promise(r => { turns.push(r); port2.postMessage(0); });
 const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late packets
 const SAVE = 9e5; // how often everything there is goes to the disk: a crash loses about a second
 const LOW_SPACE = 100e6;
-const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost
+const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost; twice as long after every opening that brought nothing
 const GLIDE = 280e3; // how long the camera takes from the corner to the full picture
 
 /** Stands for the screen when only the camera is recorded, which then covers it. */
@@ -38,6 +38,7 @@ class Recording {
   camera = null;
   fresh = { screen: false, camera: false, layout: false };
   delay = { screen: Infinity, camera: Infinity };
+  patience = NO_PICTURE;
   lastTs = -1;
   stats = { pictures: 0, skipped: 0, trouble: [] };
 
@@ -125,7 +126,7 @@ class Recording {
     const tell = now => { if (now !== there) postMessage({ type: 'camera', there: there = now }); };
     this.cameraAlive = now();
     // A camera may be open and send nothing, for example when another program holds it. It is opened again.
-    const watch = setInterval(() => { if (reader !== this.cameraReader || this.stopping) clearInterval(watch); else if (now() - this.cameraAlive > NO_PICTURE) gone(); else if (now() - this.cameraAlive > 1e6) tell(false); }, 250);
+    const watch = setInterval(() => { if (reader !== this.cameraReader || this.stopping) clearInterval(watch); else if (now() - this.cameraAlive > this.patience) { if (!this.camera) this.patience *= 2; gone(); } else if (now() - this.cameraAlive > 1e6) tell(false); }, 250);
     (async () => {
       for (;;) {
         const { value, done } = await reader.read().catch(() => ({ done: true }));
@@ -134,6 +135,7 @@ class Recording {
         this.camera?.close();
         this.camera = value;
         this.cameraAlive = now();
+        this.patience = NO_PICTURE;
         this.cameraShot = this.taken(value, 'camera');
         this.fresh.camera = true;
         tell(true);
