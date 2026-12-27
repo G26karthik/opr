@@ -54,3 +54,5 @@ On each Slint or parley upgrade:
 To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
 To regenerate the third-party licence list, install `cargo-about` 0.9.3 (with `--features cli`) and run
 `cargo about generate -c packaging/about.toml -o THIRD-PARTY-LICENSES.md packaging/third-party.hbs`.
+
+A try of the pipeline.
