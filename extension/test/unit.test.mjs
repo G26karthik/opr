@@ -121,6 +121,28 @@ test('a foreign clock that is only a little ahead does not shift the sound', () 
   assert.equal(c.place(2000000, 2023000), 2021000);
 });
 
+test('sound that Chrome lost at the start does not bring the rest too early', () => {
+  // Seen in one take of six: the stamps count samples, so after a gap of 28 ms every later packet seems 28 ms late. The first ones are the exception.
+  const rows = Array.from({ length: 100 }, (_, i) => [i * 1e4, 5e6 + i * 1e4 + (i < 8 ? 0 : 28000) + i % 4 * 300]);
+  assert.equal(clockOffset(rows), 5028000);
+  // The packets that were held back meanwhile are placed after the decision, and do not undo it.
+  const c = new StreamClock(clockOffset(rows), rows.at(-1)[1]);
+  for (const r of rows) c.place(...r);
+  assert.equal(c.place(1e6, 6028600), 6028000);
+});
+
+test('sound that Chrome loses later is made up for within seconds', () => {
+  const c = new StreamClock(0, 0);
+  let at, i = 0;
+  for (; i < 200; i++) at = c.place(i * 1e4, i * 1e4 + i % 3 * 500);
+  assert.equal(at, 199e4);
+  for (; i < 900; i++) at = c.place(i * 1e4, i * 1e4 + 25000 + i % 3 * 500);
+  assert.equal(at, 899e4 + 25000);
+  // A computer that is late with everything but one packet in a hundred is late, not another clock.
+  for (; i < 2000; i++) at = c.place(i * 1e4, i * 1e4 + 25000 + (i % 100 ? 90000 : 0));
+  assert.equal(at, 1999e4 + 25000);
+});
+
 test('a stream that changes its clock is followed', () => {
   const c = new StreamClock(0, 0);
   let at;

@@ -23,16 +23,18 @@ const FOREIGN = 5e5, EARLY = 3e4;
 /**
  * Chrome stamps pictures and sound with different clocks. Each stream is placed on the arrival clock by its smallest delay.
  * Seen in Chrome 159: the first sound packet of some takes carried the clock of the page, the rest that of the worker, so the first
- * second decides by its median which stamps belong together.
+ * second decides by its median which stamps belong together. Its later half does: the stamps count samples, so when Chrome loses some while it starts,
+ * everything after that has a longer delay than the first few packets, for good.
  */
 export function clockOffset(pairs) {
-  const delays = pairs.map(([stamp, arrival]) => arrival - stamp).sort((a, b) => a - b), middle = delays[delays.length >> 1];
+  const delays = pairs.slice(pairs.length >> 1).map(([stamp, arrival]) => arrival - stamp).sort((a, b) => a - b), middle = delays[delays.length >> 1];
   return delays.find(d => d >= middle - EARLY);
 }
 
-/** Follows the offset of a running stream: the smallest delay of the last 10 to 20 seconds, so that a drifting clock is followed too. */
+const WINDOW = 3e6;
+/** Follows the offset of a running stream: the smallest delay of the last 3 to 6 seconds, so that lost sound and a drifting clock are followed too. */
 export class StreamClock {
-  constructor(offset, now) { this.old = this.young = offset; this.turn = now + 1e7; this.strange = []; }
+  constructor(offset, now) { this.old = this.young = offset; this.since = now; this.turn = now + WINDOW; this.strange = []; }
   /** When a packet stamped `stamp` would have arrived without any extra delay. */
   place(stamp, arrival) {
     const delay = arrival - stamp, extra = delay - Math.min(this.old, this.young);
@@ -43,8 +45,8 @@ export class StreamClock {
       return arrival;
     }
     this.strange = [];
-    if (arrival > this.turn) { this.old = this.young; this.young = delay; this.turn = arrival + 1e7; }
-    this.young = Math.min(this.young, delay);
+    if (arrival > this.turn) { this.old = this.young; this.young = delay; this.turn = arrival + WINDOW; }
+    if (arrival > this.since) this.young = Math.min(this.young, delay); // what came before was heard when the offset was decided
     return stamp + Math.min(this.old, this.young);
   }
 }
