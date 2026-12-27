@@ -7,8 +7,6 @@ on:
   pull_request:
   push:
     branches: [dev] # fills the cache for pull requests. main only takes what dev has checked, and a release tag runs everything again
-  schedule:
-    - cron: '23 5 * * 1' # advisories appear without a change here
   workflow_dispatch:
   workflow_call:
 
@@ -40,11 +38,10 @@ jobs:
         env:
           BEFORE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then echo licences=true >> "$GITHUB_OUTPUT"; set -- --base HEAD
-          elif [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then set -- --all
+          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then set -- --all
           else set -- --base "$BEFORE"; fi
           echo "RANGE=$*" >> "$GITHUB_ENV"
-          [ "$GITHUB_EVENT_NAME" = schedule ] || python3 tools/check.py --plan "$@"
+          python3 tools/check.py --plan "$@"
       - name: Everything that takes seconds
         run: python3 tools/check.py --light $RANGE
 

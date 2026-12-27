@@ -72,7 +72,8 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 ## 6. Releasing and rolling back
 
 1. Merge `dev` into `main` by pull request once CI is green on it.
-2. Set the version in `Cargo.toml`, add it to `CHANGELOG.md` and to `DESCRIBES` in `site/build.py`, and run `python tools/check.py --full` on it. On `main`,
+2. Weaknesses that were accepted for an earlier release (`security-exceptions.toml`) are not accepted for this one: repair them, or the owner decides again. The checks below refuse otherwise.
+   Set the version in `Cargo.toml`, add it to `CHANGELOG.md` and to `DESCRIBES` in `site/build.py`, and run `python tools/check.py --full` on it. On `main`,
    `python tools/check.py --release vX.Y.Z` says whether this commit may get the tag; the workflow asks the same before it builds anything. Tag it and push the tag.
    The release workflow runs CI again on the tag, builds eight downloads and opens a draft.
 3. The release workflow has started each of the eight files on a hosted computer of its own kind, recorded with it and decoded the recording before

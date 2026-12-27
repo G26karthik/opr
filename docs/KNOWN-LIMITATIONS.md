@@ -9,6 +9,9 @@
   recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
 - Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Without them, stop by opening OPR from the dock, or end the sharing in the
   desktop's panel: the recording is saved either way.
+- Linux: another program on your computer can interrupt OPR's connection to the desktop's services, because of a weakness in a library OPR uses (`zbus` 5.19.0,
+  RUSTSEC-2026-0724; 1.2.0 and earlier versions). A Wayland recording then ends early, and what was recorded until then is saved. Shortcuts on Wayland, keeping the screen on, and
+  screen readers stop working until you start OPR again. Nobody can read or change your recordings through it. This is what the code shows; it was not tried. A repair is being prepared for a version after 1.2.0.
 - A window is recorded alone, without the menus, dialogs and tooltips that are windows of their own (tested on X11, expected on Windows). Record the display or an area to have them. On X11 it needs the COMPOSITE extension, which every current X server has.
 - After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
 - A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.

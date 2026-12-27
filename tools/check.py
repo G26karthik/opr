@@ -13,7 +13,7 @@
 
 Python 3.11 and nothing else to install for this file; a check that needs a tool says so. Outputs of the last run: target/check/*.log.
 """
-import argparse, concurrent.futures, fnmatch, hashlib, importlib.util, io, json, os, platform, plistlib, re, shutil, stat, subprocess, sys, tarfile, tempfile, time, tomllib, zipfile
+import argparse, concurrent.futures, datetime, fnmatch, hashlib, importlib.util, io, json, os, platform, plistlib, re, shutil, stat, subprocess, sys, tarfile, tempfile, time, tomllib, zipfile
 import urllib.parse, urllib.request, xml.etree.ElementTree
 from pathlib import Path
 
@@ -35,7 +35,7 @@ ACTIONLINT_SHA256 = {
 AREAS = {
     "desktop": ["crates/app/*", "crates/engine/*", "vendor/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/*"],
     "bench": ["crates/bench/*"],
-    "licences": ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "vendor/*", "deny.toml", "packaging/about.toml", "packaging/third-party.hbs", "rust-toolchain.toml"],
+    "licences": ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "vendor/*", "deny.toml", "security-exceptions.toml", "packaging/about.toml", "packaging/third-party.hbs", "rust-toolchain.toml"],
     "extension": ["extension/*", ".github/workflows/extension*.yml"],
     "site": ["site/*"],
     "packaging": ["packaging/*", ".gitattributes", ".github/workflows/release.yml", "Cargo.toml", "CHANGELOG.md"],
@@ -114,6 +114,92 @@ def bench_compiles():
 def licences():
     run("cargo-deny", "--version")
     return run("cargo", "deny", "check")
+
+
+def exception_problems(exceptions, ignored, locked, today, tag=None):
+    """What is wrong with the accepted weaknesses. `ignored`: id -> last day in deny.toml; `locked`: name -> versions; `tag`: the desktop release that is asked for."""
+    said = [f"{i} is in only one of deny.toml and security-exceptions.toml" for i in sorted(set(ignored) ^ {e.get("id") for e in exceptions})]
+    for e in exceptions:
+        empty = [k for k in ("id", "package", "version", "owner", "approved", "review_by", "releases", "fixed_in", "problem", "constraints", "exposure", "reason", "remedy") if not e.get(k)]
+        if empty:
+            said.append(f"{e.get('id')}: security-exceptions.toml does not say {', '.join(empty)}")
+            continue
+        name = f"{e['id']} ({e['package']} {e['version']})"
+        if today > e["review_by"]:
+            said.append(f"{name}: the exception ended on {e['review_by']}. Update the library, or ask the owner for a new decision")
+        if locked.get(e["package"], set()) != {e["version"]}:
+            said.append(f"{name}: Cargo.lock has {', '.join(sorted(locked.get(e['package'], []))) or 'no such library any more'}. The exception does not cover that: remove it, or ask the owner")
+        if e["id"] in ignored and ignored[e["id"]] != str(e["review_by"]):
+            said.append(f"{name}: deny.toml says expiry = {ignored[e['id']]}, security-exceptions.toml {e['review_by']}")
+        if tag and tag not in e["releases"]:
+            said.append(f"{name}: accepted for {', '.join(e['releases'])} only. {tag} would contain it too, so the owner has to decide again")
+    return said
+
+
+def exceptions(tag=None):
+    accepted = tomllib.loads(read("security-exceptions.toml")).get("exception", [])
+    ignored = {i.get("id", str(i)): i.get("expiry") for i in ({"id": x} if isinstance(x, str) else x for x in tomllib.loads(read("deny.toml"))["advisories"].get("ignore", []))}
+    locked = {}
+    for p in tomllib.loads(read("Cargo.lock"))["package"]:
+        locked.setdefault(p["name"], set()).add(p["version"])
+    insist(exception_problems(accepted, ignored, locked, datetime.datetime.now(datetime.timezone.utc).date(), tag))
+    return "; ".join(f"{e['id']} accepted until {e['review_by']}" for e in accepted) or "none"
+
+
+def fits(new, old):
+    """Whether cargo takes `new` where `old` was asked for."""
+    new, old = ([int(x) for x in re.split(r"[-+]", v)[0].split(".")] for v in (new, old))
+    first = next((i for i, x in enumerate(old) if x), 2)
+    return new > old and new[:first + 1] == old[:first + 1]
+
+
+def ask(url, data=None):
+    for wait in (2, 10, 0):
+        try:
+            headers = {"Content-Type": "application/json", "User-Agent": "opr-check"}
+            return json.load(urllib.request.urlopen(urllib.request.Request(url, data and json.dumps(data).encode(), headers), timeout=60))
+        except (OSError, ValueError) as e:
+            why = e
+            time.sleep(wait)
+    raise Failed(f"NOT ANSWERED: {url}: {why}\nThis says nothing about OPR. Run it again later.")
+
+
+def advisories():
+    """Published weaknesses in every library of Cargo.lock, from osv.dev: whether a download contains it, and which version repairs it."""
+    accepted, bad, lines, shipped = {e["id"] for e in tomllib.loads(read("security-exceptions.toml")).get("exception", [])}, 0, [], {}
+    for lock in ("Cargo.lock", "crates/bench/Cargo.lock"):
+        packages = [p for p in tomllib.loads(read(lock))["package"] if "source" in p]
+        found = ask("https://api.osv.dev/v1/querybatch", {"queries": [{"package": {"ecosystem": "crates.io", "name": p["name"]}, "version": p["version"]} for p in packages]})["results"]
+        for p, r in zip(packages, found, strict=True):
+            for v in r.get("vulns", []):
+                notice, name, old = ask(f"https://api.osv.dev/v1/vulns/{v['id']}"), p["name"], p["version"]
+                about = [a for a in notice["affected"] if a["package"]["name"] == name]
+                note = next((a["database_specific"]["informational"] for a in about if a.get("database_specific", {}).get("informational")), None)
+                if notice.get("withdrawn") or v["id"].startswith("GHSA") and any(a.startswith("RUSTSEC") for a in notice.get("aliases", [])):
+                    continue
+                if note:  # nobody looks after it any more, for example: deny.toml decides about these
+                    lines.append(f"note     {v['id']} {name} {old}: {note}")
+                    continue
+                if lock == "Cargo.lock" and not shipped:
+                    for t in tomllib.loads(read("deny.toml"))["graph"]["targets"]:
+                        for x in run("cargo", "tree", "--locked", "-p", "opr", "-e", "normal,no-proc-macro", "--target", t, "--prefix", "none", "--format", "{p}").splitlines():
+                            shipped.setdefault(" ".join(x.split()[:2]), {})[t] = True
+                where = shipped.get(f"{name} v{old}", []) if lock == "Cargo.lock" else []
+                repaired = [e["fixed"] for a in about for g in a.get("ranges", []) for e in g["events"] if "fixed" in e]
+                easy = [x for x in repaired if fits(x, old)]
+                known = v["id"] in accepted and lock == "Cargo.lock"
+                bad += not known or bool(easy)
+                lines += [f"{'accepted' if known else 'NEW     '} {v['id']} {name} {old}: {notice.get('summary', '')}",
+                          f"         {'in the downloads for ' + ', '.join(where) if where else 'in no download: only used to build, test or measure'} ({lock})",
+                          f"         repaired in {', '.join(repaired) or 'no version yet'}" + (f": cargo update -p {name}@{old} --precise {easy[0]}" + (", and the exception goes" if known else "") if easy else ", which the libraries above it do not take yet" if repaired else ""),
+                          f"         https://osv.dev/vulnerability/{v['id']}"]
+    if bad:
+        raise Failed("\n".join([*lines, "FAIL Only the owner decides about an exception: AGENTS.md, \"Security notices in dependencies\""]))
+    return "\n".join([*lines, f"{sum(x.startswith('accepted') for x in lines)} accepted, none new"])
+
+
+def own_tests():
+    return run(sys.executable, "-m", "unittest", "tools/check_test.py")
 
 
 def vendored_parley():
@@ -407,6 +493,9 @@ CHECKS = {
     "bench": (["bench", "desktop"], True, True, bench_compiles),
     "vendor": (["licences"], True, False, vendored_parley),
     "licences": (["licences"], True, False, licences),
+    "exceptions": (["licences"], False, False, exceptions),
+    "advisories": (["licences"], True, False, advisories),
+    "own-tests": (["workflows"], False, False, own_tests),
 }
 INSTEAD = {"extension-smoke": "extension-recorder"}  # the full one contains the quick one
 
@@ -536,6 +625,11 @@ def release(tag):
     exists = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     if exists and exists != git("rev-parse", "HEAD"):
         said.append(f"{tag} exists already and is another commit: a published tag is never moved")
+    if not extension:
+        try:
+            exceptions(tag)
+        except Failed as e:
+            said.append(str(e))
     if not extension and subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"], cwd=ROOT).returncode:
         said.append("this commit is not on main")
     insist(said)

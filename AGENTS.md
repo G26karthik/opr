@@ -35,6 +35,19 @@ Never `[skip ci]`: what a change does not touch is left out already. Never `--no
 - To try a slow computer: few processor threads and no graphics card (`FLAGS="--disable-gpu --disable-accelerated-video-encode"` for the extension).
 - **Some engine tests open the real microphone, camera or screen.** `tools/check.py` leaves them out on a personal computer. Don't run `cargo test` for the engine by hand there.
 
+## Security notices in dependencies
+
+`security.yml` asks every day, and `python tools/check.py --only advisories` at any time: which published weaknesses are in OPR's libraries, which downloads contain them, and which version
+repairs them. A pull request that leaves the dependencies alone is not held up by a new notice; one that changes them, and every release, is.
+
+1. Read what it says. `NOT ANSWERED` is the network, not OPR. *In no download* concerns our tools, not users. *In the downloads for ...* concerns users: find out what OPR does with the library.
+2. Repair it if a version fits: `cargo update -p <library> --precise <version>`, the checks, a pull request.
+3. If none fits, tell the owner what can happen to a user, on which systems, and what repairing would take. **Only the owner accepts a weakness, a later date or another release.**
+   Never add an entry, a date or a release by yourself, and never switch a check off.
+4. An accepted one stands in `security-exceptions.toml` (why, exposure, last day, releases) and in `deny.toml` (the same id and day), and in [known limitations](docs/KNOWN-LIMITATIONS.md) if users can meet it.
+   After its last day the checks fail. A release that it does not name is refused before anything is built.
+5. When a repaired version fits, update and remove the entry in the same pull request.
+
 ## Never without the owner's word
 
 Merging into `main`, tags, releases, the website, stores, spending money, changing branch protection or secrets. A published tag is never moved and a published file never replaced.
@@ -44,7 +57,7 @@ Commits carry the no-reply address of the repository and no line about the tool 
 
 | Change in | Quick | With `--full` | On GitHub |
 |---|---|---|---|
-| `crates/`, `vendor/`, `Cargo.*` | format, clippy | tests, benchmark crate, licences | clippy and tests on Windows, macOS, Linux |
+| `crates/`, `vendor/`, `Cargo.*` | format, clippy | tests, benchmark crate, licences, security notices | clippy and tests on Windows, macOS, Linux |
 | `extension/` | syntax, rights against the store text, unit tests, package, two cases in a real browser | all browser cases | the same package in browsers on Windows, macOS, Linux |
 | `site/` | builds, its links, its downloads | | the same |
 | `packaging/`, `.github/`, scripts | parse, versions agree, actionlint, pinned actions | | the same |
