@@ -1,0 +1,34 @@
+# Looks every day whether a weakness was published in a library OPR uses, and whether an accepted one has passed its date.
+# A red run is news about a library or a date, not about somebody's change. GitHub mails it to whoever last changed the schedule below.
+# What to do then: AGENTS.md, "Security notices in dependencies". Planned runs exist only for the version of this file on main.
+name: Dependency security
+
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  notices:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: New notices, accepted ones, and which downloads contain them
+        run: python3 tools/check.py --only exceptions advisories
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat target/check/exceptions.log; echo; cat target/check/advisories.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # A second opinion, from RustSec's own list, with the licences and withdrawn versions.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        if: always()
