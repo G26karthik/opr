@@ -472,8 +472,12 @@ def execute(names):
     began, results = time.time(), []
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         quick = [pool.submit(one, n) for n in names if not CHECKS[n][2]]
-        results = [one(n) for n in names if CHECKS[n][2]]  # one after the other: they need the processor for themselves
-        results += [q.result() for q in quick]
+        results = [q.result() for q in quick]
+    slow = [n for n in names if CHECKS[n][2]]
+    if all(ok for _, ok, _ in results):
+        results += [one(n) for n in slow]  # one after the other: they need the processor for themselves
+    elif slow:
+        print(f"     not started, because of the above: {', '.join(slow)}")
     bad = [(n, said) for n, ok, said in results if not ok]
     for name, said in bad:
         lines = said.strip().splitlines()
