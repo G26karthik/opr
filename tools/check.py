@@ -418,14 +418,12 @@ def clean():
 
 
 def find_base(given):
-    """The commit up to which everything was checked before: what is on GitHub of this branch, or where it left dev."""
+    """The commit up to which GitHub has everything already, on whichever branch: what came before was checked when it was pushed."""
     if given and set(given) != {"0"}:
         return given if subprocess.run(["git", "cat-file", "-e", given + "^{commit}"], cwd=ROOT, capture_output=True).returncode == 0 else None
-    for ref in ("@{upstream}", "origin/dev", "origin/main"):
-        r = subprocess.run(["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True)
-        if r.returncode == 0:
-            return r.stdout.strip()
-    return None
+    new = git("rev-list", "--topo-order", "--reverse", "HEAD", "--not", "--remotes").splitlines()
+    first = subprocess.run(["git", "rev-parse", "-q", "--verify", (new[0] + "^") if new else "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    return first.stdout.strip() or None
 
 
 def changes(base):
