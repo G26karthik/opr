@@ -45,7 +45,7 @@ It stays light while it works, too. Recording 1080p on our test laptop took 4 to
 - Windows: **More info**, then **Run anyway**.
 - macOS: open it once, then System Settings > Privacy & Security > **Open Anyway**.
 
-This page describes version 1.2.0. Checksums, libraries for Linux and updating: [docs/INSTALL.md](docs/INSTALL.md).
+This page describes version 1.2.1. Checksums, libraries for Linux and updating: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## What you can do with it
 

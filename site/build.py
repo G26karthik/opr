@@ -14,7 +14,7 @@ DOMAIN = ""  # for example "opr.example"
 REPO = "G26karthik/opr"
 BASE = f"https://{DOMAIN}/" if DOMAIN else "https://g26karthik.github.io/opr/"
 HERE = Path(__file__).parent
-DESCRIBES = "1.2.0"  # the version whose features the pages describe
+DESCRIBES = "1.2.1"  # the version whose features the pages describe
 
 
 def release(day):
@@ -38,7 +38,7 @@ def values(rel):
         v[key], v[key + "_mb"] = url, f"{size / 1e6:.1f}"
     v["sums"] = f"https://github.com/{REPO}/releases/download/v{rel['version']}/SHA256SUMS"
     v["measured"] = fill((HERE / "measured.html").read_text(encoding="utf-8"), v)
-    v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which isn\'t out yet. Today\'s download is {rel["version"]}: it cuts at key frames instead of the exact frame, and it has no "Even out my voice".</p>' if older else ""
+    v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which isn\'t out yet. Today\'s download is {rel["version"]}.</p>' if older else ""
     return v
 
 

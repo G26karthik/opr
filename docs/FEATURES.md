@@ -2,8 +2,8 @@
 
 ## Which version has what
 
-- **1.2.0** is the version this page describes (tag `v1.2.0`). It has downloads for Windows, macOS and Linux.
-- Before it came 1.1.1 (1.1.0 with one fix, for new recordings made with NVIDIA's encoder), 1.1.0, 1.0.0 and 0.1.2. "New in" names the first
+- **1.2.1** is the version this page describes (tag `v1.2.1`): 1.2.0 with repairs for Linux and nothing new. It has downloads for Windows, macOS and Linux.
+- Before it came 1.2.0, 1.1.1 (1.1.0 with one fix, for new recordings made with NVIDIA's encoder), 1.1.0, 1.0.0 and 0.1.2. "New in" names the first
   of them with the feature. 0.1.3 and 0.1.4 were never published.
 
 The check column says how far a new feature was checked. Details and numbers are in [PROGRESS.md](PROGRESS.md).

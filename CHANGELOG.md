@@ -3,11 +3,14 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
-## Not released yet
+## 1.2.1 (day of the release)
 
-- Linux: a library with a known weakness is replaced (zbus 5.19.1, RUSTSEC-2026-0724). Another program on the same computer could cut OPR off from the desktop's services.
-- Linux: if that connection is lost all the same, the recording ends, is saved and says why. Shortcuts and the request to keep the screen on come back by themselves,
-  the next recording needs no restart of OPR, and stopping never waits for a desktop that doesn't answer.
+Repairs for Linux. On Windows and macOS OPR works as in 1.2.0.
+
+- Security, Linux: another program on the same computer could cut OPR off from the desktop's services, because of a weakness in a library
+  (RUSTSEC-2026-0724, repaired with zbus 5.19.1). Nobody could read or change recordings through it.
+- Linux: if that connection is lost for another reason, a Wayland recording ends, is saved and says why. Shortcuts and the request to keep the
+  screen on come back by themselves, the next recording needs no restart of OPR, and stopping never waits for a desktop that doesn't answer.
 - A small library that its author had withdrawn is replaced (field-offset 0.3.8).
 
 ## 1.2.0 (2026-12-28)
