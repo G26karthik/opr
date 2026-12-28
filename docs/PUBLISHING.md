@@ -72,16 +72,21 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
 ## 6. Releasing and rolling back
 
 1. Merge `dev` into `main` by pull request once CI is green on it.
-2. Set the version in `Cargo.toml`, add it to `CHANGELOG.md`, tag `vX.Y.Z` on `main` and push the tag.
+2. Weaknesses that were accepted for an earlier release (`security-exceptions.toml`) are not accepted for this one: repair them, or the owner decides again. The checks below refuse otherwise.
+   Set the version in `Cargo.toml`, add it to `CHANGELOG.md` and to `DESCRIBES` in `site/build.py`, and run `python tools/check.py --full` on it. On `main`,
+   `python tools/check.py --release vX.Y.Z` says whether this commit may get the tag; the workflow asks the same before it builds anything. Tag it and push the tag.
    The release workflow runs CI again on the tag, builds eight downloads and opens a draft.
 3. The release workflow has started each of the eight files on a hosted computer of its own kind, recorded with it and decoded the recording before
    it made the draft, and has compared the draft's files with SHA256SUMS. Look at the pictures it kept (`tried-*`): a green job alone is not proof.
    Compare the Windows program with the one that was tested by hand: two builds of the same source differ only in the time and number of the build.
    Started by hand with the number of an earlier run (`gh workflow run release.yml -f run=<number>`), the workflow tries that run's files again.
 4. Put the release notes into the draft and prepare its website: `sh site/publish.sh --draft <day>` builds it into the branch `gh-pages-next`.
-   Then `publish.yml` publishes both, at a planned time or by hand (Actions, Publish, Run workflow), and compares what everybody gets with the draft.
+   Then `publish.yml` publishes both (Actions, Publish, Run workflow, with the tag), and compares what everybody gets with the draft. Without the tick it only rehearses: do that first.
    It works once per prepared website, so it can't publish again what was rolled back. "Draft" as the first word of the notes stops it.
    Publish a security advisory right after, not before.
+
+   Afterwards `python tools/check.py --live` compares the published files with their checksums and follows every link of the website.
+   Which commit and which run made a file: `gh attestation verify <file> -R G26karthik/opr` (from the release after 1.2.0 on), and the summary of the release run.
 
 5. The website alone, after a correction or a rollback: `sh site/publish.sh`. It makes the built pages the only commit
    of the branch `gh-pages`, which GitHub Pages serves. It is one commit on purpose: the film in it is 18 MB.

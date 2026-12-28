@@ -1,0 +1,20 @@
+# The tests decode what was recorded. One place, so that every job gets it the same way; a server that is busy for a moment does not fail a run.
+name: ffmpeg
+description: Installs ffmpeg on Windows, macOS and Linux
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        for try in 1 2 3; do
+          case "$RUNNER_OS" in
+            Windows) choco install ffmpeg --version=9.1.0 -y --no-progress && ok=1 ;;
+            macOS) HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg && ok=1 ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg && ok=1 ;;
+          esac
+          if [ "${ok-}" ]; then break; fi
+          sleep $((try * 10))
+        done
+        [ "${ok-}" ]
+        if [ "$RUNNER_OS" = Windows ]; then export PATH="/c/ProgramData/chocolatey/bin:$PATH"; fi
+        ffmpeg -version | head -1

@@ -19,6 +19,10 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: compare-${{ github.ref }}
+  cancel-in-progress: false # an hour of measuring is not thrown away for a push
+
 jobs:
   compare:
     if: inputs.packages == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')

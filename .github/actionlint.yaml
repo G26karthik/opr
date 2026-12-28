@@ -1,0 +1,3 @@
+# Labels of GitHub's own computers that this version of actionlint does not know yet.
+self-hosted-runner:
+  labels: [ubuntu-26.04]
