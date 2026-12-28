@@ -213,7 +213,8 @@ pub struct Capture {
     seen: u64,
     commands: Option<pw::channel::Sender<Command>>,
     thread: Option<JoinHandle<()>>,
-    sharing: Sharing,
+    /// None only in tests.
+    sharing: Option<Sharing>,
 }
 
 impl Capture {
@@ -257,7 +258,7 @@ impl Capture {
             seen: 0,
             commands: Some(commands),
             thread: Some(thread),
-            sharing,
+            sharing: Some(sharing),
         })
     }
 
@@ -275,7 +276,7 @@ impl Capture {
     pub(super) fn take_dma(&mut self) -> Result<Option<DmaFrame>> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if latest.ended {
-            return Err(self.sharing.why());
+            return Err(self.sharing.as_ref().map_or(Error::SourceClosed, Sharing::why));
         }
         Ok(latest.dma.take())
     }
@@ -301,7 +302,7 @@ impl CpuCapture for Capture {
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if latest.ended {
-            return Err(self.sharing.why());
+            return Err(self.sharing.as_ref().map_or(Error::SourceClosed, Sharing::why));
         }
         if latest.number == self.seen {
             return Ok(false);
@@ -1163,7 +1164,7 @@ mod tests {
             seen: 0,
             commands: None,
             thread: None,
-            session: None,
+            sharing: None,
         }
     }
 
