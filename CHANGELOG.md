@@ -3,6 +3,13 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## Not released yet
+
+- Linux: a library with a known weakness is replaced (zbus 5.19.1, RUSTSEC-2026-0724). Another program on the same computer could cut OPR off from the desktop's services.
+- Linux: if that connection is lost all the same, the recording ends, is saved and says why. Shortcuts and the request to keep the screen on come back by themselves,
+  the next recording needs no restart of OPR, and stopping never waits for a desktop that doesn't answer.
+- A small library that its author had withdrawn is replaced (field-offset 0.3.8).
+
 ## 1.2.0 (2026-12-28)
 
 - Cut starts at exactly the time you ask for (H.264; on Linux with Cisco's OpenH264). Before, it moved to the next key frame, on a still screen

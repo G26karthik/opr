@@ -3,6 +3,7 @@
 
 mod audio;
 mod camera;
+mod desktop;
 mod dmabuf;
 mod nvenc;
 mod opus;
@@ -12,8 +13,9 @@ mod x11;
 
 pub use audio::{microphones, open_microphone, open_system_audio};
 pub use camera::{cameras, open_camera};
+pub use desktop::{Awake, bind_shortcuts, keep_awake};
 pub use opus::aac_encoder;
-pub use portal::{bind_shortcuts, keep_portal_choice};
+pub use portal::keep_portal_choice;
 pub use x11::copy_file;
 
 #[cfg(test)]
@@ -24,11 +26,6 @@ use crate::{
     frame::{FrameView, Image, Rect},
     soft::SoftwarePath,
     video::{CpuCapture, Nv12Encoder, VideoPath, output_size, seen_scale},
-};
-use ashpd::zbus;
-use std::{
-    sync::mpsc::{Sender, channel},
-    thread,
 };
 
 /// Like [now], but counting the time the computer slept: CLOCK_BOOTTIME in nanoseconds.
@@ -47,26 +44,6 @@ pub fn now() -> i64 {
 /// limit is often 0) and the recording works without it.
 pub fn prioritize_thread() {
     let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -10);
-}
-
-/// Asks the desktop not to darken the screen and not to sleep, until dropped.
-pub struct Awake(#[allow(dead_code)] Sender<()>);
-
-pub fn keep_awake() -> Awake {
-    let (held, dropped) = channel::<()>();
-    // Its own thread: the desktop may take its time, or never answer.
-    thread::spawn(move || {
-        pollster::block_on(async {
-            // Not the portal's Inhibit: GNOME ignores it, without saying so, from a program that was not installed.
-            let name = "org.freedesktop.ScreenSaver";
-            let bus = zbus::Connection::session().await?;
-            let reason = ("OPR", "Recording the screen");
-            bus.call_method(Some(name), "/org/freedesktop/ScreenSaver", Some(name), "Inhibit", &reason).await?;
-            let _ = dropped.recv(); // the request ends with the connection
-            zbus::Result::Ok(())
-        })
-    });
-    Awake(held)
 }
 
 /// The window's close button ends the event loop. A forced end leaves a file that the next start repairs.

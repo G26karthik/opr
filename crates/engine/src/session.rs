@@ -791,6 +791,10 @@ fn record_video(
         if matches!(e, Error::SourceClosed) {
             break Some("The recorded window or display was closed, so the recording stopped.".to_owned());
         }
+        if matches!(e, Error::DesktopLost) {
+            // Not opened again by itself: that could show a dialog, and sharing goes on only as long as the user can stop it.
+            break Some("The connection to the desktop was lost, so the recording stopped.".to_owned());
+        }
         // Typically a graphics driver reset. The clock keeps running: audio still records.
         shared.warn(&e);
         // A driver that fails again before its first picture gets no new minute.
