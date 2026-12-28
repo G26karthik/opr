@@ -1867,8 +1867,10 @@ mod tests {
         set(false);
         let hidden_at = media();
         deliver(hidden_at);
-        set(true);
+        // Taken before the order to show, and followed by a fresh picture: the file stamps a picture with the time it was taken.
         let shown_at = media();
+        run.camera.0.publish(picture());
+        set(true);
         deliver(shown_at);
         run.shared.end();
         run.thread.join().unwrap();
