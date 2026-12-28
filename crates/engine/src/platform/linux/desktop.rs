@@ -273,10 +273,16 @@ mod tests {
         fn share(&self) -> (Sharing, Arc<AtomicBool>, String) {
             let bus = self.connect();
             let ended = Arc::new(AtomicBool::new(false));
-            let session = pollster::block_on(async {
-                Screencast::with_connection(bus.clone()).await?.create_session(Default::default()).await
-            })
-            .unwrap();
+            let (asker, (tell, session)) = (bus.clone(), channel());
+            thread::spawn(move || {
+                tell.send(pollster::block_on(async {
+                    Screencast::with_connection(asker).await?.create_session(Default::default()).await
+                }))
+            });
+            let session = session
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("no session, {e}; calls: {:?}", self.calls.lock().unwrap()))
+                .unwrap();
             let path = format!("{session:?}").split('"').nth(1).unwrap().to_owned();
             let tell = ended.clone();
             let shared = Sharing::new(bus, session, move || tell.store(true, SeqCst)).unwrap();
@@ -309,6 +315,10 @@ mod tests {
             let body = call.body();
             let mut result = Options::new();
             let request = match name.as_str() {
+                "GetAll" => {
+                    service.reply(&header, &Options::from([("version".into(), 2u32.into())])).await.unwrap();
+                    continue;
+                }
                 "Get" => {
                     service.reply(&header, &Value::from(2u32)).await.unwrap();
                     continue;
@@ -397,6 +407,7 @@ mod tests {
     #[test]
     fn shortcuts_and_staying_awake_survive_a_lost_connection() {
         let (first, second) = (Desktop::new(), Desktop::new());
+        let seen = [first.calls.clone(), second.calls.clone()];
         let address = Arc::new(Mutex::new(first.address.clone()));
         let connect = {
             let address = address.clone();
@@ -409,7 +420,11 @@ mod tests {
             let wanted = [("record".to_owned(), "Record".to_owned(), None)];
             serve_shortcuts(connect, &wanted, &|keys| drop(tell.0.send(keys)), &|_| ());
         });
-        let next = || tell.1.recv_timeout(Duration::from_secs(10)).expect("an answer about the shortcuts");
+        let next = || {
+            tell.1
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("nothing about the shortcuts, {e}; calls: {seen:?}"))
+        };
         let keys = vec![("record".to_owned(), "Ctrl+R".to_owned())];
         assert_eq!(next().unwrap(), keys);
         soon("asked to stay awake", || first.called("Inhibit") == 1);
