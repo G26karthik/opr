@@ -11,9 +11,13 @@ Thanks for helping. Bug reports with a recording's settings and your system are 
 ## Before you push
 
 ```sh
-git config core.hooksPath .githooks   # once: runs fmt and clippy before every push
-cargo test --workspace                 # the suite CI runs; Linux needs Xvfb for the X11 tests
+python tools/check.py --install   # once: runs the checks below before every push from this checkout
+python tools/check.py             # what your change affects, in seconds to about two minutes
+python tools/check.py --full      # everything your computer can tell, with the tests
 ```
+
+GitHub runs the same checks, on Windows, macOS and Linux. The table in [AGENTS.md](AGENTS.md) says what is checked where. Needed: Python 3.11, and for the part you change Rust or
+Node 22 with Chrome and ffmpeg. The tests need Xvfb on Linux; those that open a real microphone, camera or screen run only on GitHub, or with `OPR_TEST_DEVICES=1`.
 
 The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on first build.
 Building needs the platform packages listed in the README (Linux: PipeWire, ALSA, fontconfig headers).

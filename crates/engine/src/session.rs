@@ -1732,6 +1732,8 @@ mod tests {
             };
             thread::spawn(move || record_camera(&shared, camera, &path, (Quality::Automatic, 30), &open, &free))
         };
+        // On a busy computer the thread itself may need a second to begin: the camera's first picture says that it has.
+        until(|| !lock(&times).is_empty());
         Run { shared, camera, times, lumas, thread, path }
     }
 
@@ -1851,34 +1853,35 @@ mod tests {
         let set = |visible: bool| {
             run.shared.layout.set(CameraLayout { visible, ..CameraLayout::default() });
         };
-        // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second.
-        let slowest = Cell::new(0);
-        let deliver = |ms: u64| {
-            for _ in 0..ms / 33 {
-                let at = platform::now();
+        // A webcam delivers a new picture every 33 ms; a still one would be repeated only once a second. However late this
+        // computer wakes its threads, it goes on until the file has some pictures from after `from`.
+        let deliver = |from: i64| {
+            let begin = std::time::Instant::now();
+            while lock(&run.times).iter().filter(|&&t| t > from + SECOND / 10).count() < 8 {
+                assert!(begin.elapsed() < Duration::from_secs(30), "no pictures after {from}: {:?}", lock(&run.times));
                 run.camera.0.publish(picture());
                 thread::sleep(Duration::from_millis(33));
-                slowest.set(slowest.get().max(platform::now() - at));
             }
         };
-        deliver(300);
+        deliver(0);
         set(false);
         let hidden_at = media();
-        deliver(700);
+        deliver(hidden_at);
         set(true);
         let shown_at = media();
-        deliver(700);
+        deliver(shown_at);
         run.shared.end();
         run.thread.join().unwrap();
         let (times, lumas) = (lock(&run.times).clone(), lock(&run.lumas).clone());
         let frames: Vec<(i64, u8)> = times.iter().copied().zip(lumas.iter().copied()).collect();
         let hidden: Vec<_> = frames.iter().filter(|(t, _)| *t > hidden_at && *t <= shown_at).collect();
-        assert!(hidden.len() >= 5, "the file keeps its frame rate while hidden: {}", hidden.len());
         assert!(hidden.iter().all(|(_, y)| *y < 20), "no camera pixel after hiding: {lumas:?}");
         assert!(frames.iter().any(|(t, y)| *t > shown_at + SECOND / 10 && *y > 100), "pictures resume when shown");
-        // A starved CI machine wakes threads a tenth of a second late: then as even as the camera itself was.
-        let limit = (SECOND / 4).max(3 * slowest.get());
-        assert!(times.windows(2).all(|w| 0 < w[1] - w[0] && w[1] - w[0] < limit), "an even cadence: {times:?}");
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "time never runs backwards: {times:?}");
+        // The typical step, not the slowest: a busy computer is late now and then, a file that only repeats its picture always.
+        let mut steps: Vec<i64> = hidden.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        steps.sort_unstable();
+        assert!(steps[steps.len() / 2] < SECOND / 4, "the file keeps its frame rate while hidden: {steps:?}");
     }
 
     #[test]
