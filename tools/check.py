@@ -647,7 +647,8 @@ def live():
         for a in latest["assets"]:
             Path(t, a["name"]).write_bytes(get(a["browser_download_url"]).read())
         print(downloads(t, version))
-    seen, todo, offered = set(), [SITE, *(SITE + p for p in PROMISED)], set()
+    seen, todo = set(), [SITE, *(SITE + p for p in PROMISED)]
+    offered = set(re.findall(rf"https://github\.com/{REPO}/releases/download/[^\"<\s]+", read("README.md")))  # its download buttons name one version
     while todo:
         url = todo.pop()
         if url in seen:
@@ -663,7 +664,7 @@ def live():
             offered |= set(re.findall(rf"https://github\.com/{REPO}/releases/download/[^\"<\s]+", text))
             todo += [u for u in (urllib.parse.urljoin(url, n) for n in re.findall(r'(?:href|src|poster)="([^"#]+)', text)) if u.startswith(SITE)]
     there = {a["browser_download_url"] for a in latest["assets"]}
-    said += [f"the website offers {u}, which is not in the latest release" for u in sorted(offered - there)]
+    said += [f"the website or README.md offers {u}, which is not in the latest release" for u in sorted(offered - there)]
     insist(said)
     return f"release {version} and {len(seen)} addresses of the website are right"
 

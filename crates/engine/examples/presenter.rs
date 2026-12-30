@@ -10,7 +10,7 @@
 //!
 //! The window is painted with GDI, or with `--flip` through a Direct3D flip-model swap chain. Full-picture motion
 //! needs the latter: of 60 GDI pictures a second, Windows Graphics Capture only ever saw about 80 % on a 144 Hz
-//! display (docs/research/frame-delivery.md).
+//! display (docs/dev/research/frame-delivery.md).
 //!
 //! Every painted picture carries a counter in the top left corner (the strip of crates/bench/src/marker.rs);
 //! `FILE.log.csv` gets `p,counter,us,ms` per paint and `s,us,media_us,dropped,paused` every 20 ms of the recording,

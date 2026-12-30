@@ -25,7 +25,7 @@ pub fn output_size(
     let cap = match resolution {
         Resolution::Automatic => match quality {
             Quality::Compact => 1080.0,
-            // The software encoder keeps real time at 1080 lines (docs/research/windows.md H); High asks for more.
+            // The software encoder keeps real time at 1080 lines (docs/dev/research/windows.md H); High asks for more.
             Quality::Automatic if software => 1080.0,
             Quality::High | Quality::Custom(_) if software => 2160.0,
             // Hardware: the screen's own pixels, so 4K and Retina text is not blurred by scaling.
@@ -389,7 +389,7 @@ mod tests {
     }
 
     /// Prints how old each picture of the real camera is when it shows up. Ages of a few milliseconds mean the
-    /// device's stamp was not usable and the arrival stands in (docs/research/av-sync.md).
+    /// device's stamp was not usable and the arrival stands in (docs/dev/research/av-sync.md).
     #[test]
     #[ignore = "switches the real camera on"]
     fn a_real_camera_stamps_its_pictures() {
@@ -493,7 +493,7 @@ mod tests {
     }
 }
 
-/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/dev/PROGRESS.md, "Formal checks").
 #[cfg(kani)]
 mod proofs {
     use super::*;

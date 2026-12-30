@@ -30,7 +30,7 @@ targeting; any measurement on low-end or CPU-only computers; a comparison at equ
 2. Microphone noise suppression (RNNoise, e.g. the nnnoiseless crate): measure binary growth, CPU and SNR offline first.
 3. Camera in low light: camera/denoise.rs exists but is off; compare size and quality at fixed QP on darker synthetic and
    natural textures before exposing it.
-4. "Make it fit" after recording (docs/research/trim-size-linux-camera.md).
+4. "Make it fit" after recording (docs/dev/research/trim-size-linux-camera.md).
 5. Key frame spacing for seeking: OPR has 5-20 s in motion and about 31 s on a still screen; measure the byte cost of
    2, 5 and 10 s with long-term references on, and seek latency in browsers.
 6. Sharper coloured text: a luma-aware chroma downsample stays player-compatible; test offline on red and blue text first.

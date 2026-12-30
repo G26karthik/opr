@@ -124,7 +124,7 @@ pub fn push_parameter_sets(sets: &[&[u8]], out: &mut Vec<u8>) {
 }
 
 /// VideoToolbox's 0..=1 quality for an H.264 quantiser, for encoders without a per-frame quantiser.
-/// Measured on an M2 with scrolling text and a moving picture, which agreed (docs/research/macos-linux.md).
+/// Measured on an M2 with scrolling text and a moving picture, which agreed (docs/dev/research/macos-linux.md).
 pub fn qp_to_quality(qp: u8) -> f32 {
     const MEASURED: [(u8, f32); 10] = [
         (10, 0.9),
