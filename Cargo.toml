@@ -83,7 +83,7 @@ opt-level = 3
 # The Linux release is built with CARGO_PROFILE_RELEASE_OPT_LEVEL=z (.github/workflows/release.yml); these keep
 # the crates that draw the interface at "s" there, the default everywhere else. image is here because it
 # also instantiates zune-jpeg's generic decoder: with image at "z" the decoder of MJPEG webcams was built differently.
-# docs/dev/research/appimage-size.md.
+# docs/research/appimage-size.md.
 [profile.release.package.image]
 opt-level = "s"
 

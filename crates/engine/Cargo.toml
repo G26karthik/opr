@@ -12,7 +12,7 @@ publish = false
 test-devices = []
 
 [lints.rust]
-# `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/dev/PROGRESS.md, "Formal checks").
+# `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/PROGRESS.md, "Formal checks").
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
