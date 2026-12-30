@@ -8,7 +8,7 @@
 //! High's quantiser, so only while a lot keeps changing does it give up four steps. When the picture
 //! comes to rest after that, it is encoded once more at the normal quality, so that text is sharp when
 //! there is time to read it. After light change this would only cost bytes (measured:
-//! docs/research/compression.md), so it does not happen.
+//! docs/dev/research/compression.md), so it does not happen.
 //!
 //! A small change (typing, a caret, a cursor) is encoded at the normal quality even during heavy change:
 //! it costs little, and the text being typed stays readable. The rest of the picture keeps its blur
@@ -40,7 +40,7 @@ const MAX_PENALTY: f64 = 18.0;
 /// The rate, as a share of the cap, above which Automatic starts to give up its steps.
 const EASY: f64 = 0.125;
 /// The camera is coded this many quantiser steps above the base: its noise is not worth the base quality. 2 is
-/// the knee of bytes against camera VMAF (docs/research/compression.md section 9.4). A frame that only the camera
+/// the knee of bytes against camera VMAF (docs/dev/research/compression.md section 9.4). A frame that only the camera
 /// changed gets them whole; on the others the encoders that can set a region's quantiser get the difference
 /// (`FrameHint::camera`), so that the face does not change quality with the screen (section 9.3).
 const CAMERA_QP: u8 = 2;
@@ -124,7 +124,7 @@ impl Scheduler {
 
     /// The scheduler of the separate camera file. Its cap is a webcam's, whatever the recording rate: at 60 the
     /// cap doubled while the camera still delivers 30 a second, which kept the quantiser low and the file twice
-    /// as big (synthetic, docs/PROGRESS.md).
+    /// as big (synthetic, docs/dev/PROGRESS.md).
     // shortcut: a 60 fps camera is thinned to 30 in its own file, give the camera's rate to the scheduler if that matters.
     pub fn camera_file(quality: Quality, size: (u32, u32), fps: u32) -> Self {
         Self::new(quality, size, fps.min(30))
@@ -132,7 +132,7 @@ impl Scheduler {
 
     /// For a screen viewed at `scale` (the display's, 2.0 for 200 %): from 2x up the video is looked at
     /// at half its size, where QP +6 on Automatic costs no sharpness against a 1080p encode of the same
-    /// screen (docs/research/compression.md section 11). Measured on Automatic at 2160 only. Only frames
+    /// screen (docs/dev/research/compression.md section 11). Measured on Automatic at 2160 only. Only frames
     /// in change get it: the picture at rest is refined at the base quantiser, for playback at full size.
     pub fn viewed_at(mut self, scale: f32) -> Self {
         if self.adaptive && self.easy_steps > 0.0 && scale >= 2.0 {
@@ -252,7 +252,7 @@ mod tests {
     fn the_camera_file_is_budgeted_for_a_webcam_not_for_the_screen_rate() {
         // Webcam pictures at 30 a second, each 1.5 times the share of the cap a frame has at 30 fps. At the
         // recording rate of 60 the cap doubles, and the quantiser would stay low: 3.3 KB a frame instead of 1.6
-        // at 720p (synthetic, docs/PROGRESS.md).
+        // at 720p (synthetic, docs/dev/PROGRESS.md).
         let mean = |mut s: Scheduler| {
             let mut qps = Vec::new();
             for i in 0..300 {
@@ -307,7 +307,7 @@ mod tests {
         };
         let (base, first, camera) = hints(Quality::Automatic);
         assert!(first.key && first.qp == base, "the key frame stays at the base QP");
-        assert_eq!(camera.qp, base + 2, "the measured offset (docs/research/compression.md section 9.4)");
+        assert_eq!(camera.qp, base + 2, "the measured offset (docs/dev/research/compression.md section 9.4)");
         let (base, _, camera) = hints(Quality::Maximum);
         assert_eq!(camera.qp, base, "a fixed quantiser stays fixed");
     }
@@ -588,7 +588,7 @@ mod tests {
     }
 }
 
-/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/dev/PROGRESS.md, "Formal checks").
 #[cfg(kani)]
 mod proofs {
     use super::*;

@@ -8,7 +8,7 @@ measurement; check it before coding. Measured numbers are quoted from the linked
 - [macos-linux.md](macos-linux.md): macOS open questions (section 5), Linux CPU numbers.
 - [linux-vaapi.md](linux-vaapi.md): the VA-API and NVENC backends and their tests.
 
-Limits that frame every step (from [DESIGN.md](../DESIGN.md) and [ARCHITECTURE.md](../ARCHITECTURE.md)): no bundled
+Limits that frame every step (from [DESIGN.md](../DESIGN.md) and [ARCHITECTURE.md](../../ARCHITECTURE.md)): no bundled
 multimedia framework (no FFmpeg, GStreamer or libobs), small download, cheap PCs, no paid licence, the hardware
 encoder is picked automatically and the software fallback is never a failure. So the reference projects below are
 read for the technique, not used as dependencies. Every step keeps the CPU path it replaces as the fallback.
@@ -35,16 +35,16 @@ Not worth it now: D3D12 video encode, Vulkan Video, kmsgrab, DXGI Desktop Duplic
 
 | Stage | What happens | Thread |
 |-------|--------------|--------|
-| Capture | WGC \`Direct3D11CaptureFramePool::CreateFreeThreaded\`, 4 buffers (one is held), BGRA, \`SetMinUpdateInterval\` = frame/10, cursor on, border off ([capture.rs](../../crates/engine/src/platform/windows/video/capture.rs)). \`FrameArrived\` is **not** used: \`Capture::update\` calls \`TryGetNextFrame\`, drains to the newest frame | video |
+| Capture | WGC \`Direct3D11CaptureFramePool::CreateFreeThreaded\`, 4 buffers (one is held), BGRA, \`SetMinUpdateInterval\` = frame/10, cursor on, border off ([capture.rs](../../../crates/engine/src/platform/windows/video/capture.rs)). \`FrameArrived\` is **not** used: \`Capture::update\` calls \`TryGetNextFrame\`, drains to the newest frame | video |
 | Copy 1 (GPU) | none when the pool surface can be sampled (BGRA, SHADER_RESOURCE): the newest frame is held open and the shaders read it at the crop offset. Otherwise \`CopySubresourceRegion\` of the crop box into the recorder's own \`Screen.tex\` | video |
-| Convert | HLSL, two passes (luma, chroma) into an NV12 texture with one render target per plane. Unscaled and no layers: straight from \`Screen.tex\`; otherwise \`CopyResource\` into a scene texture first (copy 2, GPU), layers blended premultiplied ([compose.rs](../../crates/engine/src/platform/windows/video/compose.rs), shaders.hlsl) | video |
-| Encode | MFT picked by \`MFTEnum2\` with the adapter LUID; NV12 texture goes in through \`MFCreateDXGISurfaceBuffer\` and \`MFT_MESSAGE_SET_D3D_MANAGER\`; 4 NV12 slots; per-frame QP by \`CODECAPI_AVEncVideoEncodeQP\`, else \`CODECAPI_AVEncCommonQuality\`; async events drained with \`MF_EVENT_FLAG_NO_WAIT\` ([encode.rs](../../crates/engine/src/platform/windows/video/encode.rs)) | video; the encoder's own threads |
+| Convert | HLSL, two passes (luma, chroma) into an NV12 texture with one render target per plane. Unscaled and no layers: straight from \`Screen.tex\`; otherwise \`CopyResource\` into a scene texture first (copy 2, GPU), layers blended premultiplied ([compose.rs](../../../crates/engine/src/platform/windows/video/compose.rs), shaders.hlsl) | video |
+| Encode | MFT picked by \`MFTEnum2\` with the adapter LUID; NV12 texture goes in through \`MFCreateDXGISurfaceBuffer\` and \`MFT_MESSAGE_SET_D3D_MANAGER\`; 4 NV12 slots; per-frame QP by \`CODECAPI_AVEncVideoEncodeQP\`, else \`CODECAPI_AVEncCommonQuality\`; async events drained with \`MF_EVENT_FLAG_NO_WAIT\` ([encode.rs](../../../crates/engine/src/platform/windows/video/encode.rs)) | video; the encoder's own threads |
 | Wait | \`wait_until\` sleeps \`POLL\` = 300 us in a loop (encode.rs line 43 and 377), stall limit 10 s | video |
 | Output | Annex B packets over a bounded channel to the file writer | \`opr-writer\` |
 
 Pixels never visit the CPU on the GPU path. Fallback when the GPU path fails to open or fails its test encode
 (QP 16 and QP 40 must give different sizes): WGC into a staging texture, \`Map(D3D11_MAP_READ)\`, CPU conversion,
-Microsoft software MFT, in [cpu.rs](../../crates/engine/src/platform/windows/video/cpu.rs), output capped at 1080.
+Microsoft software MFT, in [cpu.rs](../../../crates/engine/src/platform/windows/video/cpu.rs), output capped at 1080.
 
 ### 2.2 What the references do
 
@@ -99,12 +99,12 @@ each a probe that must pass before use:
 
 | Stage | What happens | Thread |
 |-------|--------------|--------|
-| Capture (Wayland) | [portal.rs](../../crates/engine/src/platform/linux/portal.rs): ashpd screencast, then a PipeWire stream with \`AUTOCONNECT \| MAP_BUFFERS\`. \`EnumFormat\` lists only BGRx and BGRA with **no modifier**, so compositors fall back to shared memory. No damage meta is requested | PipeWire thread |
+| Capture (Wayland) | [portal.rs](../../../crates/engine/src/platform/linux/portal.rs): ashpd screencast, then a PipeWire stream with \`AUTOCONNECT \| MAP_BUFFERS\`. \`EnumFormat\` lists only BGRx and BGRA with **no modifier**, so compositors fall back to shared memory. No damage meta is requested | PipeWire thread |
 | Copy 1 (CPU) | \`process\` callback: \`dequeue_buffer\`, read \`MetaVideoCrop\`, \`copy_rows\` the cropped BGRA into \`Mutex<Latest>.bgra\` | PipeWire thread |
-| Capture (X11) | [x11/capture.rs](../../crates/engine/src/platform/linux/x11/capture.rs): XShm over a memfd, XDamage with \`ReportLevel::NON_EMPTY\` (many rectangles collapse to their bounding box), cursor blended in | capture thread |
-| Convert (CPU) | \`SoftwarePath\` ([soft.rs](../../crates/engine/src/soft.rs)): \`Canvas.set_screen\` converts BGRA to NV12 with AVX2, dirty rectangles only (X11); full frame on Wayland because \`dirty\` is empty; up to 4 threads only above 6 Mpx unscaled | video |
+| Capture (X11) | [x11/capture.rs](../../../crates/engine/src/platform/linux/x11/capture.rs): XShm over a memfd, XDamage with \`ReportLevel::NON_EMPTY\` (many rectangles collapse to their bounding box), cursor blended in | capture thread |
+| Convert (CPU) | \`SoftwarePath\` ([soft.rs](../../../crates/engine/src/soft.rs)): \`Canvas.set_screen\` converts BGRA to NV12 with AVX2, dirty rectangles only (X11); full frame on Wayland because \`dirty\` is empty; up to 4 threads only above 6 Mpx unscaled | video |
 | Compose (CPU) | restore stale areas from \`clean\` to \`comp\`, blend sprite layers | video |
-| Encode | \`VaApi\` ([vaapi.rs](../../crates/engine/src/platform/linux/vaapi.rs)): \`upload()\` (line 459) uses \`vaCreateImage\`, \`vaMapBuffer\`, \`vaPutImage\` = CPU copy of NV12 into the surface; then \`vaBeginPicture\` to \`vaSyncSurface\`. Or NVENC with host-memory input buffers (\`nvEncLockInputBuffer\`). Or OpenH264 | video |
+| Encode | \`VaApi\` ([vaapi.rs](../../../crates/engine/src/platform/linux/vaapi.rs)): \`upload()\` (line 459) uses \`vaCreateImage\`, \`vaMapBuffer\`, \`vaPutImage\` = CPU copy of NV12 into the surface; then \`vaBeginPicture\` to \`vaSyncSurface\`. Or NVENC with host-memory input buffers (\`nvEncLockInputBuffer\`). Or OpenH264 | video |
 
 So Wayland costs: one full BGRA copy, one full conversion, one full upload. CPU measured with OpenH264 in
 [macos-linux.md](macos-linux.md): scrolling 1080p30 about 104% of a core (not sustained), static about 5.6%.
@@ -138,7 +138,7 @@ portal plus PipeWire DMA-BUF plus VA-API in Rust without FFmpeg; treat step 6 as
 
 ### 3.4 Automatic selection
 
-Today ([mod.rs](../../crates/engine/src/platform/linux/mod.rs)): capture is portal on Wayland (\`XDG_SESSION_TYPE\`,
+Today ([mod.rs](../../../crates/engine/src/platform/linux/mod.rs)): capture is portal on Wayland (\`XDG_SESSION_TYPE\`,
 else \`WAYLAND_DISPLAY\`), X11 otherwise. Encoder order when software was not requested: VA-API
 (run-time \`libva.so.2\`, \`libva-drm.so.2\`; probe = High profile, \`VAEntrypointEncSlice\`, CQP, and one blank key
 frame that must carry SPS, PPS and IDR) then NVENC (\`libnvidia-encode.so.1\`, \`libcuda.so.1\`) then OpenH264 capped
@@ -160,10 +160,10 @@ For step 6, add a second probe after VA-API opens, in this order, each failure m
 
 | Stage | What happens | Thread |
 |-------|--------------|--------|
-| Capture | ScreenCaptureKit, **BGRA** (\`kCVPixelFormatType_32BGRA\`), sRGB, \`minimumFrameInterval\` = 1/fps, \`queueDepth\` 4 ([screen.rs](../../crates/engine/src/platform/macos/screen.rs), [sck.rs](../../crates/engine/src/platform/macos/sck.rs)) | SCK dispatch queue \`opr.screen\` |
+| Capture | ScreenCaptureKit, **BGRA** (\`kCVPixelFormatType_32BGRA\`), sRGB, \`minimumFrameInterval\` = 1/fps, \`queueDepth\` 4 ([screen.rs](../../../crates/engine/src/platform/macos/screen.rs), [sck.rs](../../../crates/engine/src/platform/macos/sck.rs)) | SCK dispatch queue \`opr.screen\` |
 | Copy 1 (CPU) | \`store()\`: skips Idle, Blank, Suspended, Stopped; locks the pixel buffer read-only and \`extend_from_slice\`s the **whole** BGRA frame into a \`Vec\` under a mutex (screen.rs line 285 to 309), so the surface returns to SCK at once | SCK queue |
 | Convert (CPU) | \`dirty\` is always empty (the unit on Retina is unmeasured, [macos-linux.md](macos-linux.md) 5.1), so \`SoftwarePath\` converts the full frame to NV12 each time. \`Canvas::set_screen\` accepts BGRA only (soft.rs line 105) | video |
-| Copy 3 (CPU) | \`VideoToolbox::buffer_of\` ([encoder.rs](../../crates/engine/src/platform/macos/encoder.rs) line 197) takes a buffer from the session's \`CVPixelBufferPool\`, locks it and row-copies the NV12 in | video |
+| Copy 3 (CPU) | \`VideoToolbox::buffer_of\` ([encoder.rs](../../../crates/engine/src/platform/macos/encoder.rs) line 197) takes a buffer from the session's \`CVPixelBufferPool\`, locks it and row-copies the NV12 in | video |
 | Encode | \`VTCompressionSession\`, hardware requested unless software, \`420YpCbCr8BiPlanarVideoRange\` source, \`RealTime\`, no reordering, \`MaxFrameDelayCount 0\`; per-frame \`BaseFrameQP\` where \`SupportsBaseFrameQP\`, else mapped to \`Quality\`; 3 frames in flight; output on VT callback threads | VT threads |
 
 Three full-frame CPU passes per new frame (copy, convert, copy). No IOSurface is handed on.
@@ -184,7 +184,7 @@ which capture formats that note actually exercised before relying on it.
 
 ### 4.3 Metal for conversion or composition
 
-Today layers are blended on the CPU in NV12 sprites ([soft/blend](../../crates/engine/src/soft/)). A Metal path would
+Today layers are blended on the CPU in NV12 sprites ([soft/blend](../../../crates/engine/src/soft/)). A Metal path would
 mirror the Windows composer: wrap the IOSurface in a Metal texture, convert and blend in one render pass, write NV12
 into a pool buffer that VideoToolbox reads. It is the macOS counterpart of the Windows GPU path and is the largest
 macOS step, with a new shader language and a Metal FFI binding. Only worth it if steps 4 and 5 leave measurable CPU on
@@ -226,7 +226,7 @@ RADV and ANV enable it by default and OPR's VA-API backend shows driver bugs we 
 
 ## 6. Event-driven capture against fixed ticks
 
-\`VideoLoop::run\` ([session.rs](../../crates/engine/src/session.rs) lines 543 to 612) loops: sleep \`step / 8\`;
+\`VideoLoop::run\` ([session.rs](../../../crates/engine/src/session.rs) lines 543 to 612) loops: sleep \`step / 8\`;
 \`path.update()\` (adopt the newest picture); camera and layout; \`scheduler.tick\`; if a frame is due, \`path.encode\`;
 then wait at least \`scheduler.rest(pts) - busy\`. There is no raw-frame queue: capture writes a latest-picture slot and
 the video thread polls it. \`first_picture\` polls every 2 ms while opening.
@@ -262,7 +262,7 @@ Each step: files, APIs, risk, test. Every step keeps the CPU path it sits next t
 ### Step 1: wake instead of poll (all platforms)
 
 - Files: session.rs (\`VideoLoop::run\`, \`first_picture\`), \`CpuCapture\` and the GPU captures in
-  [video.rs](../../crates/engine/src/video.rs), each platform's capture callback, encode.rs \`wait_until\`.
+  [video.rs](../../../crates/engine/src/video.rs), each platform's capture callback, encode.rs \`wait_until\`.
 - APIs: \`std::sync::Condvar::wait_timeout\`; Windows \`Direct3D11CaptureFramePool::FrameArrived\` (the page was not
   fetched; the OBS source and the windows.md spike show the call); \`IMFMediaEventGenerator::GetEvent\`
   ([Learn](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nn-mfobjects-imfmediaeventgenerator), unverified).
@@ -289,7 +289,7 @@ Each step: files, APIs, risk, test. Every step keeps the CPU path it sits next t
 ### Step 3: PipeWire damage on Linux
 
 - Files: portal.rs (the \`param_changed\` / \`update_params\` buffer params, \`process\`), \`CpuCapture\` frame dirty list,
-  [soft.rs](../../crates/engine/src/soft.rs) (already takes \`dirty\`).
+  [soft.rs](../../../crates/engine/src/soft.rs) (already takes \`dirty\`).
 - APIs: \`SPA_META_VideoDamage\` (struct \`spa_meta_region\`; the meta needs a \`SPA_PARAM_META\` entry with
   \`SPA_PARAM_META_type\` and \`SPA_PARAM_META_size\`: parameter names **unverified**, read
   spa/param/buffers.h before coding). Read the array until the first invalid region.
@@ -303,7 +303,7 @@ Each step: files, APIs, risk, test. Every step keeps the CPU path it sits next t
 
 ### Step 4: ask SCK for NV12 (macOS)
 
-- Files: screen.rs (\`setPixelFormat\`, \`store\`), [soft.rs](../../crates/engine/src/soft.rs) (\`set_screen\` accepts
+- Files: screen.rs (\`setPixelFormat\`, \`store\`), [soft.rs](../../../crates/engine/src/soft.rs) (\`set_screen\` accepts
   \`PixelFormat::Nv12\` screens: today it rejects them at line 105), encoder.rs unchanged.
 - API: \`SCStreamConfiguration.pixelFormat\` with \`kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange\` (**unverified**
   on Apple's page; see 4.2). Needs the range and matrix to match BT.709 limited, or colours shift: check

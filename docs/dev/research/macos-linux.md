@@ -132,7 +132,7 @@ The backend (crates/engine/src/platform/macos/) type-checks and passes clippy fo
 13. **Teardown.** Starting and stopping 100 recordings: no leaks of SCStream, VT sessions or AVCaptureSessions; `Stream::drop` waits up to 2 s for the stop.
 14. **Throughput.** At 4K and 60 fps: the full-frame copy in the SCK callback (about 33 MB per frame at 4K), queue depth 4, and the encoder's `IN_FLIGHT = 3`. The BGRA-to-NV12 conversion is the CPU path's cost, not VideoToolbox's.
 
-docs/research/compression.md did not exist when this was written, so the quantiser policy is the scheduler's alone and the adapter has no rate numbers.
+docs/dev/research/compression.md did not exist when this was written, so the quantiser policy is the scheduler's alone and the adapter has no rate numbers.
 
 ## 5. Linux: verification status (2026-12-12)
 

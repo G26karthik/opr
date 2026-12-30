@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn struct_layouts_match_the_c_headers() {
         // sizeof() / offsetof() / version macros from nvEncodeAPI.h n11.1.5.3, compiled with gcc
-        // (a printf of each, see docs/research/linux-vaapi.md).
+        // (a printf of each, see docs/dev/research/linux-vaapi.md).
         assert_eq!(size_of::<Guid>(), 16);
         assert_eq!(size_of::<Qp>(), 12);
         assert_eq!(size_of::<RcParams>(), 128);
@@ -1176,7 +1176,7 @@ mod tests {
     }
 
     /// Slides A B A B A B (30 frames each) with a changing block, at QP 26, with and without long-term
-    /// references; every frame must decode. Compare docs/research/compression.md section 10.
+    /// references; every frame must decode. Compare docs/dev/research/compression.md section 10.
     #[test]
     #[ignore = "physical NVIDIA hardware; OPR_NVENC_DIR is the output directory"]
     fn long_term_references_save_bytes_on_returns() {

@@ -1,6 +1,6 @@
 path: /compare/
 title: OPR compared with OBS Studio, ShareX, Cap, Loom and other screen recorders
-description: Download size, price, limits, privacy and measured file sizes of ten screen recorders, each with its source and date. Including what the others do better.
+description: Download size, price, limits and privacy of ten screen recorders, each with its source and date, and our measurements against OBS Studio. Including what the others do better.
 
 <article class="text">
 <h1>Ten recorders, side by side</h1>
@@ -36,18 +36,18 @@ description: Download size, price, limits, privacy and measured file sizes of te
 <article class="text" style="padding-top:0">
 <h2 id="sizes">Download sizes</h2>
 <p>Windows x64 installer or package, 1 MB = 1,000,000 bytes, read from release pages and file headers on 25 December 2026. Nothing was rounded in anybody's favour.</p>
-<ul>
-<li>OPR {{version}}: {{win_mb}} MB (<a href="{{repo}}/releases">release</a>)</li>
-<li>Bandicam 27.0.7: 63.4 MB (<a href="https://www.bandicam.com/downloads/">bdcamsetup.exe</a>)</li>
-<li>Loom 0.394: 142.4 MB (<a href="https://packages.loom.com/desktop-packages/latest.yml">update manifest</a>)</li>
-<li>Cap 0.7.1: 148.1 MB (<a href="https://cap.so/download">setup</a>)</li>
-<li>ShareX 22.5.0: 168.2 MB (<a href="https://github.com/ShareX/ShareX/releases/tag/v22.5.0">setup</a>)</li>
-<li>OBS Studio 33.0.3: 193.8 MB (<a href="https://github.com/obsproject/obs-studio/releases/tag/33.0.3">installer</a>)</li>
-<li>Camtasia: 334.5 MB (<a href="https://www.techsmith.com/camtasia/">camtasia.exe</a>)</li>
-<li>Snagit: 435.3 MB (<a href="https://www.techsmith.com/snagit/">snagit.exe</a>)</li>
-<li>Screen Studio 4.2.1, Mac only: 666.1 MB for Apple silicon (<a href="https://screen.studio/download">disk image</a>)</li>
+<ul class="bars" style="--max:666.1" aria-label="Download size in megabytes">
+<li style="--mb:666.1"><a class="who" href="https://screen.studio/download">Screen Studio 4.2.1 (Mac only)</a><span class="bar" aria-hidden="true"><i></i></span><b>666.1 <small>MB</small></b></li>
+<li style="--mb:435.3"><a class="who" href="https://www.techsmith.com/snagit/">Snagit</a><span class="bar" aria-hidden="true"><i></i></span><b>435.3 <small>MB</small></b></li>
+<li style="--mb:334.5"><a class="who" href="https://www.techsmith.com/camtasia/">Camtasia</a><span class="bar" aria-hidden="true"><i></i></span><b>334.5 <small>MB</small></b></li>
+<li style="--mb:193.8"><a class="who" href="https://github.com/obsproject/obs-studio/releases/tag/33.0.3">OBS Studio 33.0.3</a><span class="bar" aria-hidden="true"><i></i></span><b>193.8 <small>MB</small></b></li>
+<li style="--mb:168.2"><a class="who" href="https://github.com/ShareX/ShareX/releases/tag/v22.5.0">ShareX 22.5.0</a><span class="bar" aria-hidden="true"><i></i></span><b>168.2 <small>MB</small></b></li>
+<li style="--mb:148.1"><a class="who" href="https://cap.so/download">Cap 0.7.1</a><span class="bar" aria-hidden="true"><i></i></span><b>148.1 <small>MB</small></b></li>
+<li style="--mb:142.4"><a class="who" href="https://packages.loom.com/desktop-packages/latest.yml">Loom 0.394</a><span class="bar" aria-hidden="true"><i></i></span><b>142.4 <small>MB</small></b></li>
+<li style="--mb:63.4"><a class="who" href="https://www.bandicam.com/downloads/">Bandicam 27.0.7</a><span class="bar" aria-hidden="true"><i></i></span><b>63.4 <small>MB</small></b></li>
+<li class="us" style="--mb:4.1"><a class="who" href="{{repo}}/releases">OPR {{version}}</a><span class="bar" aria-hidden="true"><i></i></span><b>{{win_mb}} <small>MB</small></b></li>
 </ul>
-<p>Why is OPR so small? It uses the video encoder that Windows, macOS or your graphics chip already has, and draws its few pages itself, without a browser inside.</p>
+<p>Why is OPR so small? It uses the video encoder that Windows, macOS or your graphics chip already has, and draws its own window, with no browser inside.</p>
 {{measured}}
 <h2>Measured against OBS Studio</h2>
 <p>The same scenes on the same screen, three times each, with the recorders taking turns: a Windows 11 laptop with a Ryzen 9 8945HS and Radeon 780M, 1080p at 30 frames a second, 13 December 2026. The OPR of that day was a build from before 0.1.2. Later builds came out the same in size and processor use on this laptop, but need more memory.</p>

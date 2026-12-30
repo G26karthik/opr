@@ -3,7 +3,7 @@
 # architecture in APPIMAGETOOL:
 #   APPIMAGETOOL=/path/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh <opr binary> <version> <x86_64|aarch64> <output dir>
 #
-# The release binary is linked by cargo-zigbuild for glibc 2.35 (Ubuntu 22.04, Debian 12); see docs/research/linux-glibc.md.
+# The release binary is linked by cargo-zigbuild for glibc 2.35 (Ubuntu 22.04, Debian 12); see docs/dev/research/linux-glibc.md.
 #
 # Bundled: the opr binary, the desktop entry, the AppStream metadata and the icon.
 # Deliberately not bundled, and taken from the host:
@@ -39,7 +39,7 @@ chmod +x "$appdir/AppRun"
 mkdir -p "$out"
 # --appimage-extract-and-run: appimagetool itself runs without FUSE, which CI runners lack.
 # zstd level 19, 128K blocks (the default). 512K blocks save 0.26 MB of download but cost 4.4 MB of memory while OPR
-# runs and about 20 ms at every start; the runtime mounts only zlib and zstd, not xz. docs/research/appimage-size.md.
+# runs and about 20 ms at every start; the runtime mounts only zlib and zstd, not xz. docs/dev/research/appimage-size.md.
 ARCH=$arch "$APPIMAGETOOL" --appimage-extract-and-run --mksquashfs-opt=-Xcompression-level --mksquashfs-opt=19 \
   "$appdir" "$out/OPR-$version-linux-$arch.AppImage"
 rm -rf "$work"

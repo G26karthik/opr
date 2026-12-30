@@ -20,7 +20,7 @@ GitHub runs the same checks, on Windows, macOS and Linux. The table in [AGENTS.m
 Node 22 with Chrome and ffmpeg. The tests need Xvfb on Linux; those that open a real microphone, camera or screen run only on GitHub, or with `OPR_TEST_DEVICES=1`.
 
 The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on first build.
-Building needs the platform packages listed in the README (Linux: PipeWire, ALSA, fontconfig headers).
+Building needs the platform packages listed in [docs/BUILDING.md](docs/BUILDING.md) (Linux: PipeWire, ALSA, fontconfig headers).
 
 ## What a good change looks like
 
@@ -36,7 +36,7 @@ Building needs the platform packages listed in the README (Linux: PipeWire, ALSA
 - `crates/engine`: capture, encoding, MP4 writing, per platform under `src/platform`.
 - `crates/app`: the Slint interface (`ui/*.slint`) and the glue to the engine.
 - `crates/bench`: measurement tools, outside the workspace with its own lock file.
-- `docs/`: architecture, benchmarks, design and research notes.
+- `docs/`: for users and contributors ([map](docs/README.md)); work logs, design and research notes are in `docs/dev/`.
 
 ## Releases
 
