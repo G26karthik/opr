@@ -271,7 +271,7 @@ screen; excellent 1080p60 and 4K; speech and camera in sync; reliable long recor
   with a fresh settings folder and a synthetic window; list every default, warning and failure message.
 
 ## 11. Cross-platform - partial
-- Research (2026-12-23, docs/research/trim-size-linux-camera.md): an X11 bubble can float with `_NET_WM_STATE_ABOVE`;
+- Research (2026-12-23, docs/dev/research/trim-size-linux-camera.md): an X11 bubble can float with `_NET_WM_STATE_ABOVE`;
   GNOME Wayland cannot pin a window, so there the composited camera stays and should be movable from OPR's window.
   Next: try winit's `set_window_level` on an X11 desktop with a window manager.
 - macOS: whole-picture changes (dirty rects) measured on a hosted macOS 15 runner; zero-copy surface path compile-checked

@@ -1,10 +1,20 @@
+<a href="README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="media/strip-dark.svg"><img src="media/strip-light.svg" width="176" alt="All OPR documentation"></picture></a>
+
 # Building, packaging and tests
+
+One `cargo build` makes the program; the rest of this page is for release files, tests and the one patched dependency.
+
+**On this page:** [Requirements](#requirements) · [Release files](#release-files) · [Tests](#tests) · [The patched parley](#the-patched-parley)
+
+## Requirements
 
 You need Rust 1.95 or later (`rustup`, edition 2024; the toolchain is pinned in `rust-toolchain.toml`).
 
-- Windows: the Visual Studio C++ build tools (MSVC).
-- macOS: the Xcode command line tools.
-- Linux (Ubuntu 24.04; the PipeWire headers of 22.04 are too old): `sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`
+| System | Also needed |
+|---|---|
+| Windows | the Visual Studio C++ build tools (MSVC) |
+| macOS | the Xcode command line tools |
+| Linux (Ubuntu 24.04; the PipeWire headers of 22.04 are too old) | `sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev` |
 
 ```text
 cargo build --release -p opr
@@ -21,7 +31,7 @@ On macOS make the bundle (below) and start that: the bare program records other 
 - macOS: `sh packaging/macos/bundle.sh target/release/opr 1.2.1 arm64 dist`
 - Linux: `APPIMAGETOOL=/path/to/appimagetool-x86_64.AppImage sh packaging/linux/build-appimage.sh target/release/opr 1.2.1 x86_64 dist`
 
-The Linux AppImage explains which libraries it leaves to the system. Releases themselves: [PUBLISHING.md](PUBLISHING.md).
+The Linux AppImage explains which libraries it leaves to the system. Releases themselves: [Publishing](PUBLISHING.md).
 
 ## Tests
 

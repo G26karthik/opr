@@ -38,6 +38,7 @@ def values(rel):
         v[key], v[key + "_mb"] = url, f"{size / 1e6:.1f}"
     v["sums"] = f"https://github.com/{REPO}/releases/download/v{rel['version']}/SHA256SUMS"
     v["measured"] = fill((HERE / "measured.html").read_text(encoding="utf-8"), v)
+    v["hour"] = "<i></i>" * 90  # 2,705 MB, one square for every 30, as in the film
     v["early"] = f'<p class="early">These pages describe OPR {DESCRIBES}, which isn\'t out yet. Today\'s download is {rel["version"]}.</p>' if older else ""
     return v
 
@@ -78,7 +79,7 @@ def main():
     (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "".join(f"<url><loc>{u}</loc><lastmod>{v['date']}</lastmod></url>\n" for u in urls) + "</urlset>\n", encoding="utf-8")
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {BASE}sitemap.xml\n", encoding="utf-8")
     (out / "llms.txt").write_text(fill((HERE / "llms.txt").read_text(encoding="utf-8"), v), encoding="utf-8")
-    (out / "404.html").write_text(fill(layout, v | {"root": BASE, "url": BASE, "title": "Not here - OPR", "description": "This page does not exist.", "kind": "guide", "data": "{}", "content": '<article class="text"><h1>Nothing here</h1><p>The page may have moved. <a href="' + BASE + '">Go to the start</a>.</p></article>'}), encoding="utf-8")
+    (out / "404.html").write_text(fill(layout, v | {"root": BASE, "url": BASE, "title": "Not here - OPR", "description": "This page does not exist.", "kind": "guide", "data": "{}", "content": '<article class="text"><h1>Nothing in frame.</h1><p>There is no page at this address. It may have moved. <a href="' + BASE + '">Go to the start</a>.</p></article>'}), encoding="utf-8")
     (out / ".nojekyll").write_text("")
     if DOMAIN:
         (out / "CNAME").write_text(DOMAIN + "\n")

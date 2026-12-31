@@ -86,7 +86,7 @@ jobs:
             target: x86_64-apple-darwin
             arch: x64
             kind: macos
-          - os: ubuntu-24.04 # built against 24.04 headers, linked for glibc 2.35 by zigbuild (docs/research/linux-glibc.md)
+          - os: ubuntu-24.04 # built against 24.04 headers, linked for glibc 2.35 by zigbuild (docs/dev/research/linux-glibc.md)
             target: x86_64-unknown-linux-gnu
             arch: x86_64
             kind: linux

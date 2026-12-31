@@ -47,7 +47,7 @@ unsafe impl Sync for Gpu {}
 
 impl Gpu {
     /// The device on `adapter` that is in use, else a new one. The screen and the camera's own file encode on one
-    /// device: a second one cost about 25 MB while recording (docs/research/memory-camera-audio.md).
+    /// device: a second one cost about 25 MB while recording (docs/dev/research/memory-camera-audio.md).
     pub fn shared(adapter: &IDXGIAdapter1) -> Result<Arc<Self>> {
         static SHARED: Mutex<Vec<(LUID, Weak<Gpu>)>> = Mutex::new(Vec::new());
         let desc = unsafe { adapter.GetDesc1() }.map_err(fail("Reading the graphics adapter"))?;

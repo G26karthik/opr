@@ -8,24 +8,24 @@ is a claim about other hardware.
 ## 1. Encoder selection
 
 - Windows: the hardware Media Foundation encoder of the adapter that owns the display, chosen in `open_video`
-  ([video/mod.rs](../../crates/engine/src/platform/windows/video/mod.rs)). AV1 that fails to open falls back to H.264 on the
+  ([video/mod.rs](../../../crates/engine/src/platform/windows/video/mod.rs)). AV1 that fails to open falls back to H.264 on the
   same chip; any GPU failure other than a closed source or a refused permission falls back to the CPU path
   (`WgcCpu` plus the software MFT, `SoftwarePath`), and the reason is kept for the log.
 - The NVIDIA encoder MFT refuses to open (0x8000FFFF) in this Optimus process, which does not export
   `NvOptimusEnablement`, so the AMD encoder is used. Opening NVENC directly on Windows was not done; Linux already has a
-  direct NVENC path ([nvenc.rs](../../crates/engine/src/platform/linux/nvenc.rs)).
+  direct NVENC path ([nvenc.rs](../../../crates/engine/src/platform/linux/nvenc.rs)).
 - Not done, and why: picking the encoder by load (the idle GPU, the one with free memory). The display adapter needs no
   copy across GPUs; an encoder on the other GPU would add a cross-adapter copy per frame, and no measurement here shows
   it pays. Next experiment if wanted: NVENC-direct on the RTX with a shared texture, measuring copy time and power.
 
 ## 2. Long-term references
 
-- H.264 on every vendor, AV1 on AMD only (`long_term()` in [encode.rs](../../crates/engine/src/platform/windows/video/encode.rs)).
+- H.264 on every vendor, AV1 on AMD only (`long_term()` in [encode.rs](../../../crates/engine/src/platform/windows/video/encode.rs)).
   AMD AV1 A/B scene: 1,632,432 to 1,411,565 bytes (-13.5 %), 180 of 180 frames decode, PSNR 52.60 to 52.62 dB.
   H.264: 5,699,660 to 4,189,863 bytes, 34.33 to 37.06 dB ([compression.md](compression.md) 10.2).
 - Delayed allocation (ask for the slots only after the self-test): H.264 peak memory 94 MB early, 90 MB late, 83 MB with
   none; AV1 with a late request crashed the driver (0xc0000005). Not used: 4 MB is not worth a path that crashes one codec.
-- What decides when a slot is kept and used is [refs.rs](../../crates/engine/src/refs.rs): a big change (by damage area)
+- What decides when a slot is kept and used is [refs.rs](../../../crates/engine/src/refs.rs): a big change (by damage area)
   checks a thumbnail against the kept pictures, so alt-tab back and forth reuses a reference instead of a key frame.
 
 ## 3. Screen-content tools in hardware (palette, intra block copy)
@@ -63,7 +63,7 @@ configuration flags. A scratch probe (`CheckFeatureSupport`, not part of OPR) fo
 | Linux Wayland | PipeWire `SPA_META_VideoDamage` (16 rectangles), periodic full copy | copy and conversion; change area |
 | macOS | `SCStreamFrameInfoDirtyRects`: measured on a hosted Mac (scale 1) to be in the delivered picture's pixels, scaled with it and relative to a region; a Retina display is not measured | change area on the NV12 surface path; CPU conversion of changed rectangles only on the BGRA path, full conversion every 5 s |
 
-The change area feeds the scheduler ([schedule.rs](../../crates/engine/src/schedule.rs): a small change can take a
+The change area feeds the scheduler ([schedule.rs](../../../crates/engine/src/schedule.rs): a small change can take a
 finer quantiser) and the long-term references (above). The windows.md measurement still holds for a dirty-region GPU
 composition: at 1:1 the conversion is 0.6 to 0.8 ms, so there is little left to cut there.
 
@@ -89,7 +89,7 @@ Not built:
 
 ## 6. Defaults and the software fallback
 
-- Defaults ([settings.rs](../../crates/app/src/settings.rs)): H.264, 30 fps, automatic quality, 3 s countdown. H.264 plays
+- Defaults ([settings.rs](../../../crates/app/src/settings.rs)): H.264, 30 fps, automatic quality, 3 s countdown. H.264 plays
   everywhere; AV1 is smaller on this AMD chip but its default is an owner decision, not one made here.
 - Software fallback: the CPU path converts BGRA to NV12 with AVX2 and dirty rectangles where the platform reports them,
   and uses up to 4 threads only above 6 Mpx. Not measured: machines without AVX2, or with only WARP.

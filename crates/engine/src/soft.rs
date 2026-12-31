@@ -746,7 +746,7 @@ mod tests {
     }
 }
 
-/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/PROGRESS.md, "Formal checks").
+/// Bounded model checks, run with `cargo kani -p opr-engine` (docs/dev/PROGRESS.md, "Formal checks").
 #[cfg(kani)]
 mod proofs {
     use super::*;

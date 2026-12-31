@@ -1,71 +1,98 @@
 <p align="center">
-  <img src="docs/media/logo.svg" width="96" height="96" alt="OPR logo: four viewfinder corners around a red recording dot">
-</p>
-
-<h1 align="center">OPR</h1>
-
-<p align="center">
-  <b>The 4 MB screen recorder for Windows, macOS and Linux.</b><br>
-  Your screen, your voice and, if you like, your face, in an MP4 file on your own computer.<br>
-  Free and open source. No account, no watermark, no time limit.
-</p>
-
-<p align="center">
-  <a href="https://github.com/G26karthik/opr/releases/latest"><b>Download</b></a> &nbsp;
-  <a href="https://g26karthik.github.io/opr/">Website and film</a> &nbsp;
-  <a href="https://g26karthik.github.io/opr/compare/">Comparison</a> &nbsp;
-  <a href="https://g26karthik.github.io/opr/help/">Help</a>
-</p>
-
-<p align="center">
-  <a href="https://g26karthik.github.io/opr/#film"><img src="docs/media/film.jpg" width="830" alt="A frame of the OPR film: a thin tile with a glowing red dot, labelled OPR, 4 MB, in front of towers labelled 168, 148 and 142. Click to watch the film"></a>
-</p>
-
-Screen recorders got heavy. This is what you download on Windows, in megabytes, drawn to scale:
-
-<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/sizes-dark.svg">
-    <img src="docs/media/sizes-light.svg" width="840" alt="Camtasia 335 MB, OBS Studio 194, ShareX 168, Cap 148, Loom 142, OPR 4">
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/hero-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/hero-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.svg">
+    <img src="docs/media/hero-light.svg" width="830" alt="OPR, the 4 MB screen recorder, shown with its window: a camera picture on a recorded editor and the red Record button">
   </picture>
 </p>
 
-It stays light while it works, too. Recording 1080p on our test laptop took 4 to 7% of one processor thread (OBS Studio as installed: 17 to 22%), and an hour of somebody typing code comes to about 30 MB, or up to 90 if they talk all the way through. OPR uses the video encoder your system already has and stores a picture only when something on the screen has changed. [All measurements, and where OPR loses](docs/BENCHMARKS.md).
+<p align="center">
+  Your screen, your voice and, if you like, your face, in an MP4 file on your own computer.<br>
+  Free and open source. No account, no upload, no watermark, no time limit.<br>
+  <b>Under 5&nbsp;MB on Windows and macOS, about 6&nbsp;MB on Linux.</b>
+</p>
 
-## Download
+<p align="center">
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-windows-x64.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-windows-dark.svg"><img src="docs/media/get-windows-light.svg" width="281" alt="Download for Windows (4.1 MB zip)"></picture></a>
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-macos-dark.svg"><img src="docs/media/get-macos-light.svg" width="261" alt="Download for macOS, Apple silicon (3.9 MB dmg)"></picture></a>
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-linux-x86_64.AppImage"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-linux-dark.svg"><img src="docs/media/get-linux-light.svg" width="248" alt="Download for Linux, x86_64 (6.3 MB AppImage)"></picture></a>
+</p>
 
-| System | File | Then |
-|---|---|---|
-| Windows | [`windows-x64.zip`](https://github.com/G26karthik/opr/releases/latest), 4.1 MB | Unzip, double-click `opr.exe` |
-| macOS 13 or later | [`macos-arm64.dmg`](https://github.com/G26karthik/opr/releases/latest), 3.9 MB, or `-x64` for Intel | Drag OPR into Applications |
-| Linux | [`linux-x86_64.AppImage`](https://github.com/G26karthik/opr/releases/latest), 6.3 MB, or `-aarch64`; the `.tar.xz` is 4.3 MB | `chmod +x`, run it |
+<p align="center">
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-macos-x64.dmg">Intel Mac</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-windows-arm64.zip">Windows on ARM</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-linux-aarch64.AppImage">Linux ARM</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/latest">Other files and checksums</a>
+</p>
 
-**The first start asks for an extra click**, because the builds aren't signed with a paid certificate:
+<p align="center">
+  <a href="https://g26karthik.github.io/opr/#film"><b>Watch the film</b></a> &nbsp;
+  <a href="docs/INSTALL.md">Install</a> &nbsp;
+  <a href="https://g26karthik.github.io/opr/help/">Help</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/issues">Report a bug</a> &nbsp;
+  <a href="docs/README.md">Documentation</a>
+</p>
 
-- Windows: **More info**, then **Run anyway**.
-- macOS: open it once, then System Settings > Privacy & Security > **Open Anyway**.
+## Screen recorders got heavy
 
-This page describes version 1.2.1. Checksums, libraries for Linux and updating: [docs/INSTALL.md](docs/INSTALL.md).
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/sizes-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/sizes-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/sizes-dark.svg">
+    <img src="docs/media/sizes-light.svg" width="830" alt="Windows download in MB: Camtasia 335, OBS Studio 194, ShareX 168, Cap 148, Loom 142, Bandicam 63.4, OPR 4.1. From the makers' release pages and file headers, 25 December 2026">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/facts-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/facts-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/facts-dark.svg">
+    <img src="docs/media/facts-light.svg" width="830" alt="4 to 7% of one processor thread while it records 1080p (OBS Studio, as installed: 17 to 22%). 30 MB for an hour of typing code, nobody speaking (OBS tuned to constant quality: 71 MB; OBS as installed: 2,705 MB). 9.4 MB on your disk (OBS Studio: 617 MB)">
+  </picture>
+</p>
+
+<p align="center"><sub>Hourly sizes are worked out from 15-second runs at 1080p30. Laptop tests: 13 December 2026, a build before 0.1.2. Disk size: 1.2.0, 25 December.<br>OBS as installed looked sharper. Talking all hour adds 43 to 58 MB to OPR's file. <a href="docs/BENCHMARKS.md">Method, all results, and where OPR loses</a>.</sub></p>
+
+<p align="center">
+  <a href="https://g26karthik.github.io/opr/#film"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/watch-dark.svg"><img src="docs/media/watch-light.svg" width="221" alt="Watch the film"></picture></a><br>
+  <a href="https://g26karthik.github.io/opr/#film"><img src="docs/media/preview.webp" width="600" alt="A moving preview of the OPR film. Click to watch the film"></a>
+</p>
 
 ## What you can do with it
 
 <p align="center">
-  <img src="docs/media/ui/1.2-windows.png" width="262" alt="Choosing a window: a card with a picture for each open window">
-  &nbsp;
-  <img src="docs/media/ui/1.2-camera.png" width="262" alt="The camera picture in the corner of the preview, with its shapes, size, border and shadow">
-  &nbsp;
-  <img src="docs/media/ui/1.2-cut.png" width="262" alt="A finished recording with two handles that mark what to keep">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/features-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/features-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/features-dark.svg">
+    <img src="docs/media/features-light.svg" width="830" alt="Record one window and leave the rest out: whatever pops up in front of it stays out of the video; or take the whole screen, or draw an area. Put your face in a corner, or don't: circle, square or a shape you draw; drag it, resize it, hide it. Cut off the fumbling at the start: drag two handles, and the cut lands on the exact frame">
+  </picture>
 </p>
 
-**Record one window and leave the rest out.** Pick it from pictures of your open windows. Whatever pops up in front of it stays out of the video. Or take the whole screen, or draw an area. (On Wayland your desktop asks what to share instead.)
+Also pause, global shortcuts and the last 30 seconds on demand. [All features, and what differs between systems](docs/FEATURES.md).
 
-**Put your face in a corner, or don't.** Circle, square, or a shape you draw. Drag it, resize it, hide it.
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/private-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/private-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/private-dark.svg">
+    <img src="docs/media/private-light.svg" width="830" alt="Nothing leaves your computer">
+  </picture>
+</p>
 
-**Cut off the fumbling at the start.** Drag two handles, and the cut lands on the exact frame. Every later picture comes out bit for bit as it was recorded, so nothing gets softer, and it takes a second or two. (On Linux this needs Cisco's OpenH264. A recording in AV1, if you choose that, is cut at key frames.)
+<p align="center">No server, account, telemetry or update check. The only download in OPR is Cisco's OpenH264 library, on Linux, and only after you press Download. <a href="https://g26karthik.github.io/opr/privacy/">Privacy</a></p>
 
-There's more when you want it: pause, global shortcuts, separate tracks for voice and computer sound, the last 30 seconds on demand, 24 to 60 frames a second, zoom on clicks and small copies for chats (both on Windows). [Everything, and how far each part was tested](docs/FEATURES.md).
+## When to use something else
 
-## Next to the others
+If you stream or mix scenes, use OBS Studio, it's wonderful at that. If you need a link the moment you stop, look at Cap or Loom.
+
+<details>
+<summary><b>Side by side: OBS Studio, ShareX, Cap and Loom</b></summary>
+
+<br>
 
 | | OPR | OBS Studio | ShareX | Cap | Loom, free |
 |---|---|---|---|---|---|
@@ -81,36 +108,16 @@ There's more when you want it: pause, global shortcuts, separate tracks for voic
 
 From the makers' own pages on 25 December 2026; disk and memory [measured](docs/BENCHMARKS.md#before-the-first-recording) that day on a hosted computer without a camera or microphone (on our laptop OPR waits with 13 to 15 MB). [Sources, and five more recorders](https://g26karthik.github.io/opr/compare/).
 
-If you stream or mix scenes, use OBS Studio, it's wonderful at that. If you need a link the moment you stop, look at Cap or Loom. OPR records, cuts, and gets out of your way.
+</details>
 
-## Nothing leaves your computer
+## First start, and where it was tried
 
-There is no server. OPR has no account, no telemetry and doesn't check for updates. The only download in it is Cisco's OpenH264 library, on Linux, to record without a hardware encoder or to cut at the exact frame, and only after you press Download. Unplug the network and everything still works. [More about privacy](https://g26karthik.github.io/opr/privacy/).
+The builds aren't signed with a paid certificate: on Windows click **More info**, then **Run anyway**; on macOS allow OPR under System Settings > Privacy & Security. You need Windows 10 (1903), macOS 13 or a Linux with glibc 2.35, or newer. [Install, step by step](docs/INSTALL.md).
 
-## How well it's tested
+Tried on one Windows 11 laptop, virtual Linux computers and hosted Macs ([what was run where](docs/TESTING.md)), so yours may well be the first of its kind. [Tell us how it went](docs/USER-TESTS.md), and check the [known limitations](docs/KNOWN-LIMITATIONS.md).
 
-| | |
-|---|---|
-| Windows 11 | One real laptop, with its webcam and microphone |
-| Windows 10 | Not tested. It needs version 1903 or later |
-| Windows on ARM | The package starts and records on a hosted computer. Never on a real one |
-| Linux | Virtual machines: Ubuntu 24.04 with GNOME on X11 and Wayland, KDE Plasma on Wayland. No real computer |
-| macOS | Hosted virtual Macs with macOS 15 and 26, Apple silicon and Intel. Not 13 or 14, no real camera, no Retina display |
+## Build it, and the licence
 
-So your computer may well be the first of its kind. [Tell us how it went](docs/USER-TESTS.md), especially if it went wrong. What we already know about is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+`cargo build --release -p opr`, with Rust 1.95 or later and [your system's build tools](docs/BUILDING.md). [How it works](docs/ARCHITECTURE.md), [how to contribute](CONTRIBUTING.md).
 
-## Build it yourself
-
-You need Rust 1.95 or later, plus the Visual Studio C++ tools on Windows or the Xcode command line tools on macOS. On Ubuntu: `sudo apt-get install pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev`.
-
-```text
-cargo build --release -p opr
-```
-
-The program is `target/release/opr`. Packaging, tests and licence checks: [docs/BUILDING.md](docs/BUILDING.md). How it works inside, from capture to file: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Want to change something? [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Licence
-
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever you prefer. The licences of everything OPR is built from come with every download. The interface is made with [Slint](https://slint.dev).
-
-On Windows and macOS OPR uses the H.264 encoder of the system, on Linux that of the graphics chip or Cisco's OpenH264. [Notes on codec patents](docs/CODEC-PATENTS.md), if you want to redistribute it.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer; every download carries the licences of what it is built from. Interface made with [Slint](https://slint.dev). Redistributing it? Read the [notes on codec patents](docs/CODEC-PATENTS.md).

@@ -1,6 +1,19 @@
+<a href="README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="media/strip-dark.svg"><img src="media/strip-light.svg" width="176" alt="All OPR documentation"></picture></a>
+
 # Install and first start
 
-Download the file for your system from the [latest release](https://github.com/G26karthik/opr/releases/latest). This page describes version 1.2.1 ([FEATURES.md](FEATURES.md) lists what is new since 0.1.2). The `dev` branch has no download.
+Download one file, check it, confirm the first start. This page describes version 1.2.1 ([which version brought what](TESTING.md#which-version-has-what)). The `dev` branch has no download.
+
+**On this page:** [Check your download](#check-your-download) · [Windows](#windows-smartscreen) · [macOS](#macos-gatekeeper) · [Linux](#linux) · [Updating](#updating-from-an-older-version) · [Where recordings go](#where-recordings-go)
+
+| Your system | Take from the [latest release](https://github.com/G26karthik/opr/releases/latest) | Then |
+|---|---|---|
+| Windows | `windows-x64.zip`, or `-arm64` | [Unzip, run, confirm once](#windows-smartscreen) |
+| macOS | `macos-arm64.dmg`, or `-x64` for Intel | [Drag to Applications, allow it](#macos-gatekeeper) |
+| Linux | `linux-x86_64.AppImage` or `-aarch64`; `.tar.xz` is smaller | [Make it executable](#linux) |
+
+## Check your download
+
 Each release has a `SHA256SUMS` file. Check your download against it:
 
 - Linux: `sha256sum <file>`. macOS: `shasum -a 256 <file>`. Windows PowerShell: `Get-FileHash <file> -Algorithm SHA256`.
@@ -16,7 +29,7 @@ records on a hosted computer; nobody has tried it on a real one. OPR needs Windo
 
 ## macOS (Gatekeeper)
 
-Open the `.dmg` and drag OPR into Applications. The builds are not notarised by Apple, so macOS blocks the first launch.
+Open the `.dmg` and drag OPR into Applications. The builds are not notarised by Apple, so macOS blocks the first launch. OPR needs macOS 13 or later.
 
 1. Open OPR once. macOS refuses to open it.
 2. Open **System Settings > Privacy & Security**, scroll down to the message about OPR, and click
@@ -46,7 +59,7 @@ does not start without them. On Wayland the desktop asks you to choose what to s
 keeps that choice for later runs (pick "Choose again in the system dialog" to change it).
 
 Video is encoded with VA-API (Intel, AMD), then NVENC (NVIDIA), then OpenH264. See
-[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) for the OpenH264 download and for sound in Opus.
+[known limitations](KNOWN-LIMITATIONS.md) for the OpenH264 download and for sound in Opus.
 
 ## Updating from an older version
 

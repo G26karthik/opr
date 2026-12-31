@@ -29,7 +29,7 @@ pub(super) struct Adapter {
 pub(super) enum Api {
     MediaFoundation,
     /// NVIDIA's own interface, for where Media Foundation does not reach the chip: on a laptop whose display
-    /// another chip drives, NVIDIA's transform answers 0x8000FFFF (docs/research/hw-accel-audit.md).
+    /// another chip drives, NVIDIA's transform answers 0x8000FFFF (docs/dev/research/hw-accel-audit.md).
     Nvenc,
 }
 
