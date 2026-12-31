@@ -7,7 +7,10 @@
   </picture>
 </p>
 
+<h3 align="center">Don't type it. Show it.</h3>
+
 <p align="center">
+  Open OPR, press Record, show the thing, press Stop, send the file.<br>
   Your screen, your voice and, if you like, your face, in an MP4 file on your own computer.<br>
   Free and open source. No account, no upload, no watermark, no time limit.<br>
   <b>Under 5&nbsp;MB on Windows and macOS, about 6&nbsp;MB on Linux.</b>
@@ -33,28 +36,6 @@
   <a href="https://github.com/G26karthik/opr/issues">Report a bug</a> &nbsp;
   <a href="docs/README.md">Documentation</a>
 </p>
-
-## Screen recorders got heavy
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/sizes-dark-narrow.svg">
-    <source media="(max-width: 600px)" srcset="docs/media/sizes-light-narrow.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/sizes-dark.svg">
-    <img src="docs/media/sizes-light.svg" width="830" alt="Windows download in MB: Camtasia 335, OBS Studio 194, ShareX 168, Cap 148, Loom 142, Bandicam 63.4, OPR 4.1. From the makers' release pages and file headers, 25 December 2026">
-  </picture>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/facts-dark-narrow.svg">
-    <source media="(max-width: 600px)" srcset="docs/media/facts-light-narrow.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/facts-dark.svg">
-    <img src="docs/media/facts-light.svg" width="830" alt="4 to 7% of one processor thread while it records 1080p (OBS Studio, as installed: 17 to 22%). 30 MB for an hour of typing code, nobody speaking (OBS tuned to constant quality: 71 MB; OBS as installed: 2,705 MB). 9.4 MB on your disk (OBS Studio: 617 MB)">
-  </picture>
-</p>
-
-<p align="center"><sub>Hourly sizes are worked out from 15-second runs at 1080p30. Laptop tests: 13 December 2026, a build before 0.1.2. Disk size: 1.2.0, 25 December.<br>OBS as installed looked sharper. Talking all hour adds 43 to 58 MB to OPR's file. <a href="docs/BENCHMARKS.md">Method, all results, and where OPR loses</a>.</sub></p>
 
 <p align="center">
   <a href="https://g26karthik.github.io/opr/#film"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/watch-dark.svg"><img src="docs/media/watch-light.svg" width="221" alt="Watch the film"></picture></a><br>
@@ -84,6 +65,28 @@ Also pause, global shortcuts and the last 30 seconds on demand. [All features, a
 </p>
 
 <p align="center">No server, account, telemetry or update check. The only download in OPR is Cisco's OpenH264 library, on Linux, and only after you press Download. <a href="https://g26karthik.github.io/opr/privacy/">Privacy</a></p>
+
+## Screen recorders got heavy
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/sizes-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/sizes-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/sizes-dark.svg">
+    <img src="docs/media/sizes-light.svg" width="830" alt="Windows download in MB: Camtasia 335, OBS Studio 194, ShareX 168, Cap 148, Loom 142, Bandicam 63.4, OPR 4.1. From the makers' release pages and file headers, 25 December 2026">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/facts-dark-narrow.svg">
+    <source media="(max-width: 600px)" srcset="docs/media/facts-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/facts-dark.svg">
+    <img src="docs/media/facts-light.svg" width="830" alt="4 to 7% of one processor thread while it records 1080p (OBS Studio, as installed: 17 to 22%). 30 MB for an hour of typing code, nobody speaking (OBS tuned to constant quality: 71 MB; OBS as installed: 2,705 MB). 9.4 MB on your disk (OBS Studio: 617 MB)">
+  </picture>
+</p>
+
+<p align="center"><sub>Hourly sizes are worked out from 15-second runs at 1080p30. Laptop tests: 13 December 2026, a build before 0.1.2. Disk size: 1.2.0, 25 December.<br>OBS as installed looked sharper. Talking all hour adds 43 to 58 MB to OPR's file. <a href="docs/BENCHMARKS.md">Method, all results, and where OPR loses</a>.</sub></p>
 
 ## When to use something else
 
