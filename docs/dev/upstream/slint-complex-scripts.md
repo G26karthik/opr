@@ -28,5 +28,5 @@ keeps today's behaviour for everyone else.
 
 Notes for the owner before posting:
 - Check that the current Slint release still enables the feature unconditionally (it did in 1.19.1 and on master
-  when last checked in docs/BACKLOG.md section 1).
-- The numbers above come from docs/BACKLOG.md section 1 and CHANGELOG.md; re-measure if the build has changed.
+  when last checked in docs/dev/BACKLOG.md section 1).
+- The numbers above come from docs/dev/BACKLOG.md section 1 and CHANGELOG.md; re-measure if the build has changed.

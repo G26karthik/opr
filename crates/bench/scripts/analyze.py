@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn results/*.csv into the tables used in docs/research/compression.md.
+"""Turn results/*.csv into the tables used in docs/dev/research/compression.md.
 
   python analyze.py rd | vfr | refine | gop | range | cpu | chroma | scenes
 """

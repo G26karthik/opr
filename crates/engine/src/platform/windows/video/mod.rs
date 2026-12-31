@@ -222,7 +222,7 @@ impl HardwareMft {
         let mut encoder = Encoder::open(Some(&gpu), VideoCodec::H264, size, fps, false)?;
         encoder.test()?;
         // Not `UpdateSubresource`: for an NV12 texture the AMD driver keeps the memory of every upload, about
-        // 90 MB after a few seconds at 720p, and much of it after the recording ended (docs/research/memory-camera-audio.md).
+        // 90 MB after a few seconds at 720p, and much of it after the recording ended (docs/dev/research/memory-camera-audio.md).
         let staging = staging(&gpu, size, D3D11_CPU_ACCESS_WRITE)?;
         Ok(Self { encoder, staging, size, gpu })
     }

@@ -9,4 +9,4 @@ records sound as Opus through the system's libopus. The Linux AppImages are publ
 basis; no lawyer has reviewed it, so anyone who redistributes a Linux build should take their own advice on H.264
 patents. This is not legal advice.
 
-Research behind this: [research/codec-licensing.md](research/codec-licensing.md). The publishing decision: [PUBLISHING.md](PUBLISHING.md).
+Research behind this: [dev/research/codec-licensing.md](dev/research/codec-licensing.md). The publishing decision: [PUBLISHING.md](PUBLISHING.md).
