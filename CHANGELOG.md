@@ -5,7 +5,8 @@ so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
 ## Not released yet
 
-- Linux: a library with a known weakness is replaced (zbus 5.19.1, RUSTSEC-2026-0724). Another program on the same computer could cut OPR off from the desktop's services.
+- Linux: two libraries with known weaknesses are replaced (zbus 5.19.2 and zvariant 5.15.2; RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0741). Another program on the same computer
+  could cut OPR off from the desktop's services, close it or use up its memory.
 - Linux: if that connection is lost all the same, the recording ends, is saved and says why. Shortcuts and the request to keep the screen on come back by themselves,
   the next recording needs no restart of OPR, and stopping never waits for a desktop that doesn't answer.
 - A small library that its author had withdrawn is replaced (field-offset 0.3.8).
