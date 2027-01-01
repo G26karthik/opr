@@ -11,6 +11,8 @@ pub enum Error {
     DeviceLost(&'static str),
     /// The recorded window was closed or the display was disconnected.
     SourceClosed,
+    /// Linux: the connection to the desktop's services broke. Nobody can say any more whether the user has stopped the sharing.
+    DesktopLost,
     /// The encoder switched to different stream parameters; the file ends here and a new one starts.
     StreamChanged,
     /// No H.264 encoder can be used: no hardware encoder and no OpenH264 library (Linux). The application offers the download.
@@ -44,6 +46,7 @@ impl fmt::Display for Error {
             }
             Self::DeviceLost(what) => write!(f, "The {what} was disconnected or is in use by another application."),
             Self::SourceClosed => write!(f, "The recorded window or display is no longer available."),
+            Self::DesktopLost => write!(f, "The connection to the desktop was lost."),
             Self::StreamChanged => write!(f, "The video format changed, so the recording continues in a new file."),
             Self::NoEncoder => write!(f, "This computer has no H.264 video encoder that OPR can use."),
             Self::Unsupported(why) => write!(f, "Not supported on this computer: {why}"),
