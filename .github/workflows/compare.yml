@@ -4,6 +4,7 @@
 # With the number of a release run it checks that run's Windows x64 package instead: a program that can open a camera is
 # driven by a script only where there is none. The same run says what that package, OBS Studio, ShareX and Cap cost before they
 # record: size on disk, time until the first window, memory while they wait.
+# With a branch or tag in "linux" it compares only what this version and that one cost on a still and a moving X11 screen.
 name: Comparison
 
 on:
@@ -11,6 +12,9 @@ on:
     inputs:
       packages:
         description: Number of a release run whose Windows x64 package to check instead
+        default: ''
+      linux:
+        description: Branch or tag whose cost of recording a still screen on Linux to compare instead
         default: ''
   pull_request:
     types: [labeled]
@@ -25,7 +29,7 @@ concurrency:
 
 jobs:
   compare:
-    if: inputs.packages == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
+    if: inputs.packages == '' && inputs.linux == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
     runs-on: windows-latest
     timeout-minutes: 200
     env:
@@ -132,3 +136,40 @@ jobs:
         with:
           name: package-check
           path: D:\results
+
+  linux:
+    if: inputs.linux != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      # The full link-time optimisation of a release costs minutes and is the same for both.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      OPR_DATA_DIR: /tmp/data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.linux }}
+          path: other
+      - uses: ./.github/actions/ffmpeg
+      - name: Build both
+        run: |
+          sudo apt-get install -yq --no-install-recommends \
+            libopus0 pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev xvfb
+          cargo build --release --locked -p opr-engine --example session --target-dir /tmp/this
+          cd other
+          cargo build --release --locked -p opr-engine --example session --target-dir /tmp/other
+      - name: Record in turns
+        run: |
+          python3 -c "import importlib, pathlib, sys; sys.path.insert(0, 'packaging'); importlib.import_module('try').openh264(pathlib.Path('$OPR_DATA_DIR'))"
+          python3 crates/bench/scripts/still.py still.csv 8 other=/tmp/other/release/examples/session this=/tmp/this/release/examples/session
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: still
+          path: still.csv
