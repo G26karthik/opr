@@ -327,7 +327,7 @@ def extension_recorder():
 
 
 def extension_pages():
-    return browser_tests("insert.mjs", "panel.mjs", "button.mjs", "again.mjs", "remake.mjs app 14 0.6")
+    return browser_tests("insert.mjs", "panel.mjs", "button.mjs", "again.mjs", "remake.mjs app 14 0.6", "edits.mjs")
 
 
 def site_builds():

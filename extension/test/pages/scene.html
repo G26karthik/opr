@@ -1,7 +1,7 @@
 <!doctype html><title>opr-scene</title><style>html,body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style><canvas id="c" width="1920" height="1080"></canvas>
 <script type="module">
 // A synthetic screen. Everything is drawn from the picture number, so a reference can be drawn again for comparison; the number stands in the
-// bottom left corner. Once a second a white square and a 1 kHz tone start together, for sound against picture. ?tone=0 leaves the sound out.
+// bottom left corner. Once a second a white square and a 1 kHz tone start together, for sound against picture. ?tone=0 leaves the sound out, ?still=1 the square, so that nothing moves between the scene's changes.
 import { mark, scenes } from './scenes.js';
 const q = new URL(location).searchParams, scene = scenes[q.get('s') ?? 'app'], x = c.getContext('2d'), a = new AudioContext(), t0 = a.currentTime + 0.5;
 const second = a.createBuffer(1, a.sampleRate, a.sampleRate), d = second.getChannelData(0);
@@ -14,9 +14,9 @@ let last = -1, lit = false;
 globalThis.flashes = 0; // how many were painted: a busy computer leaves some out, and a test needs a few
 (function draw() {
   const o = a.getOutputTimestamp(), t = (o.contextTime || a.currentTime) - t0, i = Math.max(0, Math.floor(t * 30));
-  if (i !== last && (last < 0 || scene.changed(i) || Math.floor(i / 3) % 10 !== Math.floor(last / 3) % 10 && (i % 30 < 3 || i % 30 === 3) || q.get('all'))) {
+  if (i !== last && (last < 0 || scene.changed(i) || !q.get('still') && Math.floor(i / 3) % 10 !== Math.floor(last / 3) % 10 && (i % 30 < 3 || i % 30 === 3) || q.get('all'))) {
     scene.draw(x, i);
-    const white = t > 0 && t % 1 < 0.1;
+    const white = !q.get('still') && t > 0 && t % 1 < 0.1;
     if (white && !lit) flashes++;
     lit = white;
     x.fillStyle = white ? '#fff' : '#000';

@@ -116,10 +116,17 @@ function bubble(stage, live) {
   return { draw, move, leave: () => { left = true; seen.disconnect(); stream?.getTracks().forEach(t => t.stop()); } };
 }
 
-/** A row of buttons of which one is on. */
+/** A row of buttons of which one is on: one stop for the Tab key, the arrow keys go along it. */
 function choice(label, values, now, change) {
-  const all = values.map(([value, text]) => el('button', { role: 'radio', 'data-key': label + value, 'aria-checked': String(value === now), onclick: () => { for (const b of all) b.setAttribute('aria-checked', String(b === all[values.findIndex(v => v[0] === value)])); change(value); } }, text));
-  return el('div.tabs', { role: 'radiogroup', 'aria-label': label }, all);
+  const all = values.map(([value, text]) => el('button', { role: 'radio', 'data-key': label + value, 'aria-checked': String(value === now), tabIndex: value === now ? 0 : -1, onclick: () => { for (const b of all) { const on = b === all[values.findIndex(v => v[0] === value)]; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; } change(value); } }, text));
+  return el('div.tabs', { role: 'radiogroup', 'aria-label': label, onkeydown: e => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = all[(all.indexOf(e.target) + step + all.length) % all.length];
+    next.focus();
+    next.click();
+  } }, all);
 }
 const slider = (label, value, least, most, change) => el('label.field', {}, label, el('input', { type: 'range', min: least, max: most, step: 0.01, value, oninput: e => change(Number(e.target.value)) }));
 
@@ -219,11 +226,16 @@ const SCREENS = {
     const look = setInterval(() => { if (!document.hidden && state.surface !== 'camera') say('recorder', { type: 'peek' }); }, 1000);
     say('recorder', { type: 'peek' });
     const host = state.sending && el('p.soft', { style: { textAlign: 'center' } }, 'Uploading to ' + state.sending + ' at the same time');
-    let sure;
-    const drop = el('button.pill.danger', { onclick: () => { if (sure) return say('recorder', { type: 'discard' }); sure = true; drop.textContent = 'Really discard?'; setTimeout(() => { sure = false; drop.textContent = 'Discard'; }, 3000); } }, 'Discard');
+    /** A button that throws the recording away asks for a second press. */
+    const twice = (cls, text, really, type) => {
+      let sure;
+      const b = el(cls, { onclick: () => { if (sure) return say('recorder', { type }); sure = true; b.textContent = really; setTimeout(() => { sure = false; b.textContent = text; }, 3000); } }, text);
+      return b;
+    };
+    const again = twice('button.pill', 'Start over', 'Really start over?', 'restart'), drop = twice('button.pill.danger', 'Discard', 'Really discard?', 'discard');
     let drawn = '', early;
     return {
-      root: [clock, meter, left, host, warn, stage, modes, el('div.pair', {}, pause, state.hasMic ? el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute) : drop), el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop'), state.hasMic && drop].filter(Boolean),
+      root: [clock, meter, left, host, warn, stage, modes, state.hasMic ? el('div.pair', {}, pause, el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute)) : pause, el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop'), el('div.pair', {}, again, drop)].filter(Boolean),
       update(s) {
         clock.textContent = time(s.seconds ?? 0);
         const limit = target(), bytes = s.bytes ?? 0;

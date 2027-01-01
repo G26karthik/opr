@@ -47,6 +47,10 @@ try {
   await until('Record');
   await shot('first');
   const key = k => p.run(`document.querySelector('[data-key="${k}"]').click()`);
+  // One stop for the Tab key per row of choices; the arrow keys go along it.
+  const arrow = k => p.run(`const a = document.querySelector('[aria-label="What to record"] [aria-checked=true]'); a.focus(); a.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true })); await new Promise(r => setTimeout(r, 300)); return [...document.querySelectorAll('[aria-label="What to record"] button')].map(b => b.innerText + ':' + b.tabIndex + ':' + b.getAttribute('aria-checked')).join()`);
+  const right = await arrow('ArrowRight'), back = await arrow('ArrowLeft');
+  check('the arrow keys move along the choices', right === 'Tab:-1:false,Window:0:true,Screen:-1:false,Camera:-1:false' && back.startsWith('Tab:0:true'), [right, back]);
   await key('camera');
   await when('the camera is seen', () => p.run("return document.querySelector('.bubble video')?.videoWidth"));
   await key('mic');
@@ -63,6 +67,10 @@ try {
   await until('Cancel');
   await sleep(700);
   await shot('countdown');
+  await until('Stop');
+  await press('Start over');
+  await press('Really start over?');
+  await until('Cancel', 10000);
   await until('Stop');
   check('the panel shows what is being recorded', await when('a picture of it', () => p.run("const i = document.querySelector('.stage img'); return i?.naturalWidth === 480 && !i.hidden")));
   await when('three seconds', () => p.run("return document.querySelector('.clock').textContent >= '0:03'"));
@@ -94,6 +102,24 @@ try {
   await gets(n + 1);
   const all = await page.run('return got');
   check('the cut is sent without its start', Math.abs(parseFloat(all.at(-1).plays.split(', ')[1]) - (parseFloat(all[0].plays.split(', ')[1]) - 2)) < 0.05, all.at(-1));
+  // A part in the middle, taken out with the keyboard.
+  const secs = g => parseFloat(g.plays.split(', ')[1]), before1 = secs(await page.run('return got.at(-1)'));
+  await press('Cut out a part');
+  await p.run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))");
+  await sleep(400);
+  await shot('cut-middle');
+  // Playing goes over what is cut out.
+  const over = await p.run("const v = document.querySelector('video.film'), [a, b] = [...document.querySelectorAll('.grip.inner')].map(g => +g.getAttribute('aria-valuenow')); v.currentTime = a - 0.3; await v.play(); const seen = []; for (let i = 0; i < 30; i++) { await new Promise(r => setTimeout(r, 30)); seen.push(v.currentTime); } v.pause(); return { a, b, inside: seen.filter(t => t > a + 0.15 && t < b - 0.15).length, behind: seen.some(t => t >= b - 0.1) };");
+  check('playing goes over the cut part', over.behind && over.inside <= 1, over);
+  const m = await page.run('return got.length');
+  await press('Put into');
+  await gets(m + 1);
+  const short = await page.run('return got.at(-1)');
+  check('a cut part is not sent', secs(short) < before1 - 0.2 && secs(short) > before1 / 2, [before1, short]);
+  await press('Undo the cut part');
+  await press('Cut out pauses');
+  await until('No pauses found');
+  check('and can be taken back', await p.run("return !document.querySelector('.grip.inner') && !document.querySelector('.gone')"));
   // A size that would blur text: OPR says so, and offers parts.
   const small = Math.round(all[0].size * (process.env.SLOW && process.platform !== 'darwin' ? 0.45 : 0.27)); // software cannot go as low as a graphics card
   await p.run(`(await import('./panel.js')).options.target = ${small};`);

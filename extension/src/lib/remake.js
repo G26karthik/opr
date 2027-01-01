@@ -3,6 +3,7 @@ import { Mp4Writer, decoderConfig, readMp4, samplesOf, videoEntry } from './mp4.
 import { SILENT } from './audio.js';
 import { encoders, rateFor } from './encoder.js';
 import { BASE, COARSE, HALVES, READABLE, Rate, SMOOTH, coarser, detail, fitting, keep, plan, quietPackets } from './fit.js';
+import { waits } from './spans.js';
 
 const CUT_QP = 21; // the few pictures between a cut and the next key frame are encoded again, a little finer than they were
 
@@ -23,7 +24,7 @@ export async function open(file, start = 0, end = Infinity) {
   const whole = all[first].key ? 0 : all.slice(0, first).findLast(s => s.key).size;
   return {
     file, movie, v, a, all, first, pictures, packets, start, end, from,
-    skip: a ? (start > 0 ? Math.round(a.frame - (head * a.frame - origin)) : a.skip) : 0,
+    head, skip: a ? (start > 0 ? Math.round(a.frame - (head * a.frame - origin)) : a.skip) : 0,
     probe: { bytes: file.size, videoBytes: total(pictures) + whole, soundBytes: total(packets), pictures: pictures.length, packets: packets.length, seconds: end - start },
   };
 }
@@ -47,16 +48,16 @@ class Bell {
   async until(ready) { while (!ready()) await new Promise(r => { this.#ring = r; }); }
 }
 
-/**
- * Quiet stretches between sentences become true silence, which costs 6 bytes a packet instead of 256. Only for copies that have to shrink;
- * the rest of the sound stays bit for bit what it was, so the voice does not suffer.
- */
-async function hush(source) {
-  const { a, packets, probe, file } = source;
-  if (!a || a.frame !== 1024 || packets.length < 50) return;
-  // The decoder's configuration is the last but one part of the sample description.
-  const e = a.entries[0], long = [2, 5].find(n => e[e.length - 3 - n - 1] === n && e[e.length - 3 - n - 2] === 5);
-  if (!long) return;
+/** How loud every sound packet is (RMS), or null when that cannot be told. */
+async function loudness({ a, packets, file }) {
+  if (!a || !packets.length) return null;
+  let config = { codec: 'opus', sampleRate: a.scale, numberOfChannels: 2 };
+  if (a.frame === 1024) {
+    // The decoder's configuration is the last but one part of the sample description.
+    const e = a.entries[0], long = [2, 5].find(n => e[e.length - 3 - n - 1] === n && e[e.length - 3 - n - 2] === 5);
+    if (!long) return null;
+    config = { ...config, codec: 'mp4a.40.2', description: e.slice(e.length - 3 - long, e.length - 3) };
+  }
   const levels = new Float32Array(packets.length), read = reader(file), bell = new Bell();
   let failed;
   const decoder = new AudioDecoder({
@@ -68,18 +69,67 @@ async function hush(source) {
     },
   });
   decoder.ondequeue = bell.ring;
-  decoder.configure({ codec: 'mp4a.40.2', sampleRate: a.scale, numberOfChannels: 2, description: e.slice(e.length - 3 - long, e.length - 3) });
+  decoder.configure(config);
   for (const [i, p] of packets.entries()) {
     await bell.until(() => decoder.decodeQueueSize < 64 || failed);
-    if (failed) return;
+    if (failed) return null;
     decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(i * a.frame / a.scale * 1e6), data: await read(p.at, p.size) }));
   }
   await decoder.flush().catch(x => { failed = x; });
-  if (failed) return;
+  if (failed) return null;
   decoder.close();
+  return levels;
+}
+
+/**
+ * Quiet stretches between sentences become true silence, which costs 6 bytes a packet instead of 256. Only for copies that have to shrink;
+ * the rest of the sound stays bit for bit what it was, so the voice does not suffer.
+ */
+async function hush(source) {
+  const { a, packets, probe } = source;
+  if (!a || a.frame !== 1024 || packets.length < 50) return;
+  const levels = await loudness(source);
+  if (!levels) return;
   const quiet = quietPackets(levels);
   source.packets = packets.map((p, i) => quiet[i] ? { ...p, size: SILENT[a.frame].length, silent: true } : p);
   probe.soundBytes = source.packets.reduce((n, p) => n + p.size, 0);
+}
+
+const EYE = [480, 270]; // pictures are compared at this size
+const MOVED = 24; // more pixels than this have changed: a typed word, a pointer. A blinking text cursor is less.
+
+/** Where nothing is said and nothing moves, as parts that could be cut out. */
+export async function waiting(file, { onProgress = () => {}, stopped = () => false } = {}) {
+  const source = await open(file), { v, a, all, packets } = source;
+  const levels = await loudness(source);
+  let quiet = null;
+  if (levels) {
+    const loud = [...levels].sort((x, y) => x - y)[Math.floor(levels.length * 0.95)], most = Math.max(0.002, Math.min(0.01, loud / 30));
+    const time = i => (i * a.frame - a.skip) / a.scale;
+    quiet = [];
+    for (let i = 0, from = null; i <= packets.length; i++) {
+      if (i < packets.length && levels[i] < most) from ??= i;
+      else if (from !== null) { quiet.push([time(from), time(i)]); from = null; }
+    }
+  }
+  const eye = new OffscreenCanvas(...EYE).getContext('2d', { alpha: false, willReadFrequently: true });
+  const still = [];
+  let since = 0, seen = null;
+  await decode(source, 0, all.length - 1, reader(file), (frame, s, i) => {
+    if (stopped()) throw new DOMException('stopped', 'AbortError');
+    eye.drawImage(frame, 0, 0, ...EYE);
+    const now = eye.getImageData(0, 0, ...EYE).data;
+    let moved = !seen;
+    for (let k = 1, n = 0; !moved && k < now.length; k += 4) if (Math.abs(now[k] - seen[k]) > 32) moved = ++n > MOVED;
+    if (moved) {
+      if (seen) still.push([since, s.ts / v.scale]);
+      since = s.ts / v.scale;
+      seen = now;
+    }
+    if (i % 30 === 0) onProgress(i / all.length);
+  });
+  still.push([since, source.end]);
+  return waits(quiet, still);
 }
 
 /** Decodes the pictures from `first` to `last` (indices into `all`) and lends each one, in order, to `take`. */
@@ -160,7 +210,7 @@ export async function remake(file, out, { start, end, target, readable = READABL
   if (!steps?.copy) { await hush(source); steps = plan(probe, target); }
   if (!steps) return tooBig();
   if (steps.copy) {
-    const made = await copy(source, out);
+    const made = await copy([source], out);
     if (!target || made.bytes <= target) return made;
     steps = plan(probe, target, false);
     if (!steps) return tooBig();
@@ -198,14 +248,26 @@ function begin(source, out, entries) {
   return new Mp4Writer((b, at) => out.write(b, { at }), [{ video: true, scale: v.scale, w: v.w, h: v.h, entries }, ...(a ? [{ scale: a.scale, frame: a.frame, skip, entries: a.entries }] : [])], true);
 }
 
-/** Adds the sound up to `seconds` of the new file, so that sound and picture lie side by side. */
-function soundTrack(source, writer, read) {
-  const { a, packets, start } = source;
-  let n = 0, next = 0;
-  if (a && start > 0) writer.add(1, { data: SILENT[a.frame], ts: n++ * a.frame, key: true });
+/**
+ * Adds the sound up to `seconds` of the new file, so that sound and picture lie side by side. `sources`: the parts that follow each other.
+ * Before a cut the sound ends where the picture does, and goes on with the packet that belongs to that moment.
+ */
+function soundTrack(sources, writer, read) {
+  const [{ a, start, skip }] = sources;
+  let n = 0, next = 0, k = 0, before = 0;
+  const add = async p => writer.add(1, { data: p && !p.silent ? await read(p.at, p.size) : SILENT[a.frame], ts: n++ * a.frame, key: true });
+  const first = a && start > 0 ? add() : null;
   return async seconds => {
-    for (; a && next < packets.length && n * a.frame / a.scale < seconds; next++) {
-      writer.add(1, { data: packets[next].silent ? SILENT[a.frame] : await read(packets[next].at, packets[next].size), ts: n++ * a.frame, key: true });
+    await first;
+    for (; a;) {
+      const { packets } = sources[k], last = k === sources.length - 1, end = before + sources[k].end - sources[k].start;
+      const until = last ? seconds : Math.min(seconds, end), lag = last ? 0 : skip;
+      while (next < packets.length && (n * a.frame - lag) / a.scale < until) await add(packets[next++]);
+      if (last || seconds < end) return;
+      while ((n * a.frame - skip) / a.scale < end) await add(); // sound that ended early
+      before = end;
+      const part = sources[++k], into = (n * a.frame - skip) / a.scale - before;
+      for (next = Math.round(((part.start + into) * a.scale + a.skip) / a.frame) - part.head; next < 0; next++) await add();
     }
   };
 }
@@ -218,29 +280,41 @@ const done = (source, writer, out, more) => {
   return { bytes: writer.pos, seconds, w: source.v.w, h: source.v.h, ...more };
 };
 
-/** An exact cut. Only the pictures between the cut and the next key frame are encoded again; the rest is copied bit by bit. */
-async function copy(source, out) {
-  const { v, all, first, pictures, from } = source, entries = [...v.entries], writer = begin(source, out, entries);
-  const read = reader(source.file), sound = soundTrack(source, writer, reader(source.file)), last = first + pictures.length - 1;
-  let index = first;
-  if (!all[first].key || all[first].ts < from - 1) {
-    let next = first + 1;
-    while (next <= last && !all[next].key) next++;
-    const made = [], e = await encoder(v.w, v.h, 30, s => made.push(s));
-    let n = 0;
-    await decode(source, first, next - 1, read, (frame, s) => e.encode(frame, Math.max(0, Math.round((s.ts - from) / 0.09)), n++ === 0, CUT_QP));
-    await e.finish();
-    const entry = entryOf(entries, e.entry);
-    for (const s of made) writer.add(0, { data: s.data, ts: Math.round(s.us * 0.09), key: s.key, entry });
-    index = next;
-  }
-  for (let mark = 1; index <= last; index++) {
-    const s = all[index], ts = Math.max(0, Math.round(s.ts - from));
-    writer.add(0, { data: await read(s.at, s.size), ts, key: s.key, entry: s.entry });
-    if (ts / v.scale >= mark) { await sound(mark); writer.fragment(); mark = Math.floor(ts / v.scale) + 1; }
+/** An exact cut. Only the pictures between a cut and the next key frame are encoded again; the rest is copied bit by bit. */
+async function copy(sources, out) {
+  const [{ v, file }] = sources, entries = [...v.entries], writer = begin(sources[0], out, entries);
+  const read = reader(file), sound = soundTrack(sources, writer, reader(file));
+  let before = 0, mark = 1;
+  for (const source of sources) {
+    const { all, first, pictures, from } = source, last = first + pictures.length - 1, base = Math.round(before * v.scale);
+    let index = first;
+    if (!all[first].key || all[first].ts < from - 1) {
+      let next = first + 1;
+      while (next <= last && !all[next].key) next++;
+      const made = [], e = await encoder(v.w, v.h, 30, s => made.push(s));
+      let n = 0;
+      await decode(source, first, next - 1, read, (frame, s) => e.encode(frame, Math.max(0, Math.round((s.ts - from) / 0.09)), n++ === 0, CUT_QP));
+      await e.finish();
+      const entry = entryOf(entries, e.entry);
+      for (const s of made) writer.add(0, { data: s.data, ts: base + Math.round(s.us * 0.09), key: s.key, entry });
+      index = next;
+    }
+    for (; index <= last; index++) {
+      const s = all[index], ts = base + Math.max(0, Math.round(s.ts - from));
+      writer.add(0, { data: await read(s.at, s.size), ts, key: s.key, entry: s.entry });
+      if (ts / v.scale >= mark) { await sound(mark); writer.fragment(); mark = Math.floor(ts / v.scale) + 1; }
+    }
+    before += source.end - source.start;
   }
   await sound(Infinity);
-  return done(source, writer, out, { how: 'copy' });
+  return done({ ...sources[0], start: 0, end: before }, writer, out, { how: 'copy' });
+}
+
+/** The parts of `file` given as [[from, to], ...] in seconds, one after the other, in `out`. Nothing of what lies between is in it. */
+export async function splice(file, out, spans) {
+  const sources = [];
+  for (const [from, to] of spans) sources.push(await open(file, from, to));
+  return copy(sources, out);
 }
 
 const GOOD = 31; // the quantiser aimed at when choosing how much has to be encoded again
@@ -306,7 +380,7 @@ export async function shrink(source, out, { videoBytes, scale = 1, factor, fps }
   if (failed) throw failed.reason;
 
   const copies = work.length < stretches.length, entries = copies ? [...v.entries] : [], entry = entryOf(entries, ends[0].value);
-  const writer = begin({ ...source, v }, out, entries), sound = soundTrack(source, writer, reader(source.file)), read = reader(source.file);
+  const writer = begin({ ...source, v }, out, entries), sound = soundTrack([source], writer, reader(source.file)), read = reader(source.file);
   async function* samples() {
     for (const x of stretches) {
       if (work.includes(x)) for (const s of x.made) yield { data: s.data, ts: Math.round(s.us * 0.09), key: s.key, entry };

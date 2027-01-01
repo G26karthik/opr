@@ -16,10 +16,10 @@ What the stores ask for was read on 27 December 2026 on [developer.chrome.com](h
 > You are filing a bug, answering a mail or explaining something in a chat, and showing it would be quicker than typing. Click OPR, record, and hand the video to the page you are writing on. It arrives like a file you attached yourself.
 >
 > RECORD SOMETHING
-> A browser tab, a window, the whole screen, or only yourself. Add your camera as a circle, a square or wide, and place, size and frame it as you like, also while recording. Microphone, sound of the tab, pause, mute and shortcuts.
+> A browser tab, a window, the whole screen, or only yourself. Add your camera as a circle, a square or wide, and place, size and frame it as you like, also while recording. Microphone, sound of the tab, pause, mute, start over and shortcuts.
 >
 > MAKE IT FIT
-> Many places refuse files over 10 MB. OPR shows how large the recording is while you make it. Cut the ends, and OPR makes a copy that fits. If text would no longer be readable, it tells you, and offers a shorter cut or several parts.
+> Many places refuse files over 10 MB. OPR shows how large the recording is while you make it. Cut the ends or any part in the middle, or let OPR cut out the pauses in which nothing happens, and OPR makes a copy that fits. If text would no longer be readable, it tells you, and offers a shorter cut or several parts.
 >
 > PUT IT DIRECTLY WHERE YOU NEED IT
 > One press puts the video into the text box you are writing in. If several could be meant, OPR asks you to click the right one. If a page does not take the video this way, click its own attach button and OPR supplies the file. Or save the MP4.

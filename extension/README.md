@@ -16,8 +16,9 @@ panel.js, result.js     the side panel: choose, look, cut, send           backgr
 recorder.js             hidden document: screen, microphone, camera; keeps the state and outlives the panel
 worker.js               one recording: pictures and sound in, a file in private storage out, complete every second
 editor.js               exact cuts and copies that fit a size
+lib/spans               what is left when parts are cut out, and where the pauses are
 welcome.html            opened once: three steps and a box to practise on
-lib/mp4 encoder sound audio scheduler compose timeline fit remake library insert places upload hear
+lib/mp4 encoder sound audio scheduler compose timeline fit remake spans library insert places upload hear
 share/                  optional server for own links: one Cloudflare Worker over one bucket
 store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`); privacy page
 ```
@@ -29,6 +30,8 @@ Rules that came from faults seen in running code:
 - The frame is fixed after Chrome's "sharing this tab" bar has opened; a slightly smaller tab is placed pixel by pixel, never stretched.
 - Whatever reads pictures gives the others a turn after each one. An order of the user counts from the press.
 - A recording with a camera begins with its first picture.
+- What is cut out, at the ends or in the middle, is not in the file that is sent, picture or sound.
+- A pause is cut only where nothing is heard and no picture changes, and the user sees it before sending.
 - Every source is placed on one clock; holes in the sound become silence.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
 - A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
@@ -44,6 +47,7 @@ npm test                          rules and file format, in Node
 npm run browser                   the cases that lose recordings elsewhere, in a real Chrome
 node test/panel.mjs               the panel in Chrome's side panel, with pictures in test/out
 node test/remake.mjs scroll 24    exact cuts and size targets, checked picture by picture
+node test/edits.mjs               start over, parts cut out of the middle, pauses
 node test/bench.mjs               against the recorder settings of others: size, quality, sound, processor, memory
 node test/insert.mjs              every way in which a page may take a file
 node test/apps.mjs gitlab         a real product in Docker; meant for hosted machines

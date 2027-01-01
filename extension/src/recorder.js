@@ -2,7 +2,7 @@
 import { channel, say } from './lib/talk.js';
 import { saveTake, updateTake } from './lib/library.js';
 import { LAYOUT } from './lib/compose.js';
-import { removeLink } from './lib/upload.js';
+import { newId, removeLink } from './lib/upload.js';
 
 const SILENT = 0.004; // about -48 dBFS
 const NO_SIGHT = 'The camera sends no picture yet. Recording without it until it does.';
@@ -106,14 +106,15 @@ function names(d) {
 
 const exact = id => id && id !== 'default' ? { deviceId: { exact: id } } : {};
 
+let display, microphone, webcam;
 async function openMicrophone() {
   const clean = options.cleanVoice !== false;
   const s = await navigator.mediaDevices.getUserMedia({ audio: { ...exact(options.mic), echoCancellation: clean, noiseSuppression: clean, autoGainControl: clean } });
   streams.push(s);
+  microphone = s;
   return readable(s.getAudioTracks()[0]);
 }
 
-let webcam;
 async function openCamera() {
   // One that has stopped sending would hand its silence on to a second opening.
   webcam?.getTracks().forEach(t => t.stop());
@@ -136,21 +137,25 @@ const openScreen = ([width, height] = LARGEST[options.look] ?? [1920, 1200]) => 
 const orders = {
   hello() { say('panel', { type: 'state', state }); },
 
-  async start(wanted) {
-    if (state.phase !== 'idle') return;
+  /** `again`: the next take of one that was thrown away, with what is open already; nothing is asked a second time. */
+  async start(wanted, again = false) {
+    if (!again && state.phase !== 'idle') return;
     options = { fps: 30, look: 'auto', countdown: 3, ...wanted, layout: { ...LAYOUT, ...wanted.layout }, ...names(new Date()) };
     const only = options.source === 'camera'; // no screen at all: the camera fills the picture
     options.layout.mode = only ? 'full' : 'bubble';
     lost.clear();
-    set({ phase: 'choosing', seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, missing: null, log: [], info: null });
+    set({ phase: again ? 'countdown' : 'choosing', left: 0, seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, missing: null, log: [], info: null });
     const mine = ++run;
     try {
-      const screen = only ? null : await openScreen().catch(e => { throw e.name === 'NotAllowedError' ? null : e; });
-      if (screen) streams.push(screen);
+      const screen = only ? null : again ? display : await openScreen().catch(e => { throw e.name === 'NotAllowedError' ? null : e; });
+      display = screen;
+      if (screen && !again) streams.push(screen);
+      // A device that has gone meanwhile is opened anew.
+      const live = async (stream, open) => stream?.getTracks()[0].readyState === 'live' ? readable(stream.getTracks()[0]) : open();
       const picture = screen?.getVideoTracks()[0], sound = screen?.getAudioTracks()[0], missing = [];
       const [mic, camera] = await Promise.all([
-        options.mic && openMicrophone().catch(e => { missing.push('microphone (' + e.message + ')'); }),
-        options.camera && openCamera().catch(e => { missing.push('camera (' + e.message + ')'); }),
+        options.mic && (again ? live(microphone, openMicrophone) : openMicrophone()).catch(e => { missing.push('microphone (' + e.message + ')'); }),
+        options.camera && (again ? live(webcam, openCamera) : openCamera()).catch(e => { missing.push('camera (' + e.message + ')'); }),
       ]);
       // Whether the camera sends pictures now: it may have stopped again since the first one.
       let sight = false, seen;
@@ -218,12 +223,28 @@ const orders = {
   /** Throws a running recording away. */
   async discard() {
     if (!running()) return;
-    const { id } = options, root = await navigator.storage.getDirectory();
+    const { id } = options;
     reset();
     unshare();
-    for (let i = 0; i < 20; i++) try { await root.removeEntry(id + '.mp4'); break; } catch { await new Promise(r => setTimeout(r, 100)); } // the worker's lock ends a little later
+    await erase(id);
+  },
+
+  /** Throws it away and begins anew: same screen, microphone and camera, as they are now. */
+  async restart() {
+    if (!running()) return;
+    const wanted = { ...options, share: options.share && { ...options.share, id: newId() } }, { id } = options;
+    unshare();
+    worker.terminate();
+    newWorker();
+    orders.start(wanted, true);
+    await erase(id);
   },
 };
+
+async function erase(id) {
+  const root = await navigator.storage.getDirectory();
+  for (let i = 0; i < 20; i++) try { await root.removeEntry(id + '.mp4'); break; } catch { await new Promise(r => setTimeout(r, 100)); } // the worker's lock ends a little later
+}
 
 channel.onmessage = ({ data }) => { if (data.to === 'recorder') orders[data.type]?.(data); };
 

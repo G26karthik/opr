@@ -4,6 +4,7 @@ import { Mp4Writer, aacEntry, lengthOf, readMp4, samplesOf, videoEntry, decoderC
 import { StreamClock, Timeline, clockOffset } from '../src/lib/timeline.js';
 import { LAYOUT, crop, glide, place } from '../src/lib/compose.js';
 import { Mixer, Resampler, Silence, limit } from '../src/lib/audio.js';
+import { between, kept, total, waits } from '../src/lib/spans.js';
 import { LOOKS, Scheduler } from '../src/lib/scheduler.js';
 import { parameterSets } from '../src/lib/encoder.js';
 import { BASE, READABLE, Rate, coarser, detail, fitting, keep, plan, quietPackets } from '../src/lib/fit.js';
@@ -387,4 +388,21 @@ test('an empty or broken note about one recording does not hide the others', asy
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: (_, f) => f() }, storage: { getDirectory: async () => ({ keys: () => [...files.keys()].values(), getFileHandle: async name => handle(name), removeEntry: async name => { files.delete(name); } }) } } });
   const takes = await listTakes();
   assert.deepEqual(takes.map(t => t.title).sort(), ['Kept', 'Recording 2026-12-26 10.11', 'Recording 2026-12-26 10.11'], 'the one that was cut off is repaired');
+});
+
+test('what is left when parts are cut out', () => {
+  assert.deepEqual(kept(0, 10), [[0, 10]]);
+  assert.deepEqual(kept(1, 9, [[5, 6], [0, 2], [5.5, 7]]), [[2, 5], [7, 9]]);
+  assert.deepEqual(kept(0, 10, [[8, 12]]), [[0, 8]]);
+  assert.deepEqual(kept(0, 10, [[0, 10]]), []);
+  assert.equal(total([[2, 5], [7, 9]]), 5);
+  assert.deepEqual(between([[2, 5], [7, 9]], 2, 4), [[4, 5], [7, 8]]);
+  assert.deepEqual(between([[2, 5], [7, 9]], 3, Infinity), [[7, 9]]);
+});
+
+test('a pause is quiet and still for some seconds', () => {
+  assert.deepEqual(waits([[0, 10]], [[2, 8]]), [[2.7, 7.5]]);
+  assert.deepEqual(waits([[0, 3], [6, 20]], [[1, 12]]), [[6.7, 11.5]]); // 2 s of quiet are not enough
+  assert.deepEqual(waits(null, [[0, 2.9], [4, 8]]), [[4.7, 7.5]]); // no sound at all: the picture alone
+  assert.deepEqual(waits([], [[0, 10]]), []);
 });

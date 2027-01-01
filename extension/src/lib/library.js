@@ -23,11 +23,11 @@ export async function updateTake(id, change) { await saveTake({ ...JSON.parse(aw
 
 export async function removeTake(id) {
   const dir = await root();
-  for (const name of [id + '.mp4', id + '.json', 'x-' + id + '.mp4']) await dir.removeEntry(name).catch(() => {});
+  for (const name of [id + '.mp4', id + '.json', 'x-' + id + '.mp4', 'x-j-' + id + '.mp4']) await dir.removeEntry(name).catch(() => {});
 }
 
 /** Removes a copy that was being made; its worker lets go of it a moment after it has been stopped. */
-export const removeCopy = id => setTimeout(async () => { await (await root()).removeEntry('x-' + id + '.mp4').catch(() => {}); }, 500);
+export const removeCopy = id => setTimeout(async () => { const dir = await root(); for (const name of ['x-' + id, 'x-j-' + id]) await dir.removeEntry(name + '.mp4').catch(() => {}); }, 500);
 
 /** All finished recordings, newest first. Unfinished ones, left by a crash, are repaired on the way unless they are being written. */
 export async function listTakes(busy = null) {
