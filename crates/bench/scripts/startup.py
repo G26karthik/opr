@@ -65,7 +65,8 @@ k32.GetModuleHandleW.restype = wt.HMODULE
 u32.WaitForInputIdle.argtypes = [wt.HANDLE, wt.DWORD]
 u32.WaitForInputIdle.restype = wt.DWORD
 
-WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_NOACTIVATE = 0x80, 0x8, 0x08000000
+# APPWINDOW: Windows Server 2025 (the hosted computers) refuses to capture a window the taskbar does not list.
+WS_EX_TOPMOST, WS_EX_NOACTIVATE, WS_EX_APPWINDOW = 0x8, 0x08000000, 0x40000
 CELL, CELLS = 16, 22
 MARKER_W, MARKER_H, MARKER_TITLE = 640, 360, "opr startup marker"
 
@@ -185,7 +186,7 @@ def marker_child(log):
     keep = WNDPROC(lambda h, m, w, l: 1 if m == 0x14 else u32.DefWindowProcW(h, m, w, l))  # WM_ERASEBKGND: nothing
     wc = WC(0, keep, 0, 0, k32.GetModuleHandleW(None), None, None, None, None, "opr_test_startup_marker")
     u32.RegisterClassW(ctypes.byref(wc))
-    hwnd = u32.CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, "opr_test_startup_marker", MARKER_TITLE, 0x80000000 | 0x10000000,
+    hwnd = u32.CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW, "opr_test_startup_marker", MARKER_TITLE, 0x80000000 | 0x10000000,
                                80, 80, MARKER_W, MARKER_H, None, None, wc.inst, None)  # WS_POPUP | WS_VISIBLE
     white, black, grey = gdi.CreateSolidBrush(0xFFFFFF), gdi.CreateSolidBrush(0), gdi.CreateSolidBrush(0x606060)
     dc = u32.GetDC(hwnd)

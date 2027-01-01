@@ -60,7 +60,7 @@ def page(reference):
     u32.RegisterClassW(ctypes.byref(wc))
     x, y = corner()
     # Topmost keeps it composed; alpha 1/255 and click-through keep it unseen.
-    hwnd = u32.CreateWindowExW(su.WS_EX_TOPMOST | su.WS_EX_NOACTIVATE | 0x80000 | 0x20, "opr_test_presenter_marker", TITLE,
+    hwnd = u32.CreateWindowExW(su.WS_EX_TOPMOST | su.WS_EX_NOACTIVATE | su.WS_EX_APPWINDOW | 0x80000 | 0x20, "opr_test_presenter_marker", TITLE,
                                0x80000000 | 0x10000000, x, y, W, H, None, None, wc.inst, None)
     u32.SetLayeredWindowAttributes(hwnd, 0, 1, 2)
     header = (ctypes.c_uint32 * 11)(40, W, 0x100000000 - H, 1 | 32 << 16)

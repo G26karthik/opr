@@ -101,7 +101,8 @@ impl Window {
             RegisterClassW(&class);
             // NOACTIVATE: a keystroke by the owner must not be typed into this window.
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE, // not a tool window: the application has to list it
+                // The application has to list it, and Windows Server 2025 records only a window the taskbar lists too.
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
                 w!("opr_test_bench_play"),
                 w!("opr-bench play"),
                 WS_POPUP | WS_VISIBLE,
