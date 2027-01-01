@@ -88,6 +88,9 @@ impl AudioInput for Microphone {
 
 /// Everything the default output plays, minus our own sound. Needs the screen recording permission.
 pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
+    if !crate::platform::guard::devices() {
+        return Err(Error::DeviceLost("audio device"));
+    }
     let content = sck::content()?;
     // SAFETY: plain ScreenCaptureKit calls on objects that stay alive through them.
     let (filter, config) = unsafe {
