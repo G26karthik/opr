@@ -2,9 +2,9 @@
 
 # Building, packaging and tests
 
-One `cargo build` makes the program; the rest of this page is for release files, tests and the one patched dependency.
+One `cargo build` makes the program; the rest of this page is for release files, tests and the two patched dependencies.
 
-**On this page:** [Requirements](#requirements) · [Release files](#release-files) · [Tests](#tests) · [The patched parley](#the-patched-parley)
+**On this page:** [Requirements](#requirements) · [Release files](#release-files) · [Tests](#tests) · [The patched parley](#the-patched-parley) · [The stand-in for resvg](#the-stand-in-for-resvg)
 
 ## Requirements
 
@@ -60,6 +60,16 @@ On each Slint or parley upgrade:
 3. Run `cargo update -p parley`, `cargo deny check`, regenerate the licence list and compare the release program
    size with a stock build (about 3 MB smaller). `cargo tree -e features -i parley_engine` must not show
    `complex-scripts`.
+
+## The stand-in for resvg
+
+`vendor/resvg` is not a copy. Slint 1.19 links resvg 0.49 with a text shaper, a font database and decoders for JPEG, GIF and WebP, to
+draw pictures inside SVG. OPR embeds three plain SVG pictures, so this crate offers the calls Slint makes and passes them to the
+resvg 0.51 that draws the camera shapes (about 490 KB less in `opr.exe`). SVG `<text>` and `<image>` are not drawn.
+When Slint moves to another resvg, cargo warns that the patch is not used: raise the version in `vendor/resvg/Cargo.toml` and write
+down what Slint calls now, or delete the folder and its line in `[patch.crates-io]`. `cargo tree -i fontdb` must find nothing.
+
+## Licences
 
 To check licences and advisories, install `cargo-deny` and run `cargo deny check` (policy in `deny.toml`).
 To regenerate the third-party licence list, install `cargo-about` 0.9.3 (with `--features cli`) and run

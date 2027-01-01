@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/engine", "crates/app"]
-exclude = ["crates/bench", "vendor/parley"] # bench: experiments and reference encoders stay out of normal builds
+exclude = ["crates/bench", "vendor/parley", "vendor/resvg"] # bench: experiments and reference encoders stay out of normal builds
 resolver = "3"
 
 # Slint turns on parley's "complex-scripts", which links ICU4X dictionaries and models that break Thai, Lao,
@@ -8,10 +8,11 @@ resolver = "3"
 # off. Those scripts then wrap only at spaces, and Chinese and Japanese still wrap between characters.
 [patch.crates-io]
 parley = { path = "vendor/parley" }
+# What Slint calls "resvg 0.49": a page of code over the resvg below, without the decoders and the text shaper that Slint asks for.
+resvg = { path = "vendor/resvg" }
 
-# Draws SVG: camera shapes and the three pictures that Slint embeds. Not the version that Slint uses (0.49), on purpose: cargo
-# gives one version all the features that anybody asks for, and Slint asks for JPEG, GIF, WebP and text inside SVG. As two
-# versions, Slint's copy is never called and is left out by the linker. tools/check.py looks that they stay two.
+# Draws SVG: camera shapes and the three pictures that Slint embeds. Not the version that Slint names (0.49), on purpose: cargo
+# gives one version all the features that anybody asks for.
 [workspace.dependencies]
 resvg = { version = "0.51", default-features = false }
 
