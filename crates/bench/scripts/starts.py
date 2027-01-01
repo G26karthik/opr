@@ -1,5 +1,7 @@
 """How long a recording takes to start: python crates/bench/scripts/starts.py <out folder> <trials> name=<opr.exe> ...
 
+The first recording a computer makes is the slow one, so compare.yml asks many new computers, each with another version first.
+
 Only on a hosted Windows computer: it presses the shortcut and records the screen. The versions take turns. Each trial starts a
 fresh copy of the program, as after an unpack, and records about 4 s. `late` is the time between the two presses less the
 length of the recording: how long after the first press nothing was recorded. A build that knows OPR_TRACE_START also says
@@ -23,7 +25,7 @@ def now():
 def length(mp4):
     """The length of a recording in seconds, from its movie header."""
     data = mp4.read_bytes()
-    at = data.index(b"mvhd") + 4
+    at = data.rindex(b"mvhd") + 4  # the last one: the first is of the file as it stands while recording
     long = data[at] == 1
     scale, duration = struct.unpack_from(">IQ" if long else ">II", data, at + (20 if long else 12))
     return duration / scale

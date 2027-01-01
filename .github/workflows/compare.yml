@@ -5,7 +5,8 @@
 # driven by a script only where there is none. The same run says what that package, OBS Studio, ShareX and Cap cost before they
 # record: size on disk, time until the first window, memory while they wait.
 # With a branch or tag in "linux" it compares only what this version and that one cost on a still and a moving X11 screen.
-# With a number in "starts" it times that many starts of a recording, of this version and of the published one in turns.
+# With a number in "starts" it times that many starts of a recording, of this version and of the published one in turns,
+# on each of twenty new computers.
 name: Comparison
 
 on:
@@ -141,15 +142,36 @@ jobs:
           name: package-check
           path: D:\results
 
-  starts:
+  starts-build:
     if: inputs.starts != ''
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     env:
       CARGO_TARGET_DIR: D:\target
       CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p opr
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starts-opr
+          path: D:\target\release\opr.exe
+
+  # A new computer for each: its first recording loads what a used one has at hand.
+  starts:
+    needs: starts-build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    env:
       GH_TOKEN: ${{ github.token }}
       STARTS: ${{ inputs.starts }}
+      COMPUTER: ${{ matrix.computer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,25 +179,29 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: This version and the published one
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starts-opr
+          path: this
+      - name: The published version
         run: |
-          cargo build --release --locked -p opr
-          gh release download --repo ${{ github.repository }} --pattern '*windows-x64.zip' --dir D:\dl
-          Get-ChildItem D:\dl | ForEach-Object { "$($_.Name) $((Get-FileHash $_).Hash.ToLower())" }
-          Expand-Archive (Get-Item D:\dl\*.zip) D:\published
+          gh release download --repo ${{ github.repository }} --pattern '*windows-x64.zip' --dir dl
+          Get-ChildItem dl | ForEach-Object { "$($_.Name) $((Get-FileHash $_).Hash.ToLower())" }
+          Expand-Archive (Get-Item dl\*.zip) published
       - name: Start recordings in turns
         run: |
-          # As release.yml does right before it tries a download: the new signatures load while OPR runs.
+          # As release.yml does right before it tries a download.
           & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
-          $published = (Get-ChildItem D:\published -Recurse -Filter opr.exe).FullName
-          python crates/bench/scripts/starts.py D:\results $env:STARTS "published=$published" "this=D:\target\release\opr.exe"
+          $versions = "published=$((Get-ChildItem published -Recurse -Filter opr.exe).FullName)", "this=$PWD\this\opr.exe"
+          if ([int]$env:COMPUTER % 2) { [array]::Reverse($versions) }
+          python crates/bench/scripts/starts.py results $env:STARTS @versions
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: starts
+          name: starts-${{ matrix.computer }}
           path: |
-            D:\results\starts.csv
-            D:\results\work\**\log.txt
+            results\starts.csv
+            results\work\**\log.txt
 
   linux:
     if: inputs.linux != ''
