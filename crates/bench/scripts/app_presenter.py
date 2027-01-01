@@ -198,6 +198,7 @@ def drag(pid, centre):
 
 
 def session(exe, out):
+    exe = require_test_devices(exe)  # before any window opens
     cfg, rec, ref = out / "cfg", out / "rec", out / "page.bgra"
     cfg.mkdir(parents=True)
     rec.mkdir()
@@ -214,7 +215,6 @@ def session(exe, out):
             "camera_on": True, "camera": "opr-test-camera", "microphone_on": True, "microphone": "opr-test-microphone",
             "system_audio": True, "separate_audio": True, "fps": FPS, "folder": str(rec), "layout": layout}))
         env = dict(os.environ, OPR_CONFIG_DIR=str(cfg), OPR_TEST_MICROPHONE_WAV=str(speech), OPR_TEST_SYSTEM_WAV=str(system))
-        require_test_devices(exe)
         proc = subprocess.Popen([str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=keep_aside, args=(proc.pid, stop), daemon=True).start()
         t0, phase = time.perf_counter(), ["launch"]

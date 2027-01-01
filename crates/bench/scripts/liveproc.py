@@ -27,17 +27,24 @@ def idle_seconds():
     return ((k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
+def on_ci():
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
 def require_test_devices(exe):
     """Ends the script before a build of the application starts that could reach this computer's camera, microphone,
     screen or other programs' windows. A build with the feature test-devices cannot (platform/guard.rs), and carries
-    these words; a CI machine has nothing of anybody's."""
-    if "GITHUB_ACTIONS" not in os.environ and b"opr-test-sources-only" not in Path(exe).read_bytes():
+    these words; a CI machine has nothing of anybody's. Returns the full path: start that file, so that a bare name is
+    never looked up elsewhere and an installed OPR started instead of the file that was checked."""
+    exe = Path(exe).resolve()
+    if not on_ci() and b"opr-test-sources-only" not in exe.read_bytes():
         raise SystemExit(f"{exe} could open the real camera, microphone and windows: build it with --features test-devices")
+    return exe
 
 
 def require_leave():
     """Ends a script that records the real screen, unless this is nobody's computer or its owner asks for it."""
-    if "GITHUB_ACTIONS" not in os.environ and os.environ.get("OPR_TEST_DEVICES") != "1":
+    if not on_ci() and os.environ.get("OPR_TEST_DEVICES") != "1":
         raise SystemExit("this records the real screen. Only the computer's owner runs it, with OPR_TEST_DEVICES=1")
 
 

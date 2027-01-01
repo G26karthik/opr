@@ -113,7 +113,8 @@ def desktop_tests():
 
 
 def bench_compiles():
-    return run("cargo", "check", "--locked", "--manifest-path", "crates/bench/Cargo.toml", env={"CARGO_TARGET_DIR": str(ROOT / "target/bench")})
+    # The scripts that drive the application refuse a build that could reach the user's screen or devices.
+    return run(sys.executable, "crates/bench/scripts/test_refusals.py") + run("cargo", "check", "--locked", "--manifest-path", "crates/bench/Cargo.toml", env={"CARGO_TARGET_DIR": str(ROOT / "target/bench")})
 
 
 def licences():

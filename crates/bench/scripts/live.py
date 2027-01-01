@@ -176,14 +176,14 @@ class OprApp:
         self.settings = f"the application (opr.exe) with its toolbar on screen, {quality}, system audio, cursor off, countdown off"
 
     def launch(self, out, fps):
-        lp.require_test_devices(self.exe)
+        exe = lp.require_test_devices(self.exe)
         self.dir = Path(out).parent / "opr"
         self.dir.mkdir()
         self.config = self.dir / "settings.json"
         # A build with test-devices records no display: the player's window, which covers it, is recorded instead.
         self.config.write_text(json.dumps({"source": "Window", "window": {"app": BENCH.stem, "title": "opr-bench play"},
                                            "countdown": False, "cursor": False, "quality": self.quality, "fps": fps, "folder": str(self.dir)}))
-        self.proc = subprocess.Popen([self.exe], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
+        self.proc = subprocess.Popen([exe], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
         time.sleep(4)
         if self.proc.poll() is not None:
             raise RuntimeError("opr.exe ended at once: is OPR already open?")

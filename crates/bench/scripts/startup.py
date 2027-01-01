@@ -118,7 +118,7 @@ def ping(hwnd, timeout=3000):
 
 
 def start(exe, cfg):
-    require_test_devices(exe)
+    exe = require_test_devices(exe)
     cfg.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, OPR_CONFIG_DIR=str(cfg))
     t0 = now()
@@ -358,6 +358,8 @@ def main():
     if a.mode == "summary":
         return [summary(p) for p in a.args]
     exes = [Path(p) for p in a.args]
+    for exe in exes:
+        require_test_devices(exe)  # refused before any window opens; start() asks again
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     name = "launch" if a.mode == "launch" else a.scenario
