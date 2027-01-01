@@ -8,8 +8,8 @@ The record behind [Features](FEATURES.md): which version brought what, what was 
 
 ## Which version has what
 
-- **1.2.0** is the version this page describes (tag `v1.2.0`). It has downloads for Windows, macOS and Linux.
-- Before it came 1.1.1 (1.1.0 with one fix, for new recordings made with NVIDIA's encoder), 1.1.0, 1.0.0 and 0.1.2. "Since" names the first
+- **1.2.1** is the version this page describes (tag `v1.2.1`): 1.2.0 with repairs for Linux and nothing new. It has downloads for Windows, macOS and Linux.
+- Before it came 1.2.0, 1.1.1 (1.1.0 with one fix, for new recordings made with NVIDIA's encoder), 1.1.0, 1.0.0 and 0.1.2. "Since" names the first
   of them with the feature. 0.1.3 and 0.1.4 were never published.
 - **0.1.2** had: recording a display, a window or an area; a camera picture in a round or other shape; microphone and system sound; pause and resume; global keyboard shortcuts; MP4 with H.264 video and AAC audio (Opus on Linux). The runs under [status per platform](#status-per-platform) are of these; what came in 1.0.0 and 1.1.0 was checked as the [feature checks](#feature-checks) say.
 - **Settings:** in 1.0.0 the recording, sound and picture-size settings are all under "Recording and quality"; later they are in "Recording", "Sound" and "Advanced".

@@ -14,15 +14,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-windows-x64.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-windows-dark.svg"><img src="docs/media/get-windows-light.svg" width="281" alt="Download for Windows (4.1 MB zip)"></picture></a>
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-macos-dark.svg"><img src="docs/media/get-macos-light.svg" width="261" alt="Download for macOS, Apple silicon (3.9 MB dmg)"></picture></a>
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-linux-x86_64.AppImage"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-linux-dark.svg"><img src="docs/media/get-linux-light.svg" width="248" alt="Download for Linux, x86_64 (6.3 MB AppImage)"></picture></a>
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-windows-x64.zip"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-windows-dark.svg"><img src="docs/media/get-windows-light.svg" width="281" alt="Download for Windows (4.1 MB zip)"></picture></a>
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-macos-dark.svg"><img src="docs/media/get-macos-light.svg" width="261" alt="Download for macOS, Apple silicon (3.9 MB dmg)"></picture></a>
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-linux-x86_64.AppImage"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/get-linux-dark.svg"><img src="docs/media/get-linux-light.svg" width="248" alt="Download for Linux, x86_64 (6.4 MB AppImage)"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-macos-x64.dmg">Intel Mac</a> &nbsp;
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-windows-arm64.zip">Windows on ARM</a> &nbsp;
-  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.0/OPR-1.2.0-linux-aarch64.AppImage">Linux ARM</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-macos-x64.dmg">Intel Mac</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-windows-arm64.zip">Windows on ARM</a> &nbsp;
+  <a href="https://github.com/G26karthik/opr/releases/download/v1.2.1/OPR-1.2.1-linux-aarch64.AppImage">Linux ARM</a> &nbsp;
   <a href="https://github.com/G26karthik/opr/releases/latest">Other files and checksums</a>
 </p>
 
