@@ -5,7 +5,7 @@ use super::{connect, fail, monitors};
 use crate::{
     Error, Result,
     frame::{FrameView, PixelFormat, Rect},
-    platform::{Source, VideoRequest},
+    platform::{Source, VideoRequest, guard},
     video::CpuCapture,
 };
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
@@ -89,6 +89,13 @@ pub struct Capture {
 impl Capture {
     pub fn open(request: &VideoRequest) -> Result<Self> {
         let (conn, root) = connect()?;
+        let allowed = match request.source {
+            Source::Window(id) => super::may_see(&conn, id as u32),
+            _ => guard::screen(),
+        };
+        if !allowed {
+            return Err(guard::refused());
+        }
         let screen = &conn.setup().roots[0];
         let root_size = (screen.width_in_pixels.into(), screen.height_in_pixels.into());
         let format = conn.setup().pixmap_formats.iter().find(|f| f.depth == screen.root_depth);

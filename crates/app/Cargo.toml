@@ -33,5 +33,7 @@ slint-build = "1.19.1"
 embed-resource = "3"
 
 [dev-dependencies]
+# The application's tests reach no device or window of the user's (the engine's platform/guard.rs).
+opr-engine = { path = "../engine", features = ["test-guard"] }
 png = "0.18"
 time = { version = "0.3", features = ["macros"] }

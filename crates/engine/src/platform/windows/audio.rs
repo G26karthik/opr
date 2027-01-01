@@ -4,7 +4,7 @@ use super::{init_com, now};
 use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE, block_start},
-    platform::Device,
+    platform::{Device, guard},
     timeline::SECOND,
 };
 use std::ptr;
@@ -24,6 +24,9 @@ const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as _);
 const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as _);
 
 pub fn microphones() -> Result<Vec<Device>> {
+    if !guard::devices() {
+        return Ok(Vec::new());
+    }
     init_com();
     let fail = |e| to_error(e, "microphone", "Listing microphones");
     let enumerator = enumerator()?;
@@ -78,8 +81,7 @@ impl Capture {
     }
 
     fn start(flow: EDataFlow, id: &str, what: &'static str, reduce_echo: bool) -> Result<Self> {
-        #[cfg(test)]
-        if !crate::platform::real_devices() {
+        if !guard::devices() {
             return Err(Error::DeviceLost(what));
         }
         init_com();

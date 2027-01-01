@@ -1,7 +1,7 @@
 //! ScreenCaptureKit: the shareable content, and a stream that hands its sample buffers to a closure.
 
 use super::{Unchecked, access};
-use crate::{Error, Result};
+use crate::{Error, Result, platform::guard};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
@@ -78,6 +78,9 @@ fn lost(context: &'static str) -> Error {
 
 /// The displays, windows and applications that can be captured. Asks for permission first.
 pub fn content() -> Result<Retained<SCShareableContent>> {
+    if !guard::screen() {
+        return Err(guard::refused()); // before the system asks the user for the permission
+    }
     access::request_screen();
     let (tx, rx) = mpsc::channel();
     let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {

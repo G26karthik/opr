@@ -17,7 +17,7 @@ python tools/check.py --full      # everything your computer can tell, with the 
 ```
 
 GitHub runs the same checks, on Windows, macOS and Linux. The table in [AGENTS.md](AGENTS.md) says what is checked where. Needed: Python 3.11, and for the part you change Rust or
-Node 22 with Chrome and ffmpeg. The tests need Xvfb on Linux; those that open a real microphone, camera or screen run only on GitHub, or with `OPR_TEST_DEVICES=1`.
+Node 22 with Chrome and ffmpeg. The tests need Xvfb on Linux; those that open a real microphone, camera or screen run only on GitHub, or with `OPR_TEST_DEVICES=1`. Everywhere else the engine refuses them (`crates/engine/src/platform/guard.rs`).
 
 The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on first build.
 Building needs the platform packages listed in [docs/BUILDING.md](docs/BUILDING.md) (Linux: PipeWire, ALSA, fontconfig headers).
