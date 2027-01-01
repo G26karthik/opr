@@ -14,10 +14,8 @@ targets = [
 [advisories]
 yanked = "deny"
 unmaintained = "workspace"
-# Each one has its reasons, its last day and its releases in security-exceptions.toml. Never without the owner's decision.
-ignore = [
-    { id = "RUSTSEC-2026-0724", expiry = "2027-01-10", reason = "zbus 5.19.0: security-exceptions.toml" },
-]
+# A weakness that is accepted for a time also stands in security-exceptions.toml, with its reasons, last day and releases. Never without the owner's decision.
+ignore = []
 
 [licenses]
 # Permissive licences. MPL-2.0 is file-level copyleft: option-ext is used unmodified, which
