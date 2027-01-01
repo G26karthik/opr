@@ -159,7 +159,9 @@ pub(super) struct Capture {
     /// A frame of the recording.
     step: i64,
     /// The capture time of the picture taken last.
-    taken: i64,
+    pub(super) taken: i64,
+    /// Capturing begins with the first `update`.
+    started: bool,
     /// Views of the pool surfaces, which the pool reuses.
     views: Vec<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     pub screen: Screen,
@@ -240,7 +242,6 @@ impl Capture {
             Ok(())
         }))
         .map_err(&err)?;
-        session.StartCapture().map_err(&err)?;
         let size = crop.map_or((pool_size.Width as u32, pool_size.Height as u32), |c| (c.w, c.h));
         let window = if let Item::Window(w) = source { Some(w) } else { None };
         Ok(Self {
@@ -258,6 +259,7 @@ impl Capture {
             waiting: Vec::new(),
             step: SECOND / i64::from(fps.max(1)),
             taken: 0,
+            started: false,
             views: Vec::new(),
             screen: Screen::new(gpu, if cpu { size } else { Screen::BLANK }, cpu)?,
             regions,
@@ -321,6 +323,11 @@ impl Capture {
         let gone = self.window.is_some_and(|w| !unsafe { IsWindow(Some(w)) }.as_bool());
         if gone || self.closed.load(Relaxed) {
             return Err(Error::SourceClosed);
+        }
+        // Not in `open`: the pool keeps the first pictures nobody takes and drops the newer ones, so a capture that
+        // runs while the encoder opens, seconds on a new computer, gives the first frame a picture from back then.
+        if !std::mem::replace(&mut self.started, true) {
+            self.session.StartCapture().map_err(&err)?;
         }
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             // In 100 ns units of QueryPerformanceCounter time.

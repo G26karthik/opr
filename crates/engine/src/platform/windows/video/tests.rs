@@ -449,6 +449,25 @@ fn the_capture_of_a_closed_window_is_let_go_in_time() {
     }
 }
 
+/// The other parts of the video path, the encoder above all, take seconds to open on a new computer, and the
+/// pictures nobody took meanwhile were the ones kept: the recording began with them.
+#[test]
+fn the_first_picture_is_not_one_from_when_the_capture_opened() {
+    let Some(_desktop) = desktop() else { return };
+    let window = TestWindow::open();
+    let item = capture::Item::Window(window.handle());
+    let gpu = device::Gpu::warp().unwrap();
+    let mut capture = capture::Capture::open(&gpu, item, item.create().unwrap(), None, false, 30, true).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    let asked = crate::platform::now();
+    while capture.update(&gpu).unwrap().is_none() {
+        assert!(crate::platform::now() - asked < 5_000_000_000, "no picture arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let old = (asked - capture.taken) / 1_000_000;
+    assert!(old < 100, "the first picture is {old} ms older than the asking");
+}
+
 /// Every dropped capture's helper thread ends: repeated recordings do not pile helpers up.
 #[test]
 fn dropped_captures_leave_no_helper_threads_behind() {
