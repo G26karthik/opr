@@ -1,21 +1,6 @@
 # Known weaknesses in libraries that OPR ships with for a limited time. Only the owner decides about an entry, a later date or another release.
 # tools/check.py compares this file with deny.toml and Cargo.lock. It fails when the date has passed, when the library's version changed, and for a
 # release that is not in `releases`. How notices are handled: AGENTS.md, "Security notices in dependencies".
-
-[[exception]]
-id = "RUSTSEC-2026-0724"
-package = "zbus"
-version = "5.19.0"
-owner = "G26karthik"
-approved = 2026-12-27
-review_by = 2027-01-10 # the last day it holds
-releases = ["v1.2.0"]
-fixed_in = "6.9.0"
-problem = "Another program of the same computer can interrupt a program's connection to the desktop's services. Availability only: nothing is read or changed."
-constraints = "No repaired 5.x exists. accesskit_unix 0.24, atspi 0.29, ashpd 0.13 and Slint 1.19 (i-slint-backend-winit) all ask for zbus 5."
-exposure = """
-Linux only; Windows, macOS and the browser extension do not contain it. Read from the code, not tried: a Wayland recording ends early, as when the shared
-window is closed, and what was recorded until then is saved; global shortcuts on Wayland, the request to keep the screen on, and screen readers stop
-working until OPR is started again. On X11 the picture and the shortcuts do not use this connection."""
-reason = "It takes a program that already runs on the user's computer, no data is at risk, and no compatible repaired version exists."
-remedy = "After 1.2.0: repaired versions of the libraries above, or a backport of the official repair, and OPR noticing a lost connection. Then this entry goes."
+#
+# None now. An entry has these keys: id, package, version, owner, approved, review_by, releases, fixed_in, problem, constraints, exposure, reason, remedy.
+# The last one was RUSTSEC-2026-0724 (zbus 5.19.0), accepted for v1.2.0 only and repaired with zbus 5.19.1.

@@ -2,7 +2,7 @@
 
 # Install and first start
 
-Download one file, check it, confirm the first start. This page describes version 1.2.0 ([which version brought what](TESTING.md#which-version-has-what)). The `dev` branch has no download.
+Download one file, check it, confirm the first start. This page describes version 1.2.1 ([which version brought what](TESTING.md#which-version-has-what)). The `dev` branch has no download.
 
 **On this page:** [Check your download](#check-your-download) · [Windows](#windows-smartscreen) · [macOS](#macos-gatekeeper) · [Linux](#linux) · [Updating](#updating-from-an-older-version) · [Where recordings go](#where-recordings-go)
 

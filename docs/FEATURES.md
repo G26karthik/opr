@@ -2,7 +2,7 @@
 
 # Features
 
-What you can do with OPR 1.2.0. How far each part was really tried, and which version brought it: [what was tested where](TESTING.md).
+What you can do with OPR 1.2.1. How far each part was really tried, and which version brought it: [what was tested where](TESTING.md).
 
 **On this page:** [Record](#record) · [Afterwards](#afterwards) · [The file](#the-file) · [What differs between systems](#what-differs-between-systems) · [Settings](#settings-quality-resolution-frame-rate-and-sound) · [What is recorded](#what-is-recorded-and-where-it-goes)
 
