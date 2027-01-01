@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     frame::PixelFormat,
-    platform::{Quality, Source, VideoRequest},
+    platform::{Quality, Source, VideoRequest, guard},
     video::CpuCapture,
 };
 use std::{
@@ -37,7 +37,15 @@ pub struct Client {
 }
 
 impl Client {
+    /// `None` without an X server, or when this build may not look at the screen of the one there is.
     pub fn connect() -> Option<Self> {
+        if !guard::screen() {
+            return None;
+        }
+        Self::open()
+    }
+
+    fn open() -> Option<Self> {
         std::env::var_os("DISPLAY")?;
         let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let (conn, root) = connect().expect("DISPLAY is set, so an X server answers");
@@ -48,6 +56,11 @@ impl Client {
 
     /// A mapped window filled with `rgb`. Without a window manager the client list is kept here.
     pub fn window(&self, title: &str, at: Rect, rgb: u32) -> u32 {
+        self.window_of(b"opr\0OprTest\0", title, at, rgb)
+    }
+
+    /// The same with the given WM_CLASS.
+    fn window_of(&self, class: &[u8], title: &str, at: Rect, rgb: u32) -> u32 {
         let (conn, id) = (&self.conn, self.conn.generate_id().unwrap());
         let (w, h) = (at.w as u16, at.h as u16);
         let args = CreateWindowAux::new().background_pixel(rgb);
@@ -67,7 +80,7 @@ impl Client {
         .unwrap();
         let atoms = Atoms::new(conn).unwrap().reply().unwrap();
         conn.change_property8(PropMode::REPLACE, id, atoms._NET_WM_NAME, atoms.UTF8_STRING, title.as_bytes()).unwrap();
-        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"opr\0OprTest\0").unwrap();
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, class).unwrap();
         conn.map_window(id).unwrap();
         let list = conn
             .get_property(false, self.root, atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, 1 << 10)
@@ -196,6 +209,39 @@ fn open(source: Source, cursor: bool) -> Capture {
 
 fn primary() -> Display {
     displays().unwrap().remove(0)
+}
+
+/// What the application that scripts drive can do with an X server full of other windows: nothing, but for the
+/// harness's. Only on check.py's own server, where a broken guard would show nobody anything.
+#[cfg(feature = "test-devices")]
+#[test]
+fn the_driven_application_sees_only_the_windows_the_harness_made() {
+    let Some(x) = Client::open().filter(|_| guard::own_x_server()) else {
+        return eprintln!("skipped: not in an X server of the tests' own");
+    };
+    let theirs = x.window("somebody's mail", rect(10, 10, 50, 50), RED);
+    let ours = x.window_of(b"opr_test_marker\0opr_test_marker\0", "marker", rect(70, 10, 50, 50), GREEN);
+    assert_eq!(windows().unwrap().iter().map(|w| w.id).collect::<Vec<_>>(), [u64::from(ours)]);
+    let conn = connect().unwrap().0;
+    assert!(!may_see(&conn, theirs) && may_see(&conn, ours));
+    assert!(window_picture(theirs).is_err() && window_icon(theirs).is_none());
+    assert!(screenshot(&primary().id).is_err() && pointer().is_none());
+    let record = |source| {
+        let request = VideoRequest {
+            source,
+            quality: Default::default(),
+            resolution: Default::default(),
+            fps: 30,
+            cursor: false,
+            software: true,
+            codec: Default::default(),
+        };
+        Capture::open(&request).map(drop)
+    };
+    assert!(record(Source::Display(primary().id)).is_err() && record(Source::Window(theirs.into())).is_err());
+    record(Source::Window(ours.into())).unwrap();
+    x.destroy(theirs);
+    x.destroy(ours);
 }
 
 #[test]

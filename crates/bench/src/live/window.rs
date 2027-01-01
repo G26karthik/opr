@@ -95,14 +95,15 @@ impl Window {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(procedure),
                 hInstance: instance.into(),
-                lpszClassName: w!("opr_bench_play"),
+                lpszClassName: w!("opr_test_bench_play"),
                 ..Default::default()
             };
             RegisterClassW(&class);
             // NOACTIVATE: a keystroke by the owner must not be typed into this window.
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("opr_bench_play"),
+                // The application has to list it, and Windows Server 2025 records only a window the taskbar lists too.
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
+                w!("opr_test_bench_play"),
                 w!("opr-bench play"),
                 WS_POPUP | WS_VISIBLE,
                 rect.left,

@@ -8,7 +8,7 @@ use super::desktop::{self, Sharing};
 use crate::{
     Error, Result,
     frame::{FrameView, PixelFormat, Rect},
-    platform::{Source, VideoRequest},
+    platform::{Source, VideoRequest, guard},
     timeline::SECOND,
     video::{Change, CpuCapture, merge},
 };
@@ -226,6 +226,9 @@ impl Capture {
     /// which part of the buffer a shared window fills. `modifiers` are the DRM modifiers the encoder can
     /// import; with none, pictures come in shared memory.
     pub fn open(request: &VideoRequest, modifiers: &[u64]) -> Result<Self> {
+        if !guard::devices() {
+            return Err(guard::refused()); // what the dialog shares is the user's
+        }
         let (region, display) = match &request.source {
             Source::Display(d) => (None, d),
             Source::Region(d, rect) => (Some(*rect), d),

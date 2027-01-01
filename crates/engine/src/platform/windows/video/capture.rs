@@ -5,7 +5,13 @@ use super::{
     compose::texture,
     device::{Gpu, fail},
 };
-use crate::{Error, Result, frame::Rect, platform, timeline::SECOND, video::Change};
+use crate::{
+    Error, Result,
+    frame::Rect,
+    platform::{self, guard, windows::sources::may_see},
+    timeline::SECOND,
+    video::Change,
+};
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
@@ -56,9 +62,12 @@ pub(super) enum Item {
 
 impl Item {
     pub fn create(&self) -> Result<GraphicsCaptureItem> {
-        #[cfg(test)]
-        if matches!(self, Self::Monitor(_)) && !crate::platform::real_devices() {
-            return Err(Error::Unsupported("capturing this display in a test needs OPR_TEST_DEVICES=1".into()));
+        let allowed = match self {
+            Self::Monitor(_) => guard::screen(),
+            Self::Window(w) => may_see(*w),
+        };
+        if !allowed {
+            return Err(guard::refused());
         }
         // Every call of IsSupported leaves an ALPC port open until the process ends (measured: 60 calls, 60 ports).
         static SUPPORTED: OnceLock<bool> = OnceLock::new();

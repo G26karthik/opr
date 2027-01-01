@@ -4,7 +4,7 @@ use super::{MediaFoundation, pack};
 use crate::{
     Error, Result,
     frame::{PixelFormat, Yuv},
-    platform::{Device, now},
+    platform::{Device, guard, now},
     video::{Camera, CameraFrame, Latest, capture_time},
 };
 use std::{
@@ -23,6 +23,9 @@ const RETRY: Duration = Duration::from_secs(1);
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 pub fn cameras() -> Result<Vec<Device>> {
+    if !guard::devices() {
+        return Ok(Vec::new());
+    }
     let _startup = startup()?;
     let name = |d: &IMFActivate| text(d, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
     Ok(devices()?.iter().map(|d| Device { id: symlink(d), name: name(d) }).collect())
@@ -33,8 +36,7 @@ pub fn cameras() -> Result<Vec<Device>> {
 /// reopened by itself whenever it disappears or is taken over, until the last `Arc` is dropped; only the camera
 /// opened first comes back.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
-    #[cfg(test)]
-    if !crate::platform::real_devices() {
+    if !guard::devices() {
         return Err(Error::DeviceLost("camera"));
     }
     let shared = Arc::new(Latest::default());

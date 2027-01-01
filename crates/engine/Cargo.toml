@@ -8,8 +8,16 @@ license.workspace = true
 publish = false
 
 [features]
-# Synthetic camera and microphone for driving the application in tests; never part of a release.
+# The application as scripts drive it: synthetic camera and microphone, and no way to the user's screen, windows or
+# devices (src/platform/guard.rs). Never part of a release.
 test-devices = []
+# Tests reach the user's screen, windows, camera, microphone and system sound only on a computer that is nobody's
+# (src/platform/guard.rs). Turned on below, and by the crates that use the engine, for tests; never part of a release.
+test-guard = []
+
+# The engine's own integration tests link it without cfg(test): this turns the guard on for them.
+[dev-dependencies]
+opr-engine = { path = ".", features = ["test-guard"] }
 
 [lints.rust]
 # `cargo kani` sets cfg(kani): the proof harnesses next to the code (docs/PROGRESS.md, "Formal checks").

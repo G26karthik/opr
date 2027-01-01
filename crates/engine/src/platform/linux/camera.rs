@@ -4,7 +4,7 @@
 use crate::{
     Error, Result,
     frame::{PixelFormat, Yuv},
-    platform::{Device, now},
+    platform::{Device, guard, now},
     video::{Camera, CameraFrame, Latest, capture_time, free_frame},
 };
 use std::{
@@ -109,6 +109,9 @@ fn modes(dev: &V4l) -> Vec<Mode> {
 }
 
 pub fn cameras() -> Result<Vec<Device>> {
+    if !guard::devices() {
+        return Ok(Vec::new());
+    }
     let mut nodes = v4l::context::enum_devices();
     nodes.sort_by_key(v4l::context::Node::index);
     Ok(nodes
@@ -126,8 +129,7 @@ pub fn cameras() -> Result<Vec<Device>> {
 
 /// An empty `id` is the first camera.
 pub fn open_camera(id: &str) -> Result<Arc<dyn Camera>> {
-    #[cfg(test)]
-    if !crate::platform::real_devices() {
+    if !guard::devices() {
         return Err(Error::DeviceLost("camera"));
     }
     let id = if id.is_empty() {
