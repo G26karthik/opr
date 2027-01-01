@@ -183,3 +183,5 @@ footer a { text-decoration-color: #f2ecdf55; } footer a:hover { text-decoration-
   .labelled td:nth-child(2), .labelled tbody tr:last-child td:nth-child(2) { border-radius: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+/* A phone held upright gets the portrait film. */
+@media (max-width: 600px) and (orientation: portrait) { .short .film video { aspect-ratio: 9 / 16; } .short .play { left: 50%; top: 50%; } }

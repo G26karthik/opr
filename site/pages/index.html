@@ -17,7 +17,9 @@ description: Record your screen, voice and camera into an MP4 on your own comput
 <h2 id="short">"Help, everything is upside down."</h2>
 <p class="lede">You can type the answer. It takes this friend thirty-nine messages. Or press Record, do it once and send the file.</p>
 <div class="frame film">
-<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/wall-of-text.jpg" aria-label="Don't type it. Show it: the OPR film, 42 seconds">
+<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/wall-of-text.jpg" data-tall="{{root}}img/wall-of-text-tall.jpg" aria-label="Don't type it. Show it: the OPR film, 42 seconds">
+<source src="{{root}}video/opr-wall-of-text-tall.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"' media="(max-width: 600px) and (orientation: portrait)">
+<source src="{{root}}video/opr-wall-of-text-tall.mp4" type="video/mp4" media="(max-width: 600px) and (orientation: portrait)">
 <source src="{{root}}video/opr-wall-of-text.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
 <source src="{{root}}video/opr-wall-of-text.mp4" type="video/mp4">
 </video>
