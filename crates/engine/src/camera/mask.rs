@@ -80,14 +80,13 @@ fn paint(src: &str, w: usize, h: usize) -> Result<Vec<u8>> {
     let invalid = |e: &dyn std::fmt::Display| bad(format!("the SVG is invalid: {e}"));
     let doc = usvg::roxmltree::Document::parse_with_options(src, parsing).map_err(|e| invalid(&e))?;
     check_structure(src, &doc)?;
-    let options = usvg::Options {
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let nothing = usvg::Resolvers {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..Default::default()
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &options).map_err(|e| invalid(&e))?;
+    let tree = usvg::Tree::from_xmltree(&doc, &usvg::Options::default(), &nothing).map_err(|e| invalid(&e))?;
     // They can take minutes at the size of the recording, and a shape needs neither.
     if !tree.filters().is_empty() || !tree.patterns().is_empty() {
         return Err(bad("the SVG uses filters or patterns"));

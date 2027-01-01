@@ -21,7 +21,8 @@ use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
-use std::slice;
+use std::{slice, time::Duration};
+
 pub struct SurfacePath {
     capture: SckCapture,
     encoder: VideoToolbox,
@@ -50,6 +51,10 @@ impl VideoPath for SurfacePath {
             self.picture = picture;
             Change::of(self.size.0, self.size.1, self.capture.dirty())
         }))
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        self.capture.wait(still);
     }
 
     fn encode(&mut self, layers: &[Layer], pts: i64, hint: FrameHint, sink: PacketSink) -> Result<()> {

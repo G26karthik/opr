@@ -27,6 +27,7 @@ use crate::{
     soft::SoftwarePath,
     video::{CpuCapture, Nv12Encoder, VideoPath, output_size, seen_scale},
 };
+use std::time::Duration;
 
 /// Like [now], but counting the time the computer slept: CLOCK_BOOTTIME in nanoseconds.
 pub fn uptime() -> i64 {
@@ -121,6 +122,13 @@ impl CpuCapture for Screen {
         match self {
             Self::X11(c) => c.latest(lend),
             Self::Portal(c) => c.latest(lend),
+        }
+    }
+
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        match self {
+            Self::X11(c) => c.wait(poll, still),
+            Self::Portal(c) => CpuCapture::wait(c, poll, still),
         }
     }
 

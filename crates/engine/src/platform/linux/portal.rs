@@ -47,7 +47,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -122,6 +122,8 @@ struct Latest {
     /// The newest DMA-BUF picture the reader has not taken; `bgra` stays empty while these arrive.
     dma: Option<DmaFrame>,
     dma_mode: bool,
+    /// Told of every new picture.
+    arrived: Arc<Condvar>,
 }
 
 /// More rectangles than this are merged into the one around them.
@@ -141,6 +143,7 @@ impl Latest {
         let old = self.dma.take();
         frame.change = merge(old.as_ref().and_then(|o| o.change), frame.change);
         self.dma = Some(frame);
+        self.arrived.notify_one();
     }
 
     /// Stores a new picture of `area`. Only the damaged parts are copied when the compositor's
@@ -174,6 +177,7 @@ impl Latest {
             self.changed(found, area);
             self.size = (area.w, area.h);
             self.number += 1;
+            self.arrived.notify_one();
         }
         copied
     }
@@ -284,6 +288,14 @@ impl Capture {
         Ok(latest.dma.take())
     }
 
+    /// Waits for a picture that neither `take_dma` nor `latest` has handed over yet, at most `still`.
+    pub(super) fn wait(&self, still: Duration) {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let arrived = latest.arrived.clone();
+        let seen = self.seen;
+        drop(arrived.wait_timeout_while(latest, still, |l| !l.ended && l.dma.is_none() && l.number == seen));
+    }
+
     /// Asks the compositor for shared memory from now on, once. Pictures follow in `CpuCapture::latest`
     /// after the stream is renegotiated; until then it shows nothing new.
     pub(super) fn use_shm(&mut self) {
@@ -333,6 +345,10 @@ impl CpuCapture for Capture {
             dirty,
         });
         Ok(true)
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        Self::wait(self, still);
     }
 
     fn name(&self) -> String {
@@ -1028,6 +1044,37 @@ mod tests {
         assert_eq!(latest.dma.as_ref().unwrap().change, Some(Change::WHOLE), "the area caps at the whole picture");
         drop(latest.dma.take());
         assert_eq!(released.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn waiting_lasts_until_a_picture_arrives() {
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let mut capture = Capture {
+            latest: latest.clone(),
+            size: (8, 8),
+            front: Vec::new(),
+            dirty: Vec::new(),
+            seen: 0,
+            commands: None,
+            thread: None,
+            sharing: None,
+        };
+        let waited = |capture: &Capture, still| {
+            let begin = std::time::Instant::now();
+            capture.wait(still);
+            begin.elapsed()
+        };
+        let (still, forever) = (Duration::from_millis(50), Duration::from_secs(20));
+        assert!(waited(&capture, still) >= still);
+        // Arrives during the wait or before it; either way the wait ends.
+        let arrives = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            latest.lock().unwrap().put_dma(dma_frame(&Arc::default(), 0.1));
+        });
+        assert!(waited(&capture, forever) < forever / 2);
+        arrives.join().unwrap();
+        assert!(capture.take_dma().unwrap().is_some());
+        assert!(waited(&capture, still) >= still, "the picture was taken");
     }
 
     #[test]

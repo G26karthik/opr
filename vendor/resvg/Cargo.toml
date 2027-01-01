@@ -1,0 +1,16 @@
+[package]
+name = "resvg"
+version = "0.49.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The part of resvg 0.49 that Slint 1.19 calls, drawn by resvg 0.51 without text and embedded pictures"
+publish = false
+
+# What Slint asks for and OPR leaves out. Nothing is behind them.
+[features]
+text = []
+raster-images = []
+svgz = []
+
+[dependencies]
+real = { package = "resvg", version = "0.51", default-features = false }

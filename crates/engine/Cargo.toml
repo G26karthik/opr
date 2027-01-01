@@ -27,14 +27,14 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 # Camera frame PNGs, decoded with explicit size limits.
 png = "0.18"
 # SVG camera shapes and the tiny-skia rasteriser behind them. No text, fonts or raster images.
-resvg = { version = "0.49", default-features = false }
+resvg = { workspace = true }
 # SIMD (AVX2, SSE, NEON) BGRA to NV12 conversion; plain loops took 8 ms for 1080p, this 1.4 ms.
 yuv = "0.8"
 serde = { version = "1", features = ["derive"] }
 
-# statvfs on Linux and macOS; memfd, clock_gettime and setpriority on Linux, all as safe calls.
+# statvfs on Linux and macOS; memfd, poll, clock_gettime and setpriority on Linux, all as safe calls.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "process", "thread", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Software H.264 from Cisco's OpenH264 library, loaded at run time: no H.264 encoder is compiled into the binary.

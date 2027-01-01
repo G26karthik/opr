@@ -51,6 +51,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
     // Making the capture item and the device take 100 ms each and do not need one another.
     let (item, warm) = both(|| target.create(), || (!request.software).then(|| Gpu::shared(&output.adapter)));
     let item = item?;
+    crate::session::trace_start("capture item and device");
     let full = item.Size().map_err(|_| Error::SourceClosed)?;
     let full = (full.Width as u32, full.Height as u32);
     if full.0 == 0 || full.1 == 0 {
@@ -79,6 +80,7 @@ pub fn open_video(request: &VideoRequest) -> Result<Box<dyn VideoPath>> {
         }
     }
     drop(warm);
+    crate::session::trace_start("no hardware path");
     let size = output_size(source, request.quality, request.resolution, true, VideoCodec::H264);
     let (capture, encoder) = both(
         || cpu::WgcCpu::open(target, item, crop, request.cursor, request.fps),

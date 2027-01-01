@@ -71,8 +71,8 @@ fn copy_rows(dst: &mut [u8], w: usize, (src, stride): (&[u8], usize), rows: usiz
 pub struct Canvas {
     /// The converted screen, black outside the fitted picture.
     clean: Nv12,
-    /// `clean` plus layers; equal to `clean` outside `stale`.
-    comp: Nv12,
+    /// `clean` plus layers; equal to `clean` outside `stale`. Only there while there are layers.
+    comp: Option<Nv12>,
     /// Size of the screen picture in `clean`; (0, 0) before the first one.
     source: (u32, u32),
     /// Where the source picture lands in the output.
@@ -91,7 +91,7 @@ impl Canvas {
     pub fn new(w: u32, h: u32) -> Self {
         Self {
             clean: Nv12::new(w, h),
-            comp: Nv12::new(w, h),
+            comp: None,
             source: (0, 0),
             fit: Area { x: 0..0, y: 0..0 },
             taps: None,
@@ -230,6 +230,15 @@ impl Canvas {
 
     /// The screen with `layers` blended in, in order.
     pub fn compose(&mut self, layers: &[Layer]) -> &Nv12 {
+        if layers.is_empty() {
+            self.comp = None;
+            self.stale.clear();
+            return &self.clean;
+        }
+        let mut comp = self.comp.take().unwrap_or_else(|| {
+            self.stale.clear();
+            Nv12 { data: self.clean.data.clone(), ..self.clean }
+        });
         // Only what the last frame's layers and the new screen content touched needs restoring.
         let w = self.clean.w as usize;
         let luma = w * self.clean.h as usize;
@@ -237,22 +246,20 @@ impl Canvas {
         for a in self.stale.drain(..) {
             for y in a.y.clone() {
                 let at = y * w;
-                self.comp.data[at + a.x.start..at + a.x.end]
-                    .copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
+                comp.data[at + a.x.start..at + a.x.end].copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
             }
             for y in a.y.start / 2..a.y.end / 2 {
                 let at = luma + y * w;
-                self.comp.data[at + a.x.start..at + a.x.end]
-                    .copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
+                comp.data[at + a.x.start..at + a.x.end].copy_from_slice(&self.clean.data[at + a.x.start..at + a.x.end]);
             }
         }
         for layer in layers {
-            let (y, uv) = self.comp.planes_mut();
+            let (y, uv) = comp.planes_mut();
             if let Some(a) = blend::blend((y, w), (uv, w), (w as u32, h), layer) {
                 self.mark(a);
             }
         }
-        &self.comp
+        self.comp.insert(comp)
     }
 }
 

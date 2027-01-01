@@ -318,6 +318,71 @@ fn damage_outside_the_region_is_ignored() {
 }
 
 #[test]
+fn waiting_lasts_until_something_is_drawn() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR wait", rect(100, 100, 50, 50), RED);
+    let mut capture = open(Source::Region(primary().id, rect(100, 100, 50, 50)), false);
+    frame(&mut capture).unwrap().unwrap();
+    assert!(frame(&mut capture).unwrap().is_none(), "nothing changed");
+    let (still, forever) = (Duration::from_millis(200), Duration::from_secs(20));
+    let mut waited = |still| {
+        let begin = std::time::Instant::now();
+        capture.wait(Duration::ZERO, still);
+        begin.elapsed()
+    };
+    assert!(waited(still) >= still, "woken on a still screen");
+
+    x.fill(win, rect(0, 0, 50, 50), GREEN);
+    assert!(waited(forever) < forever / 2, "drawing did not end the wait");
+    // Noticed but not taken yet: the event is in no socket any more.
+    assert!(waited(forever) < forever / 2, "the change that is already known did not end the wait");
+    assert_eq!(frame(&mut capture).unwrap().unwrap().px(0, 0), BGR_GREEN);
+
+    // The reply to another request brings the event along, past the socket that is waited on.
+    x.fill(win, rect(0, 0, 50, 50), BLUE);
+    capture.conn.sync().unwrap();
+    let begin = std::time::Instant::now();
+    capture.wait(Duration::ZERO, forever);
+    assert!(begin.elapsed() < forever / 2, "an event that was read with a reply did not end the wait");
+    assert_eq!(frame(&mut capture).unwrap().unwrap().px(0, 0), BGR_BLUE);
+
+    // A new cursor shape is nothing to a recording without the cursor: it may end one wait, not every one after it.
+    x.pointer(120, 120);
+    x.cursor(win, 30);
+    x.cursor(win, 150);
+    assert!(frame(&mut capture).unwrap().is_none());
+    let begin = std::time::Instant::now();
+    capture.wait(Duration::ZERO, still);
+    assert!(begin.elapsed() >= still, "the cursor's shape keeps ending the wait");
+
+    // As a recording holds it.
+    let mut screen = crate::platform::linux::Screen::X11(Box::new(capture));
+    let begin = std::time::Instant::now();
+    screen.wait(Duration::ZERO, still);
+    assert!(begin.elapsed() >= still, "the recording does not wait with the capture");
+    x.destroy(win);
+}
+
+#[test]
+fn a_part_larger_than_the_copy_buffer_arrives_whole() {
+    let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
+    let win = x.window("OPR rows", rect(0, 0, 1000, 400), RED);
+    let mut capture = open(Source::Region(primary().id, rect(0, 0, 1000, 400)), false);
+    frame(&mut capture).unwrap().unwrap();
+    // Every row in its own colour, so that a row in the wrong place shows. Not a whole number of buffers.
+    for row in 0..390 {
+        x.fill(win, rect(50, 5 + row, 900, 1), 0x10_00_00 + row as u32);
+    }
+    let next = frame(&mut capture).unwrap().unwrap();
+    for row in 0..390 {
+        let want = [row as u8, (row >> 8) as u8, 0x10];
+        assert_eq!((next.px(50, 5 + row), next.px(949, 5 + row)), (want, want), "row {row}");
+    }
+    assert_eq!((next.px(49, 200), next.px(950, 200), next.px(500, 395)), (BGR_RED, BGR_RED, BGR_RED));
+    x.destroy(win);
+}
+
+#[test]
 fn the_cursor_is_drawn_moved_and_removed() {
     let Some(x) = Client::connect() else { return eprintln!("skipped: no X server") };
     let win = x.window("OPR cursor", rect(300, 300, 100, 100), BLUE);

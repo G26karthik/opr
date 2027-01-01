@@ -13,6 +13,27 @@ mod shots;
 
 slint::include_modules!();
 
+/// Draws a picture that Slint embedded, all of them SVG: its logo on the About view and the window's icon (build.rs).
+/// As sharp as the screen allows; reading the scale here makes Slint ask again when it changes.
+fn embedded_image<T>(svg: &[u8], _format: T) -> slint::Image {
+    use resvg::{tiny_skia, usvg};
+    let tree =
+        usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).expect("OPR's own picture");
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let mut scale = 1.0;
+    app::with_app(|app| scale = app.scale());
+    // The logo is LOGO points high. A square is the icon, which Windows draws at up to 64 points before `App` exists.
+    let k = if w == h { 128.0 } else { (LOGO * scale).round() } / h;
+    let (pw, ph) = ((w * k).round() as u32, (h * k).round() as u32);
+    let mut pixels = slint::SharedPixelBuffer::new(pw, ph);
+    let mut canvas = tiny_skia::PixmapMut::from_bytes(pixels.make_mut_bytes(), pw, ph).expect("a size above zero");
+    resvg::render(&tree, tiny_skia::Transform::from_scale(pw as f32 / w, ph as f32 / h), &mut canvas);
+    slint::Image::from_rgba8_premultiplied(pixels)
+}
+
+/// How high the logo stands in `AboutSlint { preferred-height: 110px; }`, so that it is drawn pixel for pixel.
+const LOGO: f32 = 53.0;
+
 /// Holds `dir/lock` while this copy runs: `None` when another copy has it. Windows has its own single instance,
 /// which also shows the first window; elsewhere two copies would share settings.json and its crash marker.
 #[cfg(any(test, not(windows)))]

@@ -4,6 +4,9 @@
 # With the number of a release run it checks that run's Windows x64 package instead: a program that can open a camera is
 # driven by a script only where there is none. The same run says what that package, OBS Studio, ShareX and Cap cost before they
 # record: size on disk, time until the first window, memory while they wait.
+# With a branch or tag in "linux" it compares only what this version and that one cost on a still and a moving X11 screen.
+# With a number in "starts" it times that many starts of a recording, of this version and of the published one in turns,
+# on each of twenty new computers.
 name: Comparison
 
 on:
@@ -11,6 +14,12 @@ on:
     inputs:
       packages:
         description: Number of a release run whose Windows x64 package to check instead
+        default: ''
+      linux:
+        description: Branch or tag whose cost of recording a still screen on Linux to compare instead
+        default: ''
+      starts:
+        description: Number of recording starts to time for this version and for the published one
         default: ''
   pull_request:
     types: [labeled]
@@ -25,7 +34,7 @@ concurrency:
 
 jobs:
   compare:
-    if: inputs.packages == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
+    if: inputs.packages == '' && inputs.linux == '' && inputs.starts == '' && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'compare')
     runs-on: windows-latest
     timeout-minutes: 200
     env:
@@ -132,3 +141,101 @@ jobs:
         with:
           name: package-check
           path: D:\results
+
+  starts-build:
+    if: inputs.starts != ''
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: D:\target
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p opr
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starts-opr
+          path: D:\target\release\opr.exe
+
+  # A new computer for each: its first recording loads what a used one has at hand.
+  starts:
+    needs: starts-build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STARTS: ${{ inputs.starts }}
+      COMPUTER: ${{ matrix.computer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starts-opr
+          path: this
+      - name: The published version
+        run: |
+          gh release download --repo ${{ github.repository }} --pattern '*windows-x64.zip' --dir dl
+          Get-ChildItem dl | ForEach-Object { "$($_.Name) $((Get-FileHash $_).Hash.ToLower())" }
+          Expand-Archive (Get-Item dl\*.zip) published
+      - name: Start recordings in turns
+        run: |
+          # As release.yml does right before it tries a download.
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
+          $versions = "published=$((Get-ChildItem published -Recurse -Filter opr.exe).FullName)", "this=$PWD\this\opr.exe"
+          if ([int]$env:COMPUTER % 2) { [array]::Reverse($versions) }
+          python crates/bench/scripts/starts.py results $env:STARTS @versions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: starts-${{ matrix.computer }}
+          path: |
+            results\starts.csv
+            results\work\**\log.txt
+
+  linux:
+    if: inputs.linux != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      # The full link-time optimisation of a release costs minutes and is the same for both.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      OPR_DATA_DIR: /tmp/data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.linux }}
+          path: other
+      - uses: ./.github/actions/ffmpeg
+      - name: Build both
+        run: |
+          sudo apt-get install -yq --no-install-recommends \
+            libopus0 pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev xvfb
+          cargo build --release --locked -p opr-engine --example session --target-dir /tmp/this
+          cd other
+          cargo build --release --locked -p opr-engine --example session --target-dir /tmp/other
+      - name: Record in turns
+        run: |
+          python3 -c "import importlib, pathlib, sys; sys.path.insert(0, 'packaging'); importlib.import_module('try').openh264(pathlib.Path('$OPR_DATA_DIR'))"
+          python3 crates/bench/scripts/still.py still.csv 8 other=/tmp/other/release/examples/session this=/tmp/this/release/examples/session
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: still
+          path: still.csv

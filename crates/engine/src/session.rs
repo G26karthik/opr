@@ -21,7 +21,9 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    fs, mem,
+    fs,
+    io::Write as _,
+    mem,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -311,6 +313,7 @@ impl Recorder {
             camera_file,
             cancel,
         } = config;
+        trace_start("called");
         // Below this much free commit the OS allocator fails inside drivers and threads, which kills the
         // process without a message (measured on one AMD machine: 1080p needs about 116 MB). Asking here
         // makes it a normal error. shortcut: a measured size, not a promise; raise it if encoders grow.
@@ -503,6 +506,15 @@ fn report(opened: &Receiver<Result<()>>, cancel: &AtomicBool, lost: Error) -> Re
     }
 }
 
+/// `OPR_TRACE_START=1` prints when each step of a start was done, on [`platform::now`]'s clock, to find what is slow.
+pub(crate) fn trace_start(step: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("OPR_TRACE_START").is_some()) {
+        // Not `eprintln`: it panics where there is nowhere to write.
+        let _ = writeln!(std::io::stderr(), "start: {step} at {} ms", platform::now() / 1_000_000);
+    }
+}
+
 fn spawn<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     thread::Builder::new().name(format!("opr-{name}")).spawn(f).expect("the OS can start a thread")
 }
@@ -546,10 +558,12 @@ fn record_audio(
         let opened = (|| {
             if let Some(open) = microphone {
                 sources.push(Source::new(Some(open()?), open, true));
+                trace_start("microphone open");
             }
             if let Some(open) = system_audio {
                 // Optional in practice: a computer without any output device can still record.
                 let input = open().inspect_err(|e| shared.warn_as(Topic::SystemAudio, e.to_string())).ok();
+                trace_start(if input.is_some() { "system sound open" } else { "system sound failed" });
                 sources.push(Source::new(input, open, false));
             }
             let wanted = if separate { vec![None, Some(true), Some(false)] } else { vec![None] };
@@ -566,6 +580,7 @@ fn record_audio(
                     encoded: Vec::new(),
                 });
             }
+            trace_start("sound encoder open");
             Ok(())
         })();
         match opened {
@@ -765,15 +780,20 @@ fn record_video(
         }
     };
     // During the countdown the newest picture has to be kept current.
+    let mut looked = platform::now();
     while !(platform::now() >= begin && shared.devices_open.load(Relaxed)) && !shared.stop.load(Relaxed) {
         thread::sleep(Duration::from_millis(10));
         let _ = path.update(); // a failure shows again below
+        if platform::now() - mem::replace(&mut looked, platform::now()) > SECOND / 5 {
+            trace_start("picture thread held up until");
+        }
     }
     if !shared.devices_open.load(Relaxed) {
         return; // the start failed for lack of audio: no file
     }
     drop(ready); // from here on the writer reports
     *lock(&shared.timeline) = Some(Timeline::start(platform::now(), platform::uptime()));
+    trace_start("clock");
     if let Some((use_, file)) = pointer {
         video.zoom = use_.zoom.then(Zoom::default);
         video.pointer = Pointer::create(file.as_deref(), use_.source).inspect_err(|e| shared.warn(e)).ok();
@@ -828,7 +848,7 @@ fn open_and_wait(shared: &Shared, open: &OpenVideo, timeout: i64) -> Result<Box<
     let starting = lock(&shared.timeline).is_none();
     let mut failure = Error::Unsupported("the screen capture did not start".into());
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
-        match open().and_then(|path| first_picture(shared, path)) {
+        match open().inspect(|_| trace_start("screen open")).and_then(|path| first_picture(shared, path)) {
             Err(e) if !starting => {
                 failure = e;
                 thread::sleep(Duration::from_millis(500));
@@ -845,6 +865,7 @@ fn first_picture(shared: &Shared, mut path: Box<dyn VideoPath>) -> Result<Box<dy
     while platform::now() < deadline && !shared.stop.load(Relaxed) {
         if path.update()?.is_some() {
             *lock(&shared.backend) = path.name();
+            trace_start("first picture");
             return Ok(path);
         }
         thread::sleep(Duration::from_millis(2));
@@ -901,6 +922,8 @@ impl VideoLoop<'_> {
         // Time that has to pass before the next look, if that is known.
         let mut rest = Some(0);
         let poll = Duration::from_nanos((step / POLLS) as u64);
+        // What the last wait fell short of `poll`: a game beside the recorded region must not wake this at its own rate.
+        let mut owed = Duration::ZERO;
         // Nothing but the screen can change the picture, so that a still one is looked at once per frame. The
         // camera and the pointer have no signal of their own.
         let screen_only = self.camera.is_none() && self.pointer.is_none();
@@ -910,7 +933,12 @@ impl VideoLoop<'_> {
             while !shared.stop.load(Relaxed) {
                 match rest.take() {
                     Some(ns) => thread::sleep(Duration::from_nanos(ns as u64)),
-                    None if screen_only && changed.is_none() => path.wait(poll, Duration::from_nanos(step as u64)),
+                    None if screen_only && changed.is_none() => {
+                        thread::sleep(mem::take(&mut owed));
+                        let begin = std::time::Instant::now();
+                        path.wait(poll, Duration::from_nanos(step as u64));
+                        owed = poll.saturating_sub(begin.elapsed());
+                    }
                     None => thread::sleep(poll),
                 }
                 changed = merge(changed, path.update()?);
@@ -988,6 +1016,9 @@ impl VideoLoop<'_> {
                     let begin = platform::now();
                     path.encode(&layers, pts, hint, &mut sink)?;
                     let busy = platform::now() - begin;
+                    if self.last_pts < 0 {
+                        trace_start("first frame encoded");
+                    }
                     shared.dropped.fetch_add((busy / step) as u64, Relaxed);
                     rest = Some(scheduler.rest(pts) - busy).filter(|&left| left > 0);
                     scheduler.spent(spent.take());
@@ -2170,5 +2201,58 @@ mod tests {
         };
         video.run(&mut FallsBack(shared.clone(), 0)).unwrap();
         assert_eq!(*lock(&shared.backend), "cpu");
+    }
+
+    /// Told of something at every wait, as beside a game that draws without a limit, but never of a new picture.
+    struct DrawnBeside(Arc<Shared>, i64, u32);
+
+    impl VideoPath for DrawnBeside {
+        fn update(&mut self) -> Result<Option<Change>> {
+            self.2 += 1;
+            if platform::now() >= self.1 {
+                self.0.stop.store(true, Relaxed);
+            }
+            Ok(None)
+        }
+        fn wait(&mut self, _: Duration, _: Duration) {}
+        fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            "beside".into()
+        }
+    }
+
+    #[test]
+    fn drawing_beside_the_recorded_part_does_not_keep_the_recorder_busy() {
+        let shared = Arc::new(Shared::default());
+        let begin = platform::now();
+        *lock(&shared.timeline) = Some(Timeline::start(begin, platform::uptime()));
+        let (packets, _rx) = std::sync::mpsc::sync_channel(1000);
+        let mut video = VideoLoop {
+            shared: &shared,
+            camera: None,
+            packets: &packets,
+            quality: Quality::Automatic,
+            fps: 30,
+            start: 0,
+            last_pts: -1,
+            delivered: Cell::new(false),
+            camera_seen: 0,
+            camera_lost: false,
+            pointer: None,
+            zoom: None,
+        };
+        let mut path = DrawnBeside(shared.clone(), begin + SECOND / 2, 0);
+        video.run(&mut path).unwrap();
+        // Every look costs a poll, but for the first and those that follow an encoded frame, of which there are at most fps.
+        let most = (platform::now() - begin) / (SECOND / 30 / POLLS) + 30;
+        assert!(i64::from(path.2) <= most, "{} looks, {most} allowed", path.2);
     }
 }
