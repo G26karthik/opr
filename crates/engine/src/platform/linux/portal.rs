@@ -4,6 +4,7 @@
 //! handed to the encoder without a copy; shared memory stays the second choice for compositors and
 //! drivers without it.
 
+use super::desktop::{self, Sharing};
 use crate::{
     Error, Result,
     frame::{FrameView, PixelFormat, Rect},
@@ -11,12 +12,13 @@ use crate::{
     timeline::SECOND,
     video::{Change, CpuCapture, merge},
 };
-use ashpd::desktop::{
-    PersistMode, Session,
-    global_shortcuts::{GlobalShortcuts, NewShortcut},
-    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
+use ashpd::{
+    desktop::{
+        PersistMode, Session,
+        screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
+    },
+    zbus::Connection,
 };
-use futures_core::Stream;
 use pipewire::{self as pw, spa, stream::StreamState};
 use spa::{
     buffer::{
@@ -43,13 +45,11 @@ use std::{
         unix::fs::OpenOptionsExt,
     },
     path::{Path, PathBuf},
-    pin::pin,
     rc::Rc,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        mpsc::{self, RecvTimeoutError, Sender},
+        mpsc::{self, Sender},
     },
-    task::{Context, Waker},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -72,65 +72,6 @@ static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
 pub fn keep_portal_choice(path: PathBuf) {
     *TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = recall(&path);
     let _ = TOKEN_FILE.set(path);
-}
-
-/// Asks the desktop's GlobalShortcuts portal for `shortcuts`: (id, description, preferred trigger in
-/// the XDG notation, such as `CTRL+ALT+r`). The desktop may show a dialog and bind other keys or
-/// none. `bound` gets the (id, keys as the desktop describes them) pairs; then `pressed` runs on a
-/// thread of its own with the id of every press, for as long as the program runs. Fails only when
-/// that thread cannot start.
-/// shortcut: keys changed later in the desktop's settings are not reported back, so the hint shown
-/// may go stale until the next start.
-pub fn bind_shortcuts(
-    shortcuts: Vec<(String, String, Option<String>)>,
-    bound: impl FnOnce(Result<Vec<(String, String)>>) + Send + 'static,
-    pressed: impl Fn(&str) + Send + 'static,
-) -> Result<()> {
-    let mut bound = Some(bound);
-    thread::Builder::new().name("opr-shortcuts".into()).spawn(move || {
-        let outcome = pollster::block_on(listen(&shortcuts, &mut bound, &pressed));
-        if let (Err(e), Some(bound)) = (outcome, bound.take()) {
-            bound(Err(shortcut_error(e)));
-        }
-    })?;
-    Ok(())
-}
-
-async fn listen(
-    shortcuts: &[(String, String, Option<String>)],
-    bound: &mut Option<impl FnOnce(Result<Vec<(String, String)>>)>,
-    pressed: &impl Fn(&str),
-) -> ashpd::Result<()> {
-    let portal = GlobalShortcuts::new().await?;
-    // Subscribed before binding so that no press is lost in between.
-    let mut presses = pin!(portal.receive_activated().await?);
-    let session = portal.create_session(Default::default()).await?;
-    let wanted: Vec<_> = shortcuts
-        .iter()
-        .map(|(id, what, keys)| NewShortcut::new(id.as_str(), what.as_str()).preferred_trigger(keys.as_deref()))
-        .collect();
-    let response = portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
-    let keys = response.shortcuts().iter().map(|s| (s.id().to_owned(), s.trigger_description().to_owned())).collect();
-    if let Some(bound) = bound.take() {
-        bound(Ok(keys));
-    }
-    while let Some(press) = std::future::poll_fn(|cx| presses.as_mut().poll_next(cx)).await {
-        pressed(press.shortcut_id());
-    }
-    drop(session);
-    Ok(())
-}
-
-fn shortcut_error(e: ashpd::Error) -> Error {
-    match e {
-        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
-            Error::platform("Asking the desktop for global shortcuts", "the dialog was closed")
-        }
-        ashpd::Error::PortalNotFound(_) => {
-            Error::Unsupported("this desktop offers no global shortcuts to applications".into())
-        }
-        e => Error::platform("Asking the desktop for global shortcuts", e),
-    }
 }
 
 /// Whether a choice is kept, so the dialog would not show.
@@ -272,8 +213,8 @@ pub struct Capture {
     seen: u64,
     commands: Option<pw::channel::Sender<Command>>,
     thread: Option<JoinHandle<()>>,
-    /// Dropping the sender closes the session.
-    session: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+    /// None only in tests.
+    sharing: Option<Sharing>,
 }
 
 impl Capture {
@@ -291,13 +232,13 @@ impl Capture {
                 return Err(Error::Unsupported("on Wayland windows are chosen in the system dialog".into()));
             }
         };
+        let bus = desktop::connect().map_err(|e| portal_error(e.into()))?;
         let (session, node, remote) =
-            pollster::block_on(start(request.cursor, display == CHOOSE)).map_err(portal_error)?;
+            pollster::block_on(start(&bus, request.cursor, display == CHOOSE)).map_err(portal_error)?;
         let latest = Arc::new(Mutex::new(Latest::default()));
-        let (done, done_rx) = mpsc::channel();
-        let hold = {
+        let sharing = {
             let latest = latest.clone();
-            thread::Builder::new().name("opr-portal".into()).spawn(move || hold(session, &latest, &done_rx))?
+            Sharing::new(bus, session, move || latest.lock().unwrap_or_else(PoisonError::into_inner).ended = true)?
         };
         let (commands, inbox) = pw::channel::channel();
         let (ready, negotiated) = mpsc::channel();
@@ -320,7 +261,7 @@ impl Capture {
             seen: 0,
             commands: Some(commands),
             thread: Some(thread),
-            session: Some((done, hold)),
+            sharing: Some(sharing),
         })
     }
 
@@ -338,7 +279,7 @@ impl Capture {
     pub(super) fn take_dma(&mut self) -> Result<Option<DmaFrame>> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if latest.ended {
-            return Err(Error::SourceClosed);
+            return Err(self.sharing.as_ref().map_or(Error::SourceClosed, Sharing::why));
         }
         Ok(latest.dma.take())
     }
@@ -364,7 +305,7 @@ impl CpuCapture for Capture {
     fn latest(&mut self, lend: &mut dyn FnMut(FrameView)) -> Result<bool> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if latest.ended {
-            return Err(Error::SourceClosed);
+            return Err(self.sharing.as_ref().map_or(Error::SourceClosed, Sharing::why));
         }
         if latest.number == self.seen {
             return Ok(false);
@@ -407,32 +348,11 @@ impl Drop for Capture {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        if let Some((done, hold)) = self.session.take() {
-            drop(done);
-            let _ = hold.join();
-        }
     }
 }
 
-/// Keeps the portal session until `done` is dropped. "Stop sharing" on the desktop only suspends the
-/// PipeWire stream, which also happens for other reasons; the session's signal is what tells.
-fn hold(session: Session<Screencast>, latest: &Mutex<Latest>, done: &mpsc::Receiver<()>) {
-    if let Ok(closed) = pollster::block_on(session.receive_closed()) {
-        let mut closed = pin!(closed);
-        while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(Duration::from_millis(100)) {
-            if closed.as_mut().poll_next(&mut Context::from_waker(Waker::noop())).is_ready() {
-                latest.lock().unwrap_or_else(PoisonError::into_inner).ended = true;
-                return;
-            }
-        }
-    }
-    let _ = done.recv();
-    // Ends the compositor's "screen is being shared" indicator.
-    let _ = pollster::block_on(session.close());
-}
-
-async fn start(cursor: bool, ask: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd)> {
-    let portal = Screencast::new().await?;
+async fn start(bus: &Connection, cursor: bool, ask: bool) -> ashpd::Result<(Session<Screencast>, u32, OwnedFd)> {
+    let portal = Screencast::with_connection(bus.clone()).await?;
     let session = portal.create_session(Default::default()).await?;
     let modes = portal.available_cursor_modes().await.unwrap_or_default();
     let mode = if cursor && modes.contains(CursorMode::Embedded) { CursorMode::Embedded } else { CursorMode::Hidden };
@@ -1247,7 +1167,7 @@ mod tests {
             seen: 0,
             commands: None,
             thread: None,
-            session: None,
+            sharing: None,
         }
     }
 
