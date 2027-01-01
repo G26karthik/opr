@@ -8,8 +8,11 @@ use crate::{
     platform::{Source, VideoRequest},
     video::CpuCapture,
 };
-use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
-use std::{fs::File, os::unix::fs::FileExt};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fs::{MemfdFlags, ftruncate, memfd_create},
+};
+use std::{fs::File, os::unix::fs::FileExt, time::Duration};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -25,6 +28,8 @@ use x11rb::{
 };
 
 const MAX_RECTS: usize = 16;
+/// Bytes read from the shared memory at once.
+const SCRATCH: usize = 256 << 10;
 
 enum Area {
     /// A display or a region of it.
@@ -79,6 +84,8 @@ pub struct Capture {
     /// BGRA, `rect.w * 4` bytes per row.
     frame: Vec<u8>,
     scratch: Vec<u8>,
+    /// The server has damage that `damaged` has not taken yet.
+    notified: bool,
     /// Damage taken from the server by `damaged`, kept to reuse its memory.
     changed: Vec<Rect>,
     /// Changed since the last lent frame; ignored while `all` is set.
@@ -157,6 +164,7 @@ impl Capture {
             show_cursor: request.cursor,
             frame: vec![0; rect.w as usize * rect.h as usize * 4],
             scratch: Vec::new(),
+            notified: false,
             changed: Vec::new(),
             dirty: Vec::new(),
             all: true,
@@ -203,19 +211,23 @@ impl Capture {
         Ok(true)
     }
 
-    /// Takes the damage since the last call into `changed`, in picture coordinates, and empties
-    /// the event queue.
-    fn damaged(&mut self) -> Result<()> {
-        self.changed.clear();
-        let mut seen = false;
+    /// Empties the event queue, without waiting.
+    fn notice(&mut self) -> Result<()> {
         while let Some(event) = self.conn.poll_for_event().map_err(|_| Error::SourceClosed)? {
             match event {
-                Event::DamageNotify(_) => seen = true,
+                Event::DamageNotify(_) => self.notified = true,
                 Event::XfixesCursorNotify(_) => self.cursor_changed = true,
                 _ => {}
             }
         }
-        if !seen {
+        Ok(())
+    }
+
+    /// Takes the damage since the last call into `changed`, in picture coordinates.
+    fn damaged(&mut self) -> Result<()> {
+        self.changed.clear();
+        self.notice()?;
+        if !std::mem::take(&mut self.notified) {
             return Ok(());
         }
         self.conn.damage_subtract(self.damage, x11rb::NONE, self.parts).map_err(fail)?;
@@ -246,11 +258,16 @@ impl Capture {
         if w * 4 == stride {
             self.memory.read_exact_at(&mut self.frame[first..first + h * stride], 0)?;
         } else {
-            self.scratch.resize(w * h * 4, 0);
-            self.memory.read_exact_at(&mut self.scratch, 0)?;
-            for (row, line) in self.scratch.chunks_exact(w * 4).enumerate() {
-                let at = first + row * stride + area.x as usize * 4;
-                self.frame[at..at + w * 4].copy_from_slice(line);
+            // A few rows at a time: `scratch` stays in the processor's cache and never grows to a second picture.
+            let rows = (SCRATCH / (w * 4)).clamp(1, h);
+            self.scratch.resize(rows * w * 4, 0);
+            for top in (0..h).step_by(rows) {
+                let part = &mut self.scratch[..rows.min(h - top) * w * 4];
+                self.memory.read_exact_at(part, (top * w * 4) as u64)?;
+                for (row, line) in part.chunks_exact(w * 4).enumerate() {
+                    let at = first + (top + row) * stride + area.x as usize * 4;
+                    self.frame[at..at + w * 4].copy_from_slice(line);
+                }
             }
         }
         self.dirty.push(area);
@@ -352,6 +369,18 @@ impl CpuCapture for Capture {
         self.dirty.clear();
         self.all = false;
         Ok(true)
+    }
+
+    /// The server sends an event when something is drawn. It sends none for the pointer and for a window that
+    /// moves, which are looked at after `still`.
+    fn wait(&mut self, _: Duration, still: Duration) {
+        // Replies that were read meanwhile may have brought events with them, which the socket no longer shows.
+        if self.notice().is_err() || self.notified || self.cursor_changed {
+            return;
+        }
+        let _ = self.conn.flush();
+        let still = Timespec { tv_sec: still.as_secs() as i64, tv_nsec: still.subsec_nanos().into() };
+        let _ = poll(&mut [PollFd::new(self.conn.stream(), PollFlags::IN)], Some(&still));
     }
 
     fn name(&self) -> String {

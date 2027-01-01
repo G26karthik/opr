@@ -13,6 +13,7 @@ use crate::{
     soft::{SoftwarePath, camera_rect},
     video::{Change, FrameHint, Nv12Encoder, PacketSink, VideoPath, merge},
 };
+use std::time::Duration;
 
 // One value per recording, so its size costs nothing.
 #[allow(clippy::large_enum_variant)]
@@ -83,6 +84,14 @@ impl VideoPath for DmabufPath {
             })),
             Mode::Cpu(path) => path.update(),
             Mode::Gone => Ok(None),
+        }
+    }
+
+    fn wait(&mut self, poll: Duration, still: Duration) {
+        match &mut self.mode {
+            Mode::Gpu { capture, .. } => capture.wait(still),
+            Mode::Cpu(path) => path.wait(poll, still),
+            Mode::Gone => {}
         }
     }
 

@@ -168,6 +168,11 @@ impl App {
         self.ui.global::<State>()
     }
 
+    /// Pixels in a point of the main window.
+    pub fn scale(&self) -> f32 {
+        self.ui.window().scale_factor()
+    }
+
     fn start(self: &Rc<Self>) {
         self.refresh_displays();
         // Wayland: the system's dialog chooses, so the Window and Area tabs have nothing to offer.

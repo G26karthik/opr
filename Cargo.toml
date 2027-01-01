@@ -9,6 +9,12 @@ resolver = "3"
 [patch.crates-io]
 parley = { path = "vendor/parley" }
 
+# Draws SVG: camera shapes and the three pictures that Slint embeds. Not the version that Slint uses (0.49), on purpose: cargo
+# gives one version all the features that anybody asks for, and Slint asks for JPEG, GIF, WebP and text inside SVG. As two
+# versions, Slint's copy is never called and is left out by the linker. tools/check.py looks that they stay two.
+[workspace.dependencies]
+resvg = { version = "0.51", default-features = false }
+
 [workspace.package]
 version = "1.2.0"
 edition = "2024"

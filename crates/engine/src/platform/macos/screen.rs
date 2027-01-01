@@ -38,7 +38,7 @@ use objc2_screen_capture_kit::{
     SCStreamFrameInfoStatus, SCStreamOutputType, SCWindow,
 };
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -299,12 +299,15 @@ struct Slot {
     /// What changed in the frames that arrived since the last read; `whole` (or no rectangles) means everything.
     dirty: Vec<Rect>,
     whole: bool,
+    /// Told of every new picture.
+    arrived: Arc<Condvar>,
 }
 
 impl Slot {
-    /// Notes the changed rectangles of a frame that was just stored.
+    /// Notes the changed rectangles of a frame that was just stored, and wakes the reader.
     fn note(&mut self, new: &[Rect]) {
         add_damage(&mut self.dirty, &mut self.whole, new);
+        self.arrived.notify_one();
     }
 
     /// Moves what changed since the last read into `out` (empty: all of it) and starts over.
@@ -395,6 +398,13 @@ impl SckCapture {
         Ok(picture)
     }
 
+    /// Waits for a new picture, at most `still`.
+    pub(super) fn wait(&self, still: Duration) {
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let arrived = slot.arrived.clone();
+        drop(arrived.wait_timeout_while(slot, still, |s| !s.fresh));
+    }
+
     /// What the picture last returned by `surface` changed; empty means all of it.
     pub(super) fn dirty(&self) -> &[Rect] {
         &self.dirty
@@ -427,6 +437,10 @@ impl CpuCapture for SckCapture {
             dirty,
         });
         Ok(true)
+    }
+
+    fn wait(&mut self, _: Duration, still: Duration) {
+        Self::wait(self, still);
     }
 
     fn name(&self) -> String {

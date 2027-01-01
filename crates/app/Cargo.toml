@@ -20,6 +20,8 @@ slint = { version = "1.19.1", default-features = false, features = [
 global-hotkey = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Draws the logo and the icon that Slint embeds (main.rs).
+resvg = { workspace = true }
 # Videos and configuration folders of every OS.
 dirs = "7"
 # Native folder and file pickers.

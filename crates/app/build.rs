@@ -5,6 +5,14 @@ fn main() {
     )
     .unwrap();
 
+    // Slint decodes embedded pictures with a function that links every decoder it knows (JPEG among them) and SVG text.
+    // OPR embeds three: Slint's logo, light and dark, and the icon. `embedded_image` in main.rs draws those instead.
+    let generated = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("main.rs");
+    let code = std::fs::read_to_string(&generated).unwrap();
+    let theirs = "sp :: load_image_from_embedded_data (";
+    assert_eq!(code.matches(theirs).count(), 3, "Slint writes its embedded pictures differently: see embedded_image");
+    std::fs::write(&generated, code.replace(theirs, "crate :: embedded_image (")).unwrap();
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // The icon (rendered from assets/icon.svg at 16 to 256 pixels) and the manifest: per-monitor DPI,
         // UTF-8, common controls 6.
@@ -55,6 +63,10 @@ END
         for dll in ["mfplat.dll", "mf.dll", "mfreadwrite.dll"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
         }
+        // The C library is a part of Windows 10 and later (ucrtbase.dll); only the compiler's own part, which is not,
+        // stays linked in (.cargo/config.toml).
+        println!("cargo:rustc-link-arg-bins=/NODEFAULTLIB:libucrt.lib");
+        println!("cargo:rustc-link-arg-bins=/DEFAULTLIB:ucrt.lib");
     }
     println!("cargo:rerun-if-changed=assets");
 }
