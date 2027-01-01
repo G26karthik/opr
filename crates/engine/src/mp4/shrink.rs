@@ -83,7 +83,7 @@ impl Plan {
     ///
     /// Text and windows: half the size, then also fewer frames. Frames are dropped last: scrolling then moves
     /// further from frame to frame than the encoder searches, which made a scrolling screen four times larger,
-    /// not smaller (docs/research/smaller-copy.md). Halving keeps every pixel of the copy the mean of four, which
+    /// not smaller (docs/dev/research/smaller-copy.md). Halving keeps every pixel of the copy the mean of four, which
     /// motion search still follows; 2/3 does not.
     ///
     /// Smooth pictures: 2/3, then half, then a third (half where a third is under 360 rows) with fewer frames.

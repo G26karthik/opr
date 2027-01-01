@@ -88,7 +88,7 @@ pub(super) struct SoftMft {
 }
 
 /// The encoder alone uses more than half of the time between frames, which leaves too little for reading
-/// and converting the screen (19 ms of 33 at 1080p on two processors, docs/research/cpu-only.md).
+/// and converting the screen (19 ms of 33 at 1080p on two processors, docs/dev/research/cpu-only.md).
 fn is_slow(spent: Duration, frames: u32, fps: u32) -> bool {
     spent * 2 * fps > Duration::from_secs(1) * frames
 }

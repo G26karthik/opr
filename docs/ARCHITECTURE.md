@@ -1,32 +1,35 @@
+<a href="README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="media/strip-dark.svg"><img src="media/strip-light.svg" width="176" alt="All OPR documentation"></picture></a>
+
 # Architecture
 
-A modular monolith in Rust: one engine library, one desktop application, one benchmark crate.
+A modular monolith in Rust: one engine library, one desktop application, one benchmark crate. Capture, blend the camera in, encode with what the system has, write an MP4 that survives a crash.
 
-```text
-crates/engine   capture, composition, encoding, MP4; no UI
-  session.rs    threads, clock, output file; the only place that knows all parts
-  timeline.rs   host time -> media time, pauses and system sleep cut out
-  schedule.rs   when a frame is needed and at which quality (static screens cost nearly nothing)
-  camera/       shape masks, cropping, borders -> one premultiplied sprite
-  soft/         CPU-only path: NV12 canvas, dirty rectangles, sprite blending
-  audio.rs      mixer on the media timeline: gaps, drift, limiter
-  voice.rs      optional levelling of the voice at the microphone
-  mp4/          crash-tolerant hybrid MP4 writer, recovery, and cuts at any frame
-  preview.rs    the floating camera bubble; its window is in platform/
-  platform/     one module per OS, all with the same functions
-crates/app      user interface, settings
-crates/bench    deterministic workloads, quality metrics, competitor harness
-```
+**On this page:** [Layout](#layout) · [Data flow](#data-flow) · [Contracts](#contracts) (what every part may rely on) · [Decisions](#decisions) (with their evidence and what was rejected)
+
+## Layout
+
+- `crates/engine`: capture, composition, encoding, MP4; no UI
+  - `session.rs`: threads, clock, output file; the only place that knows all parts
+  - `timeline.rs`: host time to media time, pauses and system sleep cut out
+  - `schedule.rs`: when a frame is needed and at which quality (static screens cost nearly nothing)
+  - `camera/`: shape masks, cropping, borders, into one premultiplied sprite
+  - `soft/`: CPU-only path: NV12 canvas, dirty rectangles, sprite blending
+  - `audio.rs`: mixer on the media timeline: gaps, drift, limiter
+  - `voice.rs`: optional levelling of the voice at the microphone
+  - `mp4/`: crash-tolerant hybrid MP4 writer, recovery, and cuts at any frame
+  - `preview.rs`: the floating camera bubble; its window is in `platform/`
+  - `platform/`: one module per OS, all with the same functions
+- `crates/app`: user interface, settings
+- `crates/bench`: deterministic workloads, quality metrics, competitor harness
 
 ## Data flow
 
-```text
-screen --+                    (video thread)
-camera --+-> VideoPath: adopt newest picture -> blend layers -> encode --+
-                                                                         +-> bounded queue -> writer thread -> file
-mic -----+                    (audio thread, every 10 ms)                |
-system --+-> Mixer (media timeline) -> AAC/Opus -------------------------+
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/flow-dark.svg">
+    <img src="media/flow-light.svg" width="560" alt="Screen and camera go to the video thread, which adopts the newest picture, blends the layers and encodes. Microphone and system sound go to the audio thread, which every 10 ms mixes them on the media timeline and encodes AAC or Opus. Both feed one bounded queue; the writer thread writes it to the file.">
+  </picture>
+</p>
 
 ## Contracts
 
@@ -67,16 +70,79 @@ system --+-> Mixer (media timeline) -> AAC/Opus -------------------------+
 
 ## Decisions
 
-| Decision | Evidence | Rejected |
-|---|---|---|
-| Hybrid: shared engine, thin native adapters | Zero-readback path costs 18% of one core at 1080p (research/windows.md); OS codecs need no bundled libraries | GStreamer/FFmpeg/libobs: tens of MB, LGPL/GPL obligations, no gain for this feature set |
-| Windows without a hardware encoder: capture to system memory, shared CPU path (soft.rs) | Typing 42% of one core against 76%, moving camera 59% against 146% at 1080p30 | Direct3D composition on the software device (WARP) |
-| OS encoders on Windows and macOS; on Linux VA-API/NVENC, else OpenH264 and Opus loaded at run time (nothing compiled in) | Present on every system or loaded after the user agrees, licensed by the OS vendor or Cisco (research/codec-licensing.md) | x264: GPL |
-| Windows: the display adapter's hardware encoder, then another adapter's (NVENC on NVIDIA), then the processor; two quick failures leave one out for 5 minutes (video/routes.rs) | A stalled driver or a chip without an encoder no longer means two cores of software encoding (research/hw-accel-audit.md) | Running the whole GPU pipeline on the other adapter: NVIDIA's Media Foundation transform does not open there |
-| The scheduler sets the QP of every frame and caps the bitrate itself | No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality (research/compression.md); per-frame QP was exact on AMD and NVIDIA | Encoder rate control |
-| No refinement of settled pictures unless the cap had made them coarser | It saves 23% on slides but costs 10-32% on typing and documents | Always refining |
-| Variable frame rate, unchanged screens are not encoded | 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content | Constant frame rate |
-| Own hybrid MP4 writer | Crash leaves a playable file, finishing needs no remux, same on all systems | Media Foundation / AVFoundation writers: no recovery, three behaviours |
-| One sprite renderer for preview and recording | What is seen is what is recorded; GPU and CPU compositors only blend | Camera shaders per platform |
-| Slint with software renderer | 176 ms start, 6 MB private memory, works without OpenGL (research/ui.md) | egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB |
-| MIT OR Apache-2.0 for our code | All engine dependencies are permissive. Slint is used under its royalty-free licence, which requires the AboutSlint notice in every binary | GPL |
+### Shared engine, native adapters
+
+**Hybrid: shared engine, thin native adapters.**
+
+- Why: Zero-readback path costs 18% of one core at 1080p ([research note](dev/research/windows.md)); OS codecs need no bundled libraries
+- Rejected: GStreamer/FFmpeg/libobs: tens of MB, LGPL/GPL obligations, no gain for this feature set
+
+### No hardware encoder: shared CPU path
+
+**Windows without a hardware encoder: capture to system memory, shared CPU path (soft.rs).**
+
+- Why: Typing 42% of one core against 76%, moving camera 59% against 146% at 1080p30
+- Rejected: Direct3D composition on the software device (WARP)
+
+### Codecs come from the system
+
+**OS encoders on Windows and macOS; on Linux VA-API/NVENC, else OpenH264 and Opus loaded at run time (nothing compiled in).**
+
+- Why: Present on every system or loaded after the user agrees, licensed by the OS vendor or Cisco ([research note](dev/research/codec-licensing.md))
+- Rejected: x264: GPL
+
+### Which encoder is used
+
+**Windows: the display adapter's hardware encoder, then another adapter's (NVENC on NVIDIA), then the processor; two quick failures leave one out for 5 minutes (video/routes.rs).**
+
+- Why: A stalled driver or a chip without an encoder no longer means two cores of software encoding ([research note](dev/research/hw-accel-audit.md))
+- Rejected: Running the whole GPU pipeline on the other adapter: NVIDIA's Media Foundation transform does not open there
+
+### Own rate control
+
+**The scheduler sets the QP of every frame and caps the bitrate itself.**
+
+- Why: No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality ([research note](dev/research/compression.md)); per-frame QP was exact on AMD and NVIDIA
+- Rejected: Encoder rate control
+
+### No refining of settled pictures
+
+**No refinement of settled pictures unless the cap had made them coarser.**
+
+- Why: It saves 23% on slides but costs 10-32% on typing and documents
+- Rejected: Always refining
+
+### Variable frame rate
+
+**Variable frame rate, unchanged screens are not encoded.**
+
+- Why: 0.41-0.60x the bytes of constant 30 fps at equal quality, about 0.2x on static and typing content
+- Rejected: Constant frame rate
+
+### Own MP4 writer
+
+**Own hybrid MP4 writer.**
+
+- Why: Crash leaves a playable file, finishing needs no remux, same on all systems
+- Rejected: Media Foundation / AVFoundation writers: no recovery, three behaviours
+
+### One sprite renderer
+
+**One sprite renderer for preview and recording.**
+
+- Why: What is seen is what is recorded; GPU and CPU compositors only blend
+- Rejected: Camera shaders per platform
+
+### Slint, software renderer
+
+**Slint with software renderer.**
+
+- Why: 176 ms start, 6 MB private memory, works without OpenGL ([research note](dev/research/ui.md))
+- Rejected: egui/glow: 387 ms, 68 MB, fails without OpenGL; egui/wgpu: 244 MB
+
+### Licence
+
+**MIT OR Apache-2.0 for our code.**
+
+- Why: All engine dependencies are permissive. Slint is used under its royalty-free licence, which requires the AboutSlint notice in every binary
+- Rejected: GPL

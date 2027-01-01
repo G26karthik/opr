@@ -1,59 +1,57 @@
+<a href="README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="media/strip-dark.svg"><img src="media/strip-light.svg" width="176" alt="All OPR documentation"></picture></a>
+
 # Known limitations
 
-- Windows, on a second graphics chip's encoder (the display's one failed): about 190 MB more memory with NVENC, H.264 only.
-- Recordings made with NVIDIA's encoder by OPR 1.0.0 or 1.1.0 stop after a few frames in players and tools that use Cisco's OpenH264. 1.1.1 fixes
-  new recordings only. The old files are complete; FFmpeg and Windows' own decoder read them to the end.
-- Builds are unsigned. Windows and macOS show the first-launch warnings described in [INSTALL.md](INSTALL.md).
-- X11 and Wayland cannot keep OPR's own windows out of a recording. There is no floating camera bubble
-  there (the camera is still recorded where the stage shows it), and the recording toolbar goes outside the
-  recorded area, or starts minimised when the whole screen is recorded: on X11 stop with the shortcut.
-- Wayland has global shortcuts only after you turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Without them, stop by opening OPR from the dock, or end the sharing in the
-  desktop's panel: the recording is saved either way.
-- Linux: another program on your computer can interrupt OPR's connection to the desktop's services, because of a weakness in a library OPR uses (`zbus` 5.19.0,
-  RUSTSEC-2026-0724; 1.2.0 and earlier versions). A Wayland recording then ends early, and what was recorded until then is saved. Shortcuts on Wayland, keeping the screen on, and
-  screen readers stop working until you start OPR again. Nobody can read or change your recordings through it. This is what the code shows; it was not tried. A repair is being prepared for a version after 1.2.0.
-- A window is recorded alone, without the menus, dialogs and tooltips that are windows of their own (tested on X11, expected on Windows). Record the display or an area to have them. On X11 it needs the COMPOSITE extension, which every current X server has.
-- After switching a muted microphone on, the first tenth of a second (a fifth on Linux) is left out. A microphone that delivers its sound later than that (some Bluetooth headsets might; not measured) could still pass a remainder of what was said before.
-- A smaller copy for sharing (10, 25, 50 MB) can be made on Windows only.
-- Window picker: on macOS the cards show the first letter of the application in place of its icon. A window that is minimised, does not answer or refuses pictures has no picture, on X11 neither has any window without a compositing manager (current desktops have one). Wayland keeps the desktop's own dialog.
-- X11: the preview of a window that lies across two monitors shows only the part on one of them. The recording has all of it.
-- Linux records with a hardware encoder when there is one. Otherwise OPR needs the OpenH264 library: it offers to download Cisco's copy once (Settings can turn it off); without one it cannot record. Ubuntu's own `libopenh264` has an older soname, so there OPR offers Cisco's download.
-  With the software encoder, a virtual machine with four processor threads recorded 1080p
-  with a moving video at 30 frames per second. WSL2 on a loaded machine managed about 14 on a scrolling page.
-- Linux sound is Opus (system libopus; without it the recording has no sound). Tested 2026-12: Opus in MP4 decodes in Windows 11 Media Foundation (the latest run a Linux recording, 2026-12-23), in Edge, in macOS 26.7 AVFoundation (read to PCM on a CI runner with no audio device, not listened to) and in ffmpeg. Not tested: Windows 10, QuickTime or Safari playback, Firefox, VLC, mpv, phones. The published upload guides of X, LinkedIn and WhatsApp name only AAC, so those sites may not accept it (not tested: needs an account).
-- macOS asks for the permission to record the screen, and macOS 15 asks a second time at the first recording and again from time to time.
-  The builds have no Apple developer certificate, so a new version of OPR has to be allowed again.
-- Windows on ARM: the package starts and records on a hosted computer; it was never run on a real one. Windows 10 and macOS 13 and 14 were never tried. Webcam picture quality and sync with speech, webcams other than one laptop's built-in camera, high-DPI and multi-monitor setups, HDR and slow computers are listed in [USER-TESTS.md](USER-TESTS.md) as not yet verified.
-- Only one Windows laptop was benchmarked; see "Not measured" in [BENCHMARKS.md](BENCHMARKS.md).
+Each entry says what you see, then the fix or the reason.
 
-## Features new since 0.1.2
-
-These apply to features that 0.1.2 does not have (see [FEATURES.md](FEATURES.md)).
-
-- Wayland DMA-BUF capture, VA-API region quality, macOS capture without a copy and the separate camera file were never run on real hardware or a real camera.
-- Hiding the camera during a recording blanks it in the separate camera file: the file keeps running and shows black until the camera is shown again.
-- AV1 was tested on one AMD laptop only; many players, chat apps and editors cannot open AV1.
-- Click zoom works on Windows only. Instant replay and the pointer log are not available on Wayland. The echo reduction setting is Windows only, and how much echo it removes was not measured.
-- The redesigned window was checked on Windows 11 only.
-- A cut of an AV1 recording starts at the first key frame after the chosen time (5, 10 or 20 seconds apart while the picture changes, about
-  31 seconds on a still screen). The page says so before the cut and the result says where. On Linux an exact cut needs Cisco's OpenH264 to
-  decode, also where a graphics chip records; OPR offers it in Settings. Recordings that OpenH264 itself made before 1.2.0 can only be
-  cut at key frames.
-- The first picture of a cut takes about 0.2 to 1 MB at 1080p, so a short cut can be larger than its share. A cut took 0.4 to 2.4 seconds on the laptop,
-  because everything from the last key frame up to the cut is decoded. The picture ends at the chosen end, the sound up to about 43 ms (two
-  audio packets) before it, and it can begin up to 21 ms after the picture. The file holds no video or sound from before its start.
-- "Even out my voice" follows the voice within about a second. Music played into the microphone changes in volume, and room noise
-  is never turned up past -50 dB, so a quiet voice in a loud room stays quiet. It is off by default.
-- Play and Show in folder act on the first part of a recording that continues in several files.
+**On this page:** [Troubleshooting](#troubleshooting) · [All systems](#all-systems) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) · [Never tried](#never-tried)
 
 ## Troubleshooting
 
-- **Quiet words sound thin, muffled or are missing (Windows).** Many laptops send the microphone through the maker's own noise suppression before
-  any program gets the sound, and it takes quiet speech for noise. OPR records what arrives; it has no noise suppression of its own (checked: with
-  the same sound going in, words at -40 dB come out at -40 dB, and what carries speech, up to 8 kHz, changes by at most 0.5 dB). Turn the effects off in Windows:
-  Settings > System > Sound, choose the microphone, **Audio enhancements: Off**, and compare. Some makers have their own switch in their own app.
-- **The AppImage does not start.** Check that `libpipewire-0.3`, `libasound` and `fontconfig` are installed. Without FUSE, run
-  `./OPR-...AppImage --appimage-extract-and-run`.
-- **Linux: "cannot record" without a graphics-card encoder.** OPR needs OpenH264; accept the download in the app or install the system's `libopenh264` (2.6 or later).
-- **macOS refuses to open OPR.** Use **Open Anyway** in System Settings > Privacy & Security; see [INSTALL.md](INSTALL.md).
-- **Windows: "not enough memory to record".** OPR ran out of memory and says so instead of closing. In tests with a memory cap it appeared below about 116 MB; at 116 MB and above, recording worked normally (release notes of 0.1.2).
+- **Quiet words are thin or missing (Windows).**<br>Fix: Settings > System > Sound > your microphone > **Audio enhancements: Off**. The laptop's noise suppression takes quiet speech for noise; OPR adds none.
+- **The AppImage does not start.**<br>Fix: install `libpipewire-0.3`, `libasound` and `fontconfig`. Without FUSE, add `--appimage-extract-and-run`.
+- **Linux says "cannot record".**<br>Fix: accept the OpenH264 download, or install `libopenh264` 2.6 or later.
+- **macOS refuses to open OPR.**<br>Fix: System Settings > Privacy & Security > **Open Anyway** ([Install](INSTALL.md#macos-gatekeeper)).
+- **"Not enough memory to record" (Windows).**<br>OPR ran out of memory, and says so instead of closing.
+
+## All systems
+
+- **A warning at first start.**<br>The builds are unsigned. [How to pass it](INSTALL.md).
+- **Menus and tooltips are missing from a window recording.**<br>Fix: record the display or an area. (Tested on X11, expected on Windows; X11 needs the COMPOSITE extension.)
+- **The first instant after unmuting is missing.**<br>The first tenth of a second (a fifth on Linux) is left out, so nothing said before slips in. A very late microphone (some Bluetooth headsets might; not measured) could still pass some.
+- **The separate camera file turns black.**<br>That is the camera being hidden. The file keeps running.
+- **An AV1 recording will not open.**<br>Many players, chat apps and editors cannot. Fix: leave AV1 off, as it is by default. Tested on one AMD laptop only.
+- **A cut starts later than chosen.**<br>AV1, and recordings that OpenH264 made before 1.2.0, are cut at key frames ([how far apart](TESTING.md#cut-measurements)). The page says so before the cut.
+- **A short cut is larger than its share.**<br>Its first picture alone takes about 0.2 to 1 MB at 1080p ([measurements](TESTING.md#cut-measurements)).
+- **"Even out my voice" changes music too.**<br>Fix: leave it off (the default). It never raises room noise past -50 dB, so a quiet voice in a loud room stays quiet.
+- **Play opens only the first file.**<br>A recording that continues in several files: Play and Show in folder act on the first.
+- **A window has no picture in the picker.**<br>It is minimised, does not answer or refuses pictures.
+
+## Windows
+
+- **Old NVIDIA recordings stop after a few frames.**<br>Made by OPR 1.0.0 or 1.1.0, in players that use Cisco's OpenH264. Fix: play them with FFmpeg or Windows' own player; the files are complete.
+- **About 190 MB more memory.**<br>A second graphics chip's NVENC encoder has taken over from the display's (H.264 only).
+- **Echo reduction is unmeasured.**<br>Windows accepts the setting; how much echo it removes was not measured.
+
+Smaller copies, click zoom and echo reduction exist only on Windows. The redesigned window was checked on Windows 11 only.
+
+## macOS
+
+- **Asked for the screen permission again.**<br>macOS 15 asks a second time at the first recording and from time to time. A new version of OPR needs allowing again (no Apple developer certificate).
+- **The window picker shows letters, not icons.**<br>Each card has the first letter of the application instead.
+
+## Linux
+
+- **OPR's toolbar cannot hide from the recording (X11, Wayland).**<br>It goes outside the recorded area or starts minimised: on X11 stop with the shortcut. There is no floating camera bubble; the camera is still recorded.
+- **No shortcut works on Wayland.**<br>Fix: turn on the setting that asks the desktop for them (not yet run on a Wayland desktop). Or stop from the dock, or end the sharing in the panel: the recording is saved.
+- **No instant replay, pointer log or window picker on Wayland.**<br>The desktop's own dialog chooses what to share.
+- **A Wayland recording ends early.**<br>The desktop's services stopped. Nobody could tell OPR any more that you have stopped the sharing, so it ends and saves the recording; the next one needs no restart (tried with a bus of its own, not on a real desktop). In 1.2.0 and earlier another program on your computer can also cut OPR off from these services, close it or use up its memory, through weaknesses in `zbus` and `zvariant` (RUSTSEC-2026-0724, -0740, -0741); start OPR again. Your recordings cannot be read or changed this way. Seen in the code, not tried; repaired in 1.2.1.
+- **The window preview shows only part of a window (X11).**<br>It lies across two monitors; the recording has all of it. No pictures at all means no compositing manager (current desktops have one).
+- **OPR asks to download OpenH264.**<br>Needed without a hardware encoder, and for an exact cut. Ubuntu's own `libopenh264` is too old a soname, so there too it offers Cisco's copy.
+- **No sound, or a site refuses it.**<br>Sound is Opus and needs the system's libopus. Some sites name only AAC ([what was played](TESTING.md#sound-in-opus)).
+
+## Never tried
+
+- **Windows on ARM** on a real computer (it starts and records on a hosted one), **Windows 10**, **macOS 13 and 14**.
+- **Also not verified** ([the tester's checklist](USER-TESTS.md)): webcam picture quality and sync with speech, webcams other than one laptop's, high-DPI and multi-monitor setups, HDR, slow computers. Wayland DMA-BUF capture, VA-API region quality, macOS capture without a copy and the separate camera file never ran on real hardware or a real camera.
+- **Only one Windows laptop was benchmarked;** see "Not measured" in [Benchmarks](BENCHMARKS.md).

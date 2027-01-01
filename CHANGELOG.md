@@ -3,6 +3,18 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## 1.2.1 (2027-01-02)
+
+Repairs for Linux. On Windows and macOS OPR works as in 1.2.0.
+
+- Security, Linux: two libraries with known weaknesses are replaced (zbus 5.19.3 and zvariant 5.15.2; RUSTSEC-2026-0724, RUSTSEC-2026-0740,
+  RUSTSEC-2026-0741, RUSTSEC-2026-0752). Another program on the same computer could cut OPR off from the desktop's services, freeze its
+  answers to them, close it or use up its memory.
+- Linux: if that connection is lost for another reason, a Wayland recording ends, is saved and says why, and the next recording needs no
+  restart of OPR. OPR asks for its shortcuts again (three tries in about ten seconds, then it says they are gone) and, while recording, for the
+  screen to stay on. Stopping waits at most two seconds for a desktop that doesn't answer.
+- A small library that its author had withdrawn is replaced (field-offset 0.3.8).
+
 ## 1.2.0 (2026-12-28)
 
 - Cut starts at exactly the time you ask for (H.264; on Linux with Cisco's OpenH264). Before, it moved to the next key frame, on a still screen
@@ -58,7 +70,7 @@ New and better:
 
 - Windows: a video with 60 pictures a second recorded at 30 frames moves evenly; every second picture is taken.
 - Windows: the result page can save a smaller copy of at most 10, 25 or 50 MB for sharing. The recording stays as
-  it is (docs/research/smaller-copy.md). Making one takes about 200 MB of memory; fast video at 10 MB is small and coarse.
+  it is (docs/dev/research/smaller-copy.md). Making one takes about 200 MB of memory; fast video at 10 MB is small and coarse.
 - 60 frames a second: a camera picture no longer takes the place of a screen picture, pictures that Windows delivers in pairs
   are both kept, and the software encoder has a thread of its own (up to 12 MB more memory there).
 - Sound and picture: camera pictures carry the time they were taken, and all sound is written later by one value per
@@ -132,7 +144,7 @@ Planned for 0.1.4 and part of this release:
 
 ## 0.1.3 (2026-12-21)
 
-Details and measurements are in docs/PROGRESS.md and docs/BENCHMARKS.md.
+Details and measurements are in docs/dev/PROGRESS.md and docs/BENCHMARKS.md.
 
 - Recording: per-frame change information from every capture, so a still screen costs less; files are
   synced to disk every 10 seconds.

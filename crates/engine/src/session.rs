@@ -36,7 +36,7 @@ use std::{
 };
 
 /// How late screen pictures are stamped: about 20 ms after they were painted, with a hardware encoder on Windows
-/// (docs/research/frame-delivery.md). Not measured elsewhere, so nothing is assumed there.
+/// (docs/dev/research/frame-delivery.md). Not measured elsewhere, so nothing is assumed there.
 const SCREEN_LATE: i64 = if cfg!(windows) { SECOND / 50 } else { 0 };
 /// The newest picture of a 30 a second camera is on average half a frame old, beyond its delay, when it is drawn.
 const CAMERA_WAIT: i64 = SECOND / 60;
@@ -790,6 +790,10 @@ fn record_video(
         }
         if matches!(e, Error::SourceClosed) {
             break Some("The recorded window or display was closed, so the recording stopped.".to_owned());
+        }
+        if matches!(e, Error::DesktopLost) {
+            // Not opened again by itself: that could show a dialog, and sharing goes on only as long as the user can stop it.
+            break Some("The connection to the desktop was lost, so the recording stopped.".to_owned());
         }
         // Typically a graphics driver reset. The clock keeps running: audio still records.
         shared.warn(&e);

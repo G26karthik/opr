@@ -39,7 +39,7 @@ order in every round.
   **OBS default:** OBS as it is after installation, 6000 kbit/s.
 - **ffmpeg:** `ddagrab` and `h264_amf` at CQP 24, without sound.
 
-No other screen recorder was measured; see [competitors](research/competitors.md) for what they say about themselves.
+No other screen recorder was measured; see [competitors](dev/research/competitors.md) for what they say about themselves.
 
 ## File size and sharpness
 
@@ -103,7 +103,7 @@ A flash and a beep once per second for one minute, twice. Offset of the sound ag
 | OBS default | +18.8 ms | +30.7 ms | 6 to 29 ms | 6169 |
 
 This is system sound, not a microphone. Later engine-only runs of the same scene (18 December 2026) read about 6 or about
-16 ms per run, from the Windows loopback timestamps ([PROGRESS](PROGRESS.md)); those raw files are not committed.
+16 ms per run, from the Windows loopback timestamps ([PROGRESS](dev/PROGRESS.md)); those raw files are not committed.
 
 OBS stores its sound at a constant 160 kbit/s; OPR writes almost nothing while it is silent.
 
@@ -172,7 +172,7 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
 - Flash and beep +28 % on AMD: `dev` places the colour samples where H.264 expects them by default (`20939f8`, a
   correctness fix). The decoded brightness is identical; only colour differs. Unchanged with long-term references off.
 - Typing code +8 % on AMD at equal sharpness: the cost of long-term references (39.4 with them off). They are kept because
-  they cut switching between two slides by 26 % (AMD) and 56 % (NVIDIA), see [compression.md](research/compression.md) section 10.
+  they cut switching between two slides by 26 % (AMD) and 56 % (NVIDIA), see [compression.md](dev/research/compression.md) section 10.
 - At 3840x2160 (`dev` only; v0.1.2 cannot encode this size offline), AMD / software: still document 54 / 60, desktop work
   347 / 440, fast motion 7854 / 10101, camera over the screen 10215 / 10637 kbit/s. Encoder time per picture 4.7 to
   17.0 ms (AMD) and 15.4 to 19.6 ms (software, under the other program's load); at 1080p 2.3 to 6.8 and 4.9 to 7.4 ms.
@@ -184,7 +184,7 @@ drawn over the screen, not a real camera). Bit rate in kbit/s at 1920x1080, `dev
 - Since 21 December 2026 AMD keeps low-latency mode for H.264 at 30 frames per second or less up to 2880x1800, and drops
   it at 60, above that size and for AV1. Release build, 1080p, 16 busy threads on a shared machine: at 30 with it, 30
   held in 11 of 11 runs and the video engine was busy 7.2 to 9.8 % against 16.1 to 22.4 % without it; at 60 with it,
-  1 of 6 runs fell to 31.9, without it 6 of 6 held 59.7 to 60.1. Details: [windows.md](research/windows.md).
+  1 of 6 runs fell to 31.9, without it 6 of 6 held 59.7 to 60.1. Details: [windows.md](dev/research/windows.md).
 
 ## Without a graphics chip, against OBS (25 December 2026)
 
@@ -249,7 +249,7 @@ Medians, `dev` / v0.1.2:
 
 OPR 1.2.0 against OBS on a computer with a graphics chip (the laptop's figures are from before 0.1.2), Intel graphics, NVIDIA as the recording card in this comparison, 60 frames per second for the other recorders, 4K, battery use, long
 recordings of the competitors, and any recorder on macOS. On Linux there is only a check that recording keeps up:
-see [PROGRESS](PROGRESS.md).
+see [PROGRESS](dev/PROGRESS.md).
 
 ## Run it again
 
@@ -266,4 +266,4 @@ python live.py report
 ```
 
 `live.py` explains where it expects the portable OBS. The encoder comparison that led to the settings is in
-[compression.md](research/compression.md).
+[compression.md](dev/research/compression.md).

@@ -86,7 +86,7 @@ jobs:
             target: x86_64-apple-darwin
             arch: x64
             kind: macos
-          - os: ubuntu-24.04 # built against 24.04 headers, linked for glibc 2.35 by zigbuild (docs/research/linux-glibc.md)
+          - os: ubuntu-24.04 # built against 24.04 headers, linked for glibc 2.35 by zigbuild (docs/dev/research/linux-glibc.md)
             target: x86_64-unknown-linux-gnu
             arch: x86_64
             kind: linux
@@ -110,8 +110,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev libpipewire-0.3-dev libspa-0.2-dev libfontconfig1-dev libasound2-dev
           # The ARM image can carry a half-installed copy of our toolchain, which rustup fails to repair
-          # ("detected conflict: bin/cargo-clippy"); the build then installs it afresh.
-          rm -rf "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"-*
+          # ("detected conflict: bin/cargo-clippy"); the build then installs it afresh. rustup removes it itself: the
+          # image of December 2026 does not keep it where a guess at its folder looks.
+          rustup show home
+          rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
       - name: Linux toolchain (zig, for the glibc 2.35 floor)
         if: matrix.kind == 'linux'
         run: pip install --user ziglang==0.17.1 cargo-zigbuild==0.25.0
