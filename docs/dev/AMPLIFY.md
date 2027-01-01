@@ -1,6 +1,8 @@
 # The website on AWS Amplify Hosting
 
 Nothing here has been run against AWS. The repository holds what Amplify needs; the steps below are for the owner.
+Tried on one Windows computer on 1 January 2027: the command of `amplify.yml` with Amplify's variables set, and the pages and both films in Chrome behind a local server that sends
+the headers of `customHttp.yml`, without a Content-Security-Policy error. Not tried: Amplify's own build image and how it applies the rules.
 GitHub Pages (`sh site/publish.sh`) stays as it is, as the fallback.
 
 ## Decide first: which Amplify
@@ -22,13 +24,13 @@ whether a new account can still create a Hosting app was not confirmed. The cons
 
 ## Cost, Amplify Hosting
 
-A visit that plays no film is under 1 MB; playing both adds 2 to 3 MB. The programs' downloads stay on GitHub.
+A visit to the home page that plays no film is about 0.6 MB. Its film adds 1.4 MB (AV1) or 1.5 MB (H.264), the one on the compare page as much again. The programs' downloads stay on GitHub.
 
-| Visits a month | Served, if 1 in 4 plays both films | Cost at $0.15/GB, no free tier |
+| Visits a month | Served, if 1 in 4 plays the film | Cost at $0.15/GB, no free tier |
 |---|---|---|
-| 1,000 | about 1.6 GB | about $0.25 |
-| 10,000 | about 16 GB | about $2.40 |
-| 100,000 (a front page) | about 160 GB | about $24 |
+| 1,000 | about 1 GB | about $0.15 |
+| 10,000 | about 10 GB | about $1.50 |
+| 100,000 (a front page) | about 100 GB | about $15 |
 
 Builds take under a minute: cents a month.
 
@@ -48,7 +50,7 @@ domain back at GitHub Pages.
 6. **Hosting → Rewrites and redirects**: delete any rule that sends everything to `/index.html`, and add
    `[{"source": "/<*>", "status": "404", "target": "/404.html"}]`.
 7. Check: `/`, `/compare/`, `/privacy/`, `/extension/privacy/` (the browser stores link there), an address that does not exist,
-   both films, and the browser console for Content-Security-Policy errors.
+   the film on `/` and the one on `/compare/`, and the browser console for Content-Security-Policy errors.
 
 ## The address the pages call their own
 
@@ -80,5 +82,5 @@ If Amplify itself is the problem, move the DNS record back to GitHub Pages.
 
 - GitHub does not answer the release query (no token, 60 an hour for each address): the build fails on purpose and the last good
   deployment stays. Redeploy later.
-- `python3` is expected on Amplify's build image; if the first build says otherwise, that is the first thing to fix.
+- `python3`, 3.9 or newer, is expected on Amplify's build image; if the first build says otherwise, that is the first thing to fix.
 - A release reaches the website only when Amplify builds again: redeploy after publishing one, and refresh `site/release.json`.

@@ -105,6 +105,9 @@ td b { font-weight: 700; }
 .three { list-style: none; padding: 0; margin: clamp(32px, 4vw, 56px) 0 28px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; font-size: 20px; line-height: 1.45; }
 .three li { border-top: 2px solid #f2ecdf55; padding-top: 14px; } .three b { display: block; font-size: 24px; line-height: 1.25; }
 
+.proof { padding-top: 0; } .proof h2 { font-size: clamp(40px, 5vw, 72px); } .proof .three li { border-color: var(--ink); } .proof .quiet { max-width: 78ch; }
+.proof .n { margin-bottom: 14px; font-stretch: 75%; font-size: clamp(76px, 9vw, 132px); line-height: .9; letter-spacing: -.03em; white-space: nowrap; } .proof .n small { font-size: .36em; letter-spacing: 0; }
+
 .files { list-style: none; padding: 0; margin: 36px 0 28px; max-width: 900px; border-bottom: 2px solid var(--line); }
 .files li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 24px; align-items: center; border-top: 2px solid var(--line); padding: 14px 0; }
 .files li:hover b { color: var(--red); }

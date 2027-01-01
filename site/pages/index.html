@@ -13,18 +13,19 @@ description: Record your screen, voice and camera into an MP4 on your own comput
 <div class="shot"><figure class="frame"><video class="clip hero-clip" muted loop playsinline preload="none" poster="{{root}}img/hero.jpg" src="{{root}}video/hero.mp4" width="1280" height="800" aria-label="A window being recorded: code on the left, a sunrise it draws on the right, a camera picture of a person in the corner, and OPR's recording bar with its timer and stop button"></video></figure><button class="still" type="button" aria-pressed="false" hidden>Pause the clips</button></div>
 </div>
 
-<section class="ink short" aria-labelledby="short">
-<h2 id="short">"How do I do that?"</h2>
-<p class="lede">Type eight steps, or press Record, do it once and send the file.</p>
+<section class="ink short" id="film" aria-labelledby="short">
+<h2 id="short">"Help, everything is upside down."</h2>
+<p class="lede">You can type the answer. It takes this friend thirty-nine messages. Or press Record, do it once and send the file.</p>
 <div class="frame film">
-<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/show-it.jpg" aria-label="Don't type it. Show it: a half-minute film">
-<source src="{{root}}video/opr-show-it.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
-<source src="{{root}}video/opr-show-it.mp4" type="video/mp4">
+<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/wall-of-text.jpg" aria-label="Don't type it. Show it: the OPR film, 42 seconds">
+<source src="{{root}}video/opr-wall-of-text.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
+<source src="{{root}}video/opr-wall-of-text.mp4" type="video/mp4">
 </video>
-<button class="play" type="button" aria-label="Watch the half-minute film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+<button class="play" type="button" aria-label="Watch the film, 42 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
 </div>
 <details><summary>What the film shows</summary>
-<p>Dad asks how to put music on some photos. A long typed answer is given up: "Wait. Let me show you." A recording shows the music being dragged onto the photos, with a camera picture in the corner. It is stopped and sent, and the film ends on the words: Don't type it. Show it. The people and windows are invented.</p></details>
+<p>A friend's screen is upside down, so they stand on their head to read it and ask for help. You type: right-click, then Display, scroll down, no wait, that's up for you. Every message lands as a brick, and soon there is a wall between you. Then you open OPR, press Record, show the clicks, and stop. The file goes straight through the wall. The friend watches it, presses Flip, and lands back on their feet. It ends on the words: Don't type it. Show it. There is music, and the two speak only in sounds.</p>
+<p>The people and their screens are invented. OPR's window and recording bar are drawn after the real ones.</p></details>
 </section>
 
 <section class="do" aria-labelledby="how">
@@ -39,10 +40,20 @@ description: Record your screen, voice and camera into an MP4 on your own comput
 <video class="clip" muted loop playsinline preload="none" poster="{{root}}img/camera.jpg" src="{{root}}video/camera.mp4" width="660" height="820" aria-label="A camera picture appears in the preview, is dragged into the corner and changes from a circle to a square and back"></video>
 </li>
 <li>
-<div><h3>Cut to the frame.</h3><p>Drag two handles and the fumbling at the start is gone. Every picture after the first stays bit for bit as recorded, and so does your original.</p></div>
+<div><h3>Cut the fumbling.</h3><p>Drag two handles and the start and the end are gone. Nothing is compressed a second time, so the cut looks exactly like the recording, and the original stays.</p></div>
 <video class="clip" muted loop playsinline preload="none" poster="{{root}}img/cut.jpg" src="{{root}}video/cut.mp4" width="660" height="820" aria-label="Two handles are dragged along a finished recording; the picture shows where each one stands"></video>
 </li>
 </ol>
+</section>
+
+<section class="proof" aria-labelledby="light">
+<h2 id="light">Small, and out of your way.</h2>
+<ul class="three">
+<li><b class="n">{{win_mb}} <small>MB</small></b>to download on Windows, 9.4&nbsp;MB once unzipped. {{mac_mb}}&nbsp;MB for a Mac with Apple silicon, {{appimage_mb}}&nbsp;MB as a Linux AppImage.</li>
+<li><b class="n">4–7<small>%</small></b>of one processor thread while it records the screen at 1080p and 30 frames a second, with the graphics chip's encoder.</li>
+<li><b class="n">30 <small>MB</small></b>for an hour of typing code with nobody speaking. A still screen costs next to nothing; talking all hour adds 43 to 58&nbsp;MB.</li>
+</ul>
+<p class="quiet">The second and third number come from one Windows laptop on 13 December 2026, with a build before 0.1.2; the hour is worked out from 15-second runs. <a href="{{root}}compare/">How that compares with OBS Studio, Loom and others</a>, and <a href="{{docs}}/BENCHMARKS.md">every result, also where OPR loses</a>.</p>
 </section>
 
 <section class="ink own" aria-labelledby="own">
@@ -78,48 +89,4 @@ description: Record your screen, voice and camera into an MP4 on your own comput
 <details data-os="appimage"><summary>Linux</summary><p>Run <code>chmod +x OPR-*.AppImage</code> and start it. It needs PipeWire, ALSA, fontconfig and glibc 2.35, which Ubuntu 22.04, Debian 12, Fedora 36 and anything newer have.</p></details>
 </div>
 <p>Something else? <a href="{{root}}help/">Help and troubleshooting</a>.</p>
-</section>
-
-<section class="ink sizes" aria-labelledby="sizes">
-<h2 id="sizes">Screen recorders got heavy.</h2>
-<p class="lede">OPR didn't. It uses the video encoder your system or graphics chip already has, and draws its own window, with no browser inside.</p>
-<ul class="bars" aria-label="Size of the Windows download in megabytes">
-<li style="--mb:335"><span class="who">Camtasia</span><span class="bar" aria-hidden="true"><i></i></span><b>335 <small>MB</small></b></li>
-<li style="--mb:194"><span class="who">OBS Studio</span><span class="bar" aria-hidden="true"><i></i></span><b>194 <small>MB</small></b></li>
-<li style="--mb:168"><span class="who">ShareX</span><span class="bar" aria-hidden="true"><i></i></span><b>168 <small>MB</small></b></li>
-<li style="--mb:148"><span class="who">Cap</span><span class="bar" aria-hidden="true"><i></i></span><b>148 <small>MB</small></b></li>
-<li style="--mb:142"><span class="who">Loom</span><span class="bar" aria-hidden="true"><i></i></span><b>142 <small>MB</small></b></li>
-<li style="--mb:63.4"><span class="who">Bandicam</span><span class="bar" aria-hidden="true"><i></i></span><b>63.4 <small>MB</small></b></li>
-<li class="us" style="--mb:4.1"><span class="who">OPR</span><span class="bar" aria-hidden="true"><i></i></span><b>{{win_mb}} <small>MB</small></b></li>
-</ul>
-<p class="note">Windows downloads, drawn to scale, from each maker's own release files, <a href="{{root}}compare/#sizes">read on 25 December 2026</a>.</p>
-</section>
-
-<section class="ink showing" aria-labelledby="watch">
-<h2 id="watch">Watch it work</h2>
-<div class="frame film">
-<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/film.jpg" aria-label="The OPR film">
-<source src="{{root}}video/opr-film.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
-<source src="{{root}}video/opr-film.mp4" type="video/mp4">
-</video>
-<button class="play" type="button" aria-label="Watch the film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
-</div>
-<details><summary>What the film shows</summary>
-<p>The download sizes of other recorders, down to Bandicam's 63.4&nbsp;MB, then OPR's 4&nbsp;MB. One window picked out of several. A camera picture moved into a corner. A recording of a few lines of code. Processor use: OPR 4 to 7&nbsp;% of one thread, OBS Studio as installed 17 to 22&nbsp;%. One hour of typing code with nobody speaking, calculated from measured rates: 30&nbsp;MB from OPR, 2,705&nbsp;MB from OBS Studio as installed (tuned to constant quality, OBS needs about 71&nbsp;MB). A cut at the exact frame. The file stays on your computer: no account, no upload, no watermark.</p>
-<p>The interface in the film is OPR's own, drawn by its test program. The windows and the person are invented.</p></details>
-</section>
-
-<section class="ink hour" aria-labelledby="hour">
-<h2 id="hour">One hour of typing code, nobody talking</h2>
-<div class="row">
-<p class="num"><b>2,705 <small>MB</small></b> OBS Studio, as installed</p>
-<div class="weigh" aria-hidden="true">{{hour}}</div>
-</div>
-<div class="row us">
-<p class="num"><b>30 <small>MB</small></b> OPR</p>
-<div class="weigh" aria-hidden="true"><i></i></div>
-</div>
-<p class="key">One square is 30&nbsp;MB.</p>
-<p class="tuned">Tune OBS to constant quality and the same hour takes about <b>71&nbsp;MB</b>. OPR still takes <b>30</b>.</p>
-<p class="fine">Calculated from measured rates: 15-second runs at 1080p and 30 frames a second. As installed, OBS also looked sharper. Talking all hour adds 43 to 58&nbsp;MB to OPR's file. <a href="{{docs}}/BENCHMARKS.md">Method and results.</a></p>
 </section>
