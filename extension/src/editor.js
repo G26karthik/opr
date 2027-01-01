@@ -12,7 +12,7 @@ onmessage = async ({ data: { id, to, find, spans, stop: halt, ...options } }) =>
     const read = async name => (await root.getFileHandle(name + '.mp4')).getFile();
     const write = async name => (await root.getFileHandle(name + '.mp4', { create: true })).createSyncAccessHandle();
     const t = performance.now(), done = made => postMessage({ made: { ...made, ms: performance.now() - t } });
-    if (find) return done({ cuts: await waiting(await read(id), { onProgress, stopped }) });
+    if (find) return done({ cuts: await waiting(await read(id), { ...options, onProgress, stopped }) });
     let file = await read(id), made;
     if (spans?.length === 1) [[options.start, options.end]] = spans;
     else if (spans) {

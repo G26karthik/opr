@@ -17,6 +17,7 @@ recorder.js             hidden document: screen, microphone, camera; keeps the s
 worker.js               one recording: pictures and sound in, a file in private storage out, complete every second
 editor.js               exact cuts and copies that fit a size
 lib/spans               what is left when parts are cut out, and where the pauses are
+lib/onpage              runs in the recorded page: rings at clicks, drawn lines, blurred parts
 welcome.html            opened once: three steps and a box to practise on
 lib/mp4 encoder sound audio scheduler compose timeline fit remake spans library insert places upload hear
 share/                  optional server for own links: one Cloudflare Worker over one bucket
@@ -31,7 +32,8 @@ Rules that came from faults seen in running code:
 - Whatever reads pictures gives the others a turn after each one. An order of the user counts from the press.
 - A recording with a camera begins with its first picture.
 - What is cut out, at the ends or in the middle, is not in the file that is sent, picture or sound.
-- A pause is cut only where nothing is heard and no picture changes, and the user sees it before sending.
+- A pause is cut only where nothing is heard and no picture changes outside the camera's bubble, and the user sees it before sending.
+- Draw, blur and rings work only on the page on which OPR's button was clicked; nothing of it is read, stored or sent.
 - Every source is placed on one clock; holes in the sound become silence.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
 - A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
@@ -48,6 +50,7 @@ npm run browser                   the cases that lose recordings elsewhere, in a
 node test/panel.mjs               the panel in Chrome's side panel, with pictures in test/out
 node test/remake.mjs scroll 24    exact cuts and size targets, checked picture by picture
 node test/edits.mjs               start over, parts cut out of the middle, pauses
+node test/onpage.mjs              rings, lines and blur on the recorded page
 node test/bench.mjs               against the recorder settings of others: size, quality, sound, processor, memory
 node test/insert.mjs              every way in which a page may take a file
 node test/apps.mjs gitlab         a real product in Docker; meant for hosted machines

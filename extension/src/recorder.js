@@ -16,7 +16,7 @@ function set(change) {
   const before = state.phase;
   state = { ...state, ...change };
   say('panel', { type: 'state', state });
-  if (state.phase !== before || 'left' in change) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, id: state.take?.id }).catch(() => {});
+  if (state.phase !== before || 'left' in change) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, id: state.take?.id, surface: state.surface }).catch(() => {});
 }
 
 function newWorker() {
@@ -147,7 +147,8 @@ const orders = {
     set({ phase: again ? 'countdown' : 'choosing', left: 0, seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, missing: null, log: [], info: null });
     const mine = ++run;
     try {
-      const screen = only ? null : again ? display : await openScreen().catch(e => { throw e.name === 'NotAllowedError' ? null : e; });
+      // A press on Cancel needs no words; a refusal of the computer (a Mac that has not allowed the browser) does.
+      const screen = only ? null : again ? display : await openScreen().catch(e => { throw e.name !== 'NotAllowedError' ? e : /system/i.test(e.message) ? new Error('This computer does not let the browser record the screen. Allow it in the system settings, then start the browser again.') : null; });
       display = screen;
       if (screen && !again) streams.push(screen);
       // A device that has gone meanwhile is opened anew.

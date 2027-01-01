@@ -16,5 +16,7 @@ Things that cannot be tested without you: a real camera and microphone, the whol
 
 If a page does not take the recording, OPR asks you to press the page's own attach button: does that work? If it asks which text box you mean, is it clear what to do?
 
+9. **Draw and blur (2 min).** On a page with something private: click OPR, *Blur parts of this page*, click it, press Esc. Record the tab, click around, press *Draw* and circle something. Is the blurred part unreadable all the way through, also after scrolling?
+
 **Report** for each step: *worked*, or what you saw instead (a picture of the panel is enough). For steps 2 and 3 also length and size of the file.
 **Remove** it afterwards on `chrome://extensions`; that deletes its recordings too.

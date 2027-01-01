@@ -4,7 +4,7 @@ import { Mp4Writer, aacEntry, lengthOf, readMp4, samplesOf, videoEntry, decoderC
 import { StreamClock, Timeline, clockOffset } from '../src/lib/timeline.js';
 import { LAYOUT, crop, glide, place } from '../src/lib/compose.js';
 import { Mixer, Resampler, Silence, limit } from '../src/lib/audio.js';
-import { between, kept, total, waits } from '../src/lib/spans.js';
+import { between, kept, silence, total, waits } from '../src/lib/spans.js';
 import { LOOKS, Scheduler } from '../src/lib/scheduler.js';
 import { parameterSets } from '../src/lib/encoder.js';
 import { BASE, READABLE, Rate, coarser, detail, fitting, keep, plan, quietPackets } from '../src/lib/fit.js';
@@ -405,4 +405,15 @@ test('a pause is quiet and still for some seconds', () => {
   assert.deepEqual(waits([[0, 3], [6, 20]], [[1, 12]]), [[6.7, 11.5]]); // 2 s of quiet are not enough
   assert.deepEqual(waits(null, [[0, 2.9], [4, 8]]), [[4.7, 7.5]]); // no sound at all: the picture alone
   assert.deepEqual(waits([], [[0, 10]]), []);
+});
+
+test('a hissing microphone still has pauses, and soft speech is not one', () => {
+  const heard = (speech, hiss) => [...Array(60).fill(speech), ...Array(30).fill(hiss), ...Array(10).fill(speech / 5)];
+  // A quiet room: 30 dB under the speech, as before.
+  assert.ok(silence(heard(0.17, 0.0005)) > 0.0005 && silence(heard(0.17, 0.0005)) < 0.007);
+  // Hiss above that mark is still silence; a fifth of the speech is not.
+  for (const [speech, hiss] of [[0.17, 0.008], [0.034, 0.003]]) {
+    const most = silence(heard(speech, hiss));
+    assert.ok(most > hiss && most < speech / 5, String([speech, hiss, most]));
+  }
 });

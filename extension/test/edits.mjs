@@ -11,11 +11,11 @@ const check = (what, ok, seen) => { if (!ok) failed++; console.log((ok ? 'ok   '
 try {
   const p = await panel(b);
   const edit = (id, options) => p.page.run(`const w = new Worker('editor.js', { type: 'module' }); w.postMessage(${JSON.stringify({ id, to: 'edit', ...options })}); const r = await new Promise(r => { w.onmessage = e => { if (!('share' in e.data)) r(e.data); }; w.onerror = e => r({ error: e.message }); }); w.terminate(); return r;`);
-  const record = async (scene, seconds, during) => {
+  const record = async (scene, seconds, during, wanted) => {
     const page = await b.open(s.url + '/scene.html?s=' + scene);
     await sleep(2000);
     await page.send('Page.bringToFront');
-    await p.say('start', { countdown: 0 });
+    await p.say('start', { countdown: 0, ...wanted });
     await p.until('recording', 60000);
     await during?.();
     await sleep(seconds * 1000);
@@ -71,6 +71,10 @@ try {
   check('pauses are found', cuts.length >= 2 && total(cuts) > 4, { cuts, seconds: quiet.seconds, ms: Math.round(found.made.ms), moving: moving.length });
   const short = await edit(quiet.id, { spans: kept(0, quiet.seconds, cuts) });
   check('and cut out', !short.error && Math.abs(short.made.seconds - (quiet.seconds - total(cuts))) < 0.1, short.made ?? short);
+  // The same with a camera in the corner: what moves there is no reason to keep a wait.
+  const faced = await record('scroll&tone=0&still=1', 16, null, { camera: 'default', layout: { x: 0.89, y: 0.81, size: 0.26 } });
+  const blind = await edit(faced.id, { find: true }), masked = await edit(faced.id, { find: true, covered: faced.covered });
+  check('pauses are found beside a moving camera', faced.covered?.length && total(masked.made?.cuts ?? []) > 4 && total(blind.made?.cuts ?? []) < 1, { covered: faced.covered, masked: masked.made?.cuts, blind: blind.made?.cuts });
   // A screen on which something happens every second, with sound: nothing to cut.
   const busy = await edit(take.id, { find: true });
   check('no pause where there is none', busy.made?.cuts.length === 0, busy.made ?? busy);

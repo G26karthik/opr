@@ -129,7 +129,7 @@ export function result(take, why) {
   async function findPauses() {
     progress.hidden = false;
     progress.value = 0;
-    const { cuts: found } = await edit({ id: take.id, find: true }, share => { progress.value = share; }).finally(() => { progress.hidden = true; });
+    const { cuts: found } = await edit({ id: take.id, find: true, covered: take.covered }, share => { progress.value = share; }).finally(() => { progress.hidden = true; });
     const fresh = found.filter(([a, b]) => b > range.start && a < range.end && !cuts.some(([c, d]) => c < b && d > a));
     if (!fresh.length) return tell('No pauses found: something is heard or moves all the time');
     const before = seconds(), was = cuts;
@@ -296,6 +296,7 @@ export function result(take, why) {
   return {
     root: [el('div', {}, name, el('div.row', {}, facts, el('button.pill.icon', { 'aria-label': 'All recordings', title: 'All recordings', onclick: () => show('list') }, icon('list'))), places), stage,
       el('div.row', {}, play, el('div.grow', {}, trim, hint)), el('div.cuts', {}, addCut, pauses, undo), chosen.field, note, progress, send, title, whither, el('div.actions', {}, save, link, bin), el('button.pill.wide', { onclick: () => show('home') }, 'New recording')],
+    first: play,
     page(p) { send.lastChild.textContent = p?.host ? 'Put into ' + p.name : 'Put into a page'; chosen.name(); drawWhere(); busy(working); },
     link({ id, url, error }) {
       if (id !== take.id) return;

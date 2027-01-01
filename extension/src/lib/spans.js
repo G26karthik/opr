@@ -28,6 +28,15 @@ export function between(spans, from, to) {
   return out;
 }
 
+/**
+ * The loudness below which a packet counts as silence: 30 dB under the speech, or, where the microphone hisses, twice the hiss (the quietest twentieth),
+ * as long as that stays 18 dB under the speech.
+ */
+export function silence(levels) {
+  const sorted = [...levels].sort((a, b) => a - b), at = share => sorted[Math.floor(sorted.length * share)] ?? 0, loud = at(0.95);
+  return Math.max(0.002, Math.min(0.01, loud / 30), Math.min(loud / 8, at(0.05) * 2));
+}
+
 /** Where nothing was heard (`quiet`) and nothing moved (`still`) for `least` seconds, less a moment at both ends. Null means no sound at all. */
 export function waits(quiet, still, least = 3, lead = 0.7, tail = 0.5) {
   const out = [];

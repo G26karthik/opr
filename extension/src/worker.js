@@ -41,6 +41,7 @@ class Recording {
   patience = NO_PICTURE;
   lastTs = -1;
   stats = { pictures: 0, skipped: 0, trouble: [] };
+  covered = new Set(); // where the camera's bubble has stood
 
   constructor(options) { Object.assign(this, options); }
 
@@ -161,6 +162,7 @@ class Recording {
     if (!hint) return;
     const shot = this.timeline.at(this.asked ?? (this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time));
     const newCamera = this.fresh.camera;
+    if (box && this.layout.mode === 'bubble' && !this.moving && this.covered.size < 200) this.covered.add([box.x / this.w, box.y / this.h, box.w / this.w, box.h / this.h].map(v => v.toFixed(3)).join());
     this.asked = null;
     this.fresh.screen = this.fresh.camera = this.force = false;
     this.fresh.layout = !!this.moving; // goes on until the camera has arrived
@@ -308,7 +310,7 @@ class Recording {
     const link = this.upload?.finish(this.writer.pos).then(({ url }) => ({ url }), e => ({ error: String(e.message ?? e) }));
     this.file.close();
     const { pictures, trouble } = this.stats;
-    postMessage({ type: 'done', id: this.id, bytes: this.writer.pos, seconds: length / 1e6, w: this.w, h: this.h, pictures, trouble, lost: this.encoder.lost, encoder: this.encoder.kind, delay: this.delay.screen + performance.timeOrigin * 1000,
+    postMessage({ type: 'done', id: this.id, bytes: this.writer.pos, seconds: length / 1e6, w: this.w, h: this.h, pictures, trouble, lost: this.encoder.lost, encoder: this.encoder.kind, covered: [...this.covered].map(b => b.split(',').map(Number)), delay: this.delay.screen + performance.timeOrigin * 1000,
       savedMs: (now() - this.stopping) / 1000 });
     if (link) postMessage({ type: 'shared', id: this.id, ...await link, sharedMs: (now() - this.stopping) / 1000 });
   }

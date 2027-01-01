@@ -3,7 +3,7 @@ import { Mp4Writer, decoderConfig, readMp4, samplesOf, videoEntry } from './mp4.
 import { SILENT } from './audio.js';
 import { encoders, rateFor } from './encoder.js';
 import { BASE, COARSE, HALVES, READABLE, Rate, SMOOTH, coarser, detail, fitting, keep, plan, quietPackets } from './fit.js';
-import { waits } from './spans.js';
+import { silence, waits } from './spans.js';
 
 const CUT_QP = 21; // the few pictures between a cut and the next key frame are encoded again, a little finer than they were
 
@@ -98,13 +98,16 @@ async function hush(source) {
 const EYE = [480, 270]; // pictures are compared at this size
 const MOVED = 24; // more pixels than this have changed: a typed word, a pointer. A blinking text cursor is less.
 
-/** Where nothing is said and nothing moves, as parts that could be cut out. */
-export async function waiting(file, { onProgress = () => {}, stopped = () => false } = {}) {
+/**
+ * Where nothing is said and nothing moves, as parts that could be cut out. `covered`: where the camera's bubble was, as [x, y, width, height] in shares
+ * of the picture; a face that moves there is not something that happens.
+ */
+export async function waiting(file, { covered = [], onProgress = () => {}, stopped = () => false } = {}) {
   const source = await open(file), { v, a, all, packets } = source;
   const levels = await loudness(source);
   let quiet = null;
   if (levels) {
-    const loud = [...levels].sort((x, y) => x - y)[Math.floor(levels.length * 0.95)], most = Math.max(0.002, Math.min(0.01, loud / 30));
+    const most = silence(levels);
     const time = i => (i * a.frame - a.skip) / a.scale;
     quiet = [];
     for (let i = 0, from = null; i <= packets.length; i++) {
@@ -118,6 +121,7 @@ export async function waiting(file, { onProgress = () => {}, stopped = () => fal
   await decode(source, 0, all.length - 1, reader(file), (frame, s, i) => {
     if (stopped()) throw new DOMException('stopped', 'AbortError');
     eye.drawImage(frame, 0, 0, ...EYE);
+    for (const [x, y, w, h] of covered) eye.fillRect(x * EYE[0] - 2, y * EYE[1] - 2, w * EYE[0] + 4, h * EYE[1] + 4); // black, the canvas's first colour
     const now = eye.getImageData(0, 0, ...EYE).data;
     let moved = !seen;
     for (let k = 1, n = 0; !moved && k < now.length; k += 4) if (Math.abs(now[k] - seen[k]) > 32) moved = ++n > MOVED;

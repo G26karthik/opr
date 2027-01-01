@@ -13,7 +13,7 @@ import { result } from './result.js';
 navigator.locks.request('panel', { mode: 'shared' }, () => new Promise(() => {}));
 
 const app = document.getElementById('app'), side = location.search === '?side';
-const DEFAULTS = { source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, uploadLive: false };
+const DEFAULTS = { rings: true, source: 'browser', micOn: false, mic: 'default', cameraOn: false, camera: 'default', layout: LAYOUT, target: 'auto', countdown: 3, look: 'auto', fps: 30, cleanVoice: true, server: null, uploadLive: false };
 export const options = { ...DEFAULTS, ...(await chrome.storage.local.get('options')).options };
 options.layout = { ...LAYOUT, ...options.layout, mode: 'bubble' };
 export const keep = change => { Object.assign(options, change); chrome.storage.local.set({ options }); };
@@ -38,14 +38,32 @@ export const target = () => options.target === 'auto' ? page?.limit ?? LIMITS[0]
 
 export function show(name, ...args) {
   screen?.leave?.();
-  // A screen that is drawn again keeps the keyboard where it was.
-  const at = view === name && document.activeElement?.dataset.key;
+  // A screen that is drawn again keeps the keyboard where it was. Another screen takes it along, so that the keyboard and a screen reader are not left nowhere.
+  const at = view === name && document.activeElement?.dataset.key, moved = screen && view !== name;
   view = name;
   screen = SCREENS[name](...args);
   app.replaceChildren(...[screen.root].flat());
   if (at) app.querySelector(`[data-key="${at}"]`)?.focus({ focusVisible: false });
+  else if (moved) screen.first?.focus({ focusVisible: false });
   screen.page?.(page);
   screen.update?.(state);
+}
+
+/** Draw and blur on the page beside the panel. The state is what the page confirmed last. */
+let drawing = null, blurred = 0;
+// While recording it is the page on which Record was pressed, whichever is beside the panel: only that one OPR may reach without stopping.
+const onPage = (mode, more) => chrome.runtime.sendMessage({ to: 'background', type: 'onpage', mode, tab: state.phase === 'idle' || state.phase === 'done' ? page?.id : undefined, ...more });
+function pageTools(...modes) {
+  const note = el('p.soft.small'), all = modes.map(([mode, text]) => el('button.pill', { 'data-key': 'page-' + mode, onclick: () => onPage(drawing === mode ? null : mode) }, text));
+  const clear = el('button.pill', { onclick: () => onPage(null, { clear: true }) }, 'Show it all again');
+  const root = el('div', {}, el('div.cuts', {}, ...all, clear), note);
+  const draw = () => {
+    all.forEach((b, i) => b.setAttribute('aria-pressed', String(drawing === modes[i][0])));
+    clear.hidden = !blurred;
+    note.textContent = drawing === 'blur' ? 'Click what should be blurred in the page, again to show it. Esc when done. Look that it stays blurred.' : drawing === 'draw' ? 'Draw in the page; the lines fade by themselves. Esc when done.' : '';
+  };
+  draw();
+  return { root, draw };
 }
 
 const head = (title, ...right) => el('div.row', {}, el('h1.grow', {}, title), ...right);
@@ -194,12 +212,15 @@ const SCREENS = {
       else recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
     });
     const go = el('button.pill.wide.record', { onclick: start }, el('span.disc'), 'Record', key);
+    const tools = options.source === 'browser' && pageTools(['blur', 'Blur parts of this page']);
     queueMicrotask(() => { if (!document.activeElement || document.activeElement === document.body) go.focus({ focusVisible: false }); });
     return {
       root: [head('OPR', round('list', 'Recordings', () => show('list')), round('gear', 'Settings', () => show('settings'))), warn, stage,
-        camera && cameraLook(camera), sources, only ? mic : el('div.pair', {}, device('camera', 'Camera'), mic), chosen.field,
+        tools && tools.root, camera && cameraLook(camera), sources, only ? mic : el('div.pair', {}, device('camera', 'Camera'), mic), chosen.field,
         host && el('label.field', {}, 'Upload to ' + host + ' while recording', el('input', { type: 'checkbox', checked: options.uploadLive, onchange: e => keep({ uploadLive: e.target.checked }) })), go, recent].filter(Boolean),
-      page() { picture(); chosen.name(); },
+      first: go,
+      page(p) { if (tools) tools.root.hidden = !p?.host || !!p.own; picture(); chosen.name(); },
+      onpage() { tools?.draw(); picture(); },
       update(s) { if (s.error) { warn.textContent = s.error; warn.hidden = false; } go.disabled = s.phase !== 'idle'; },
       leave() { camera?.leave?.(); listen?.(); },
     };
@@ -209,7 +230,8 @@ const SCREENS = {
 
   countdown() {
     const ring = el('div.ring', { role: 'timer' }), warn = el('p.note', { hidden: true });
-    return { root: [ring, warn, el('button.pill.wide', { onclick: () => say('recorder', { type: 'stop' }) }, 'Cancel')], update(s) { ring.textContent = s.left || ''; ring.setAttribute('aria-label', s.left ? 'Starts in ' + s.left : 'Starting'); warn.hidden = !s.missing; warn.textContent = s.missing ?? ''; } };
+    const cancel = el('button.pill.wide', { onclick: () => say('recorder', { type: 'stop' }) }, 'Cancel');
+    return { first: cancel, root: [ring, warn, cancel], update(s) { ring.textContent = s.left || ''; ring.setAttribute('aria-label', s.left ? 'Starts in ' + s.left : 'Starting'); warn.hidden = !s.missing; warn.textContent = s.missing ?? ''; } };
   },
 
   recording() {
@@ -232,10 +254,14 @@ const SCREENS = {
       const b = el(cls, { onclick: () => { if (sure) return say('recorder', { type }); sure = true; b.textContent = really; setTimeout(() => { sure = false; b.textContent = text; }, 3000); } }, text);
       return b;
     };
+    const halt = el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop');
+    const tools = state.surface === 'browser' && pageTools(['draw', 'Draw'], ['blur', 'Blur']);
     const again = twice('button.pill', 'Start over', 'Really start over?', 'restart'), drop = twice('button.pill.danger', 'Discard', 'Really discard?', 'discard');
     let drawn = '', early;
     return {
-      root: [clock, meter, left, host, warn, stage, modes, state.hasMic ? el('div.pair', {}, pause, el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute)) : pause, el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop'), el('div.pair', {}, again, drop)].filter(Boolean),
+      root: [clock, meter, left, host, warn, stage, modes, state.hasMic ? el('div.pair', {}, pause, el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute)) : pause, tools && tools.root, halt, el('div.pair', {}, again, drop)].filter(Boolean),
+      first: halt,
+      onpage() { tools?.draw(); },
       update(s) {
         clock.textContent = time(s.seconds ?? 0);
         const limit = target(), bytes = s.bytes ?? 0;
@@ -271,7 +297,8 @@ const SCREENS = {
   list() {
     const box = el('div');
     listTakes(state.busy).then(takes => box.replaceChildren(...(takes.length ? [...takes.map(row), el('p.soft', { style: { padding: '12px' } }, size(takes.reduce((n, t) => n + t.bytes, 0)) + ' on this computer')] : [el('p.soft', {}, 'Nothing recorded yet.')])));
-    return { root: [head('Recordings', round('back', 'Back', () => show('home'))), box] };
+    const back = round('back', 'Back', () => show('home'));
+    return { first: back, root: [head('Recordings', back), box] };
   },
 
   settings() {
@@ -291,10 +318,12 @@ const SCREENS = {
         tell('Connected. Nothing is uploaded until you ask for it.');
       } catch (e) { tell(e instanceof TypeError ? 'No share server was found there' : e.message); }
     };
-    return { root: [head('Settings', round('back', 'Back', () => show('home'))),
+    const back = round('back', 'Back', () => show('home'));
+    return { first: back, root: [head('Settings', back),
       pick('Countdown', 'countdown', [[0, 'None'], [3, '3 seconds'], [5, '5 seconds']]),
       pick('Quality', 'look', [['small', 'Smallest files'], ['auto', 'Automatic'], ['sharp', 'Sharpest']]),
       pick('Frames per second', 'fps', [[30, '30'], [60, '60, larger files']]),
+      check('Show where you click, in a recorded tab', options.rings, on => keep({ rings: on })),
       check('Remove noise and echo from the voice', options.cleanVoice, on => keep({ cleanVoice: on })),
       el('h2', {}, 'Shortcuts'),
       el('button.pill', { onclick: () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }) }, 'Change the shortcuts'),
@@ -314,6 +343,12 @@ channel.onmessage = ({ data }) => {
   if (data.type === 'permitted') { keep(asked?.kind === data.want ? asked.change : { [data.want + 'On']: true }); asked = null; show('home'); look(); }
   if (data.type === 'link') screen.link?.(data);
   if (data.type === 'peek') screen.peek?.(data.picture);
+  if (data.type === 'onpage') {
+    drawing = data.mode;
+    blurred = data.blurred ?? blurred;
+    if (data.failed) tell("Click OPR's button in the toolbar on that page first.");
+    screen.onpage?.();
+  }
   if (data.type !== 'state') return;
   answered();
   const before = state;
