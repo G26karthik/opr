@@ -64,7 +64,7 @@ struct Cursor {
 }
 
 pub struct Capture {
-    conn: RustConnection,
+    pub(super) conn: RustConnection,
     root: u32,
     root_size: (u32, u32),
     area: Area,

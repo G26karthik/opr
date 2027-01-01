@@ -897,6 +897,8 @@ impl VideoLoop<'_> {
         // Time that has to pass before the next look, if that is known.
         let mut rest = Some(0);
         let poll = Duration::from_nanos((step / POLLS) as u64);
+        // What the last wait fell short of `poll`: a game beside the recorded region must not wake this at its own rate.
+        let mut owed = Duration::ZERO;
         // Nothing but the screen can change the picture, so that a still one is looked at once per frame. The
         // camera and the pointer have no signal of their own.
         let screen_only = self.camera.is_none() && self.pointer.is_none();
@@ -906,7 +908,12 @@ impl VideoLoop<'_> {
             while !shared.stop.load(Relaxed) {
                 match rest.take() {
                     Some(ns) => thread::sleep(Duration::from_nanos(ns as u64)),
-                    None if screen_only && changed.is_none() => path.wait(poll, Duration::from_nanos(step as u64)),
+                    None if screen_only && changed.is_none() => {
+                        thread::sleep(mem::take(&mut owed));
+                        let begin = std::time::Instant::now();
+                        path.wait(poll, Duration::from_nanos(step as u64));
+                        owed = poll.saturating_sub(begin.elapsed());
+                    }
                     None => thread::sleep(poll),
                 }
                 changed = merge(changed, path.update()?);
@@ -2166,5 +2173,58 @@ mod tests {
         };
         video.run(&mut FallsBack(shared.clone(), 0)).unwrap();
         assert_eq!(*lock(&shared.backend), "cpu");
+    }
+
+    /// Told of something at every wait, as beside a game that draws without a limit, but never of a new picture.
+    struct DrawnBeside(Arc<Shared>, i64, u32);
+
+    impl VideoPath for DrawnBeside {
+        fn update(&mut self) -> Result<Option<Change>> {
+            self.2 += 1;
+            if platform::now() >= self.1 {
+                self.0.stop.store(true, Relaxed);
+            }
+            Ok(None)
+        }
+        fn wait(&mut self, _: Duration, _: Duration) {}
+        fn encode(&mut self, _: &[Layer], _: i64, _: FrameHint, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn finish(&mut self, _: PacketSink) -> Result<()> {
+            Ok(())
+        }
+        fn size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn name(&self) -> String {
+            "beside".into()
+        }
+    }
+
+    #[test]
+    fn drawing_beside_the_recorded_part_does_not_keep_the_recorder_busy() {
+        let shared = Arc::new(Shared::default());
+        let begin = platform::now();
+        *lock(&shared.timeline) = Some(Timeline::start(begin, platform::uptime()));
+        let (packets, _rx) = std::sync::mpsc::sync_channel(1000);
+        let mut video = VideoLoop {
+            shared: &shared,
+            camera: None,
+            packets: &packets,
+            quality: Quality::Automatic,
+            fps: 30,
+            start: 0,
+            last_pts: -1,
+            delivered: Cell::new(false),
+            camera_seen: 0,
+            camera_lost: false,
+            pointer: None,
+            zoom: None,
+        };
+        let mut path = DrawnBeside(shared.clone(), begin + SECOND / 2, 0);
+        video.run(&mut path).unwrap();
+        // Every look costs a poll, but for the first and those that follow an encoded frame, of which there are at most fps.
+        let most = (platform::now() - begin) / (SECOND / 30 / POLLS) + 30;
+        assert!(i64::from(path.2) <= most, "{} looks, {most} allowed", path.2);
     }
 }

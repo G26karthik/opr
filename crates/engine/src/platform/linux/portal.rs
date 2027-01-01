@@ -1124,6 +1124,37 @@ mod tests {
     }
 
     #[test]
+    fn waiting_lasts_until_a_picture_arrives() {
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let mut capture = Capture {
+            latest: latest.clone(),
+            size: (8, 8),
+            front: Vec::new(),
+            dirty: Vec::new(),
+            seen: 0,
+            commands: None,
+            thread: None,
+            session: None,
+        };
+        let waited = |capture: &Capture, still| {
+            let begin = std::time::Instant::now();
+            capture.wait(still);
+            begin.elapsed()
+        };
+        let (still, forever) = (Duration::from_millis(50), Duration::from_secs(20));
+        assert!(waited(&capture, still) >= still);
+        // Arrives during the wait or before it; either way the wait ends.
+        let arrives = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            latest.lock().unwrap().put_dma(dma_frame(&Arc::default(), 0.1));
+        });
+        assert!(waited(&capture, forever) < forever / 2);
+        arrives.join().unwrap();
+        assert!(capture.take_dma().unwrap().is_some());
+        assert!(waited(&capture, still) >= still, "the picture was taken");
+    }
+
+    #[test]
     fn modifiers_survive_the_format_pods() {
         let ours = [0, 0x0100_0000_0000_0001];
         assert_eq!(modifiers_of(&enum_format(30, &[]).unwrap()), Modifiers::Absent);
