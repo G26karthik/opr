@@ -299,6 +299,21 @@ fn waiting_lasts_until_something_is_drawn() {
     capture.wait(Duration::ZERO, forever);
     assert!(begin.elapsed() < forever / 2, "an event that was read with a reply did not end the wait");
     assert_eq!(frame(&mut capture).unwrap().unwrap().px(0, 0), BGR_BLUE);
+
+    // A new cursor shape is nothing to a recording without the cursor: it may end one wait, not every one after it.
+    x.pointer(120, 120);
+    x.cursor(win, 30);
+    x.cursor(win, 150);
+    assert!(frame(&mut capture).unwrap().is_none());
+    let begin = std::time::Instant::now();
+    capture.wait(Duration::ZERO, still);
+    assert!(begin.elapsed() >= still, "the cursor's shape keeps ending the wait");
+
+    // As a recording holds it.
+    let mut screen = crate::platform::linux::Screen::X11(Box::new(capture));
+    let begin = std::time::Instant::now();
+    screen.wait(Duration::ZERO, still);
+    assert!(begin.elapsed() >= still, "the recording does not wait with the capture");
     x.destroy(win);
 }
 

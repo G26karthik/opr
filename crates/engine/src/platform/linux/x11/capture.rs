@@ -216,7 +216,8 @@ impl Capture {
         while let Some(event) = self.conn.poll_for_event().map_err(|_| Error::SourceClosed)? {
             match event {
                 Event::DamageNotify(_) => self.notified = true,
-                Event::XfixesCursorNotify(_) => self.cursor_changed = true,
+                // Nobody takes it back when the cursor is not drawn.
+                Event::XfixesCursorNotify(_) => self.cursor_changed = self.show_cursor,
                 _ => {}
             }
         }
