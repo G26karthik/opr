@@ -12,11 +12,12 @@ use ashpd::{
 };
 use futures_core::Stream;
 use std::{
+    cell::Cell,
     pin::pin,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     task::{Context, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long the desktop may take to answer a call; its dialogs answer later, with a signal. The same as libdbus.
@@ -30,6 +31,9 @@ const AGAIN: [Duration; 3] = {
     let unit = if cfg!(test) { 50 } else { 1000 };
     [Duration::from_millis(unit), Duration::from_millis(3 * unit), Duration::from_millis(6 * unit)]
 };
+
+/// A connection that has carried the shortcuts for this long was a good one: its loss gets all the waits again.
+const STEADY: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 60_000 });
 
 /// A new connection for every use. ashpd would make one for the whole program and never replace it: once that is lost, nothing
 /// works until OPR is started again.
@@ -102,9 +106,17 @@ fn serve_shortcuts(
 ) {
     let (mut worked, mut waits) = (false, AGAIN.iter());
     loop {
+        let since = Cell::new(None);
+        let up = |keys| {
+            since.set(Some(Instant::now()));
+            bound(keys);
+        };
         let ended = connect()
             .map_err(ashpd::Error::from)
-            .and_then(|bus| pollster::block_on(listen(bus, shortcuts, bound, pressed)));
+            .and_then(|bus| pollster::block_on(listen(bus, shortcuts, &up, pressed)));
+        if since.get().is_some_and(|since| since.elapsed() >= STEADY) {
+            waits = AGAIN.iter();
+        }
         let why = match ended {
             Ok(()) => {
                 worked = true;
@@ -225,7 +237,6 @@ mod tests {
             Arc, Mutex,
             atomic::{AtomicBool, Ordering::SeqCst},
         },
-        time::Instant,
     };
 
     type Options<'a> = HashMap<String, Value<'a>>;
@@ -402,6 +413,42 @@ mod tests {
         assert!(begin.elapsed() < 2 * GOODBYE, "{:?}", begin.elapsed());
         assert_eq!(desktop.called("Close"), 1, "the desktop was asked to end the sharing");
         assert!(!ended.load(SeqCst));
+    }
+
+    /// A desktop restarts now and then for weeks: each one that was there for a while gets all the tries again, one that keeps
+    /// dropping at once does not.
+    #[test]
+    fn shortcuts_come_back_after_every_loss_but_not_for_a_connection_that_keeps_dropping() {
+        let mut desktop = Desktop::new();
+        let address = Arc::new(Mutex::new(desktop.address.clone()));
+        let connect = {
+            let address = address.clone();
+            move || connect_to(Builder::address(address.lock().unwrap().as_str())?)
+        };
+        let (tell, told) = channel();
+        thread::spawn(move || {
+            let wanted = [("record".to_owned(), "Record".to_owned(), None)];
+            serve_shortcuts(connect, &wanted, &|keys| _ = tell.send(keys.is_ok()), &|_| ());
+        });
+        let next = || told.recv_timeout(Duration::from_secs(10)).expect("nothing about the shortcuts");
+        let lose = |desktop: &mut Desktop| {
+            let new = Desktop::new();
+            address.lock().unwrap().clone_from(&new.address);
+            *desktop = new;
+        };
+        assert!(next());
+        for loss in 1..=AGAIN.len() + 2 {
+            thread::sleep(STEADY + Duration::from_millis(100));
+            lose(&mut desktop);
+            assert!(next(), "bound again after loss {loss}");
+        }
+        // The last one stood for no time: from here on the tries run out. One of them brought that one up.
+        for _ in 1..AGAIN.len() {
+            lose(&mut desktop);
+            assert!(next(), "bound again");
+        }
+        lose(&mut desktop);
+        assert!(!next(), "a connection that keeps dropping is given up");
     }
 
     #[test]
