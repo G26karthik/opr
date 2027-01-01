@@ -468,6 +468,7 @@ def main():
         return compare(exe, built, 3, 20)
     path = RESULTS / "workload.csv"
     rows = list(csv.DictReader(open(path, encoding="utf-8"))) if path.exists() else []
+    failed = []
     for name in names:
         print(name, flush=True)
         row, out = crash(exe) if name == "crash" else record(exe, name, args.fps)
@@ -479,8 +480,12 @@ def main():
         rows.sort(key=lambda r: ([*SCENARIOS, "crash"].index(r["scenario"]), int(r["requested_fps"])))
         write_results(rows)
         print({k: row.get(k) for k in COLUMNS[1:]}, flush=True)
-        if not args.keep and row["playback"] == "ok":
+        if row["playback"] != "ok":
+            failed.append(name)
+        elif not args.keep:
             out.unlink(missing_ok=True)
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}")  # the row is written; a run that did not record must not pass
 
 
 if __name__ == "__main__":
