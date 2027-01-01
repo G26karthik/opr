@@ -164,7 +164,7 @@ for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     svg(f"flow-{theme}.svg", 700, 800, "Data flow: screen and camera go to the video thread, which adopts the newest picture, blends the layers and encodes; microphone and system sound go to the audio thread, which every 10 ms mixes them on the media timeline and encodes AAC or Opus; both feed one bounded queue, and the writer thread writes it to the file", b)
 
     # buttons: ink or bone, the red arrow is the only colour; the empty margin keeps them apart
-    for key, name, sub in (("windows", "Windows", "4.1 MB zip"), ("macos", "macOS", "3.9 MB dmg, Apple silicon"), ("linux", "Linux", "6.3 MB AppImage, x86_64")):
+    for key, name, sub in (("windows", "Windows", "4.1 MB zip"), ("macos", "macOS", "3.9 MB dmg, Apple silicon"), ("linux", "Linux", "6.4 MB AppImage, x86_64")):
         label = f"Download for {name}"
         lead, more = width(BIG, label, 40) + 44, width(TXT, sub, 26)
         w = round(max(lead, more)) + 2 * 34 + 20
