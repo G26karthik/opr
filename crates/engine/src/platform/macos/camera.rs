@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Error, Result,
     frame::PixelFormat,
-    platform::{Device, now},
+    platform::{Device, guard, now},
     video::{Camera, CameraFrame, Latest, capture_time, free_frame},
 };
 use objc2::rc::Retained;
@@ -32,6 +32,9 @@ const POLL: Duration = Duration::from_millis(500);
 
 /// The devices of one media type, the default first.
 pub(super) fn devices(media: Media) -> Vec<Retained<AVCaptureDevice>> {
+    if !guard::devices() {
+        return Vec::new();
+    }
     // SAFETY: plain class methods. The discovery-session API would add iPhones and virtual devices
     // but needs constants newer than macOS 13, whose absence would stop the app from launching there.
     #[allow(deprecated)]
@@ -55,6 +58,9 @@ pub(super) fn list(media: Media) -> Vec<Device> {
 
 /// The device with this id; an empty id is the default one.
 pub(super) fn find(media: Media, id: &str, what: &'static str) -> Result<Retained<AVCaptureDevice>> {
+    if !guard::devices() {
+        return Err(Error::DeviceLost(what));
+    }
     access::request_av(media.av(), what)?;
     // SAFETY: plain class methods.
     let device = unsafe {

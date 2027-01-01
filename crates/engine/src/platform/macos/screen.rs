@@ -242,6 +242,9 @@ pub fn source_rect(source: &Source) -> Option<Rect> {
 // shortcut: the scale of the main display for the whole desktop, so a pointer on a display of another scale maps
 // wrong; upgrade with `placement` when mixed scales have been tried. Not compiled yet: written without a Mac.
 pub fn pointer() -> Option<(i32, i32, u8)> {
+    if !crate::platform::guard::screen() {
+        return None;
+    }
     let main = CGMainDisplayID();
     let mode = CGDisplayCopyDisplayMode(main);
     let points = CGDisplayBounds(main).size;

@@ -33,7 +33,9 @@ Never `[skip ci]`: what a change does not touch is left out already. Never `--no
 - Keep right and fast apart. A slow computer may drop pictures; it may not show a hidden camera or lose a recording.
 - A failure explains itself: print what was seen beside what was expected.
 - To try a slow computer: few processor threads and no graphics card (`FLAGS="--disable-gpu --disable-accelerated-video-encode"` for the extension).
-- **Some engine tests open the real microphone, camera or screen.** `tools/check.py` leaves them out on a personal computer. Don't run `cargo test` for the engine by hand there.
+- **No test build reaches the user's screen, windows, camera, microphone or system sound** (`crates/engine/src/platform/guard.rs`): not `cargo test`, unless the machine is a CI one or
+  its owner sets `OPR_TEST_DEVICES=1` (never set it yourself), and never an application built with `--features test-devices`, which is the only build that scripts may drive. A new
+  function that asks the system for any of these asks the guard first, and a harness names its windows with classes that start with `opr_test_`.
 
 ## Security notices in dependencies
 

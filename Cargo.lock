@@ -3670,6 +3670,7 @@ dependencies = [
  "objc2-video-toolbox",
  "openh264",
  "openh264-sys2",
+ "opr-engine",
  "pipewire",
  "png",
  "pollster",

@@ -297,11 +297,15 @@ impl Settings {
 const FILE: &str = "settings.json";
 
 /// The folder of settings and imported shapes. `OPR_CONFIG_DIR` replaces it, which keeps automated
-/// runs away from the real settings.
+/// runs away from the real settings. The build that scripts drive (`test-devices`) never reads them: without the
+/// variable it keeps its settings, and its recordings (files.rs), in the temporary folder.
 pub fn config_dir() -> PathBuf {
-    std::env::var_os("OPR_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("OPR"))
+    std::env::var_os("OPR_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        if cfg!(feature = "test-devices") {
+            return std::env::temp_dir().join("opr-test-devices");
+        }
+        dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("OPR")
+    })
 }
 
 #[cfg(test)]

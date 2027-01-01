@@ -6,8 +6,8 @@
   python startup.py summary CSV...                           median and p90 per binary and column
 
 "record" only ever captures the window of the "marker" child this script starts (a 640x360 titled popup that
-draws a counter in the strip format of crates/bench/src/marker.rs). Before a run the script checks that this window
-is the first one the application lists (the application picks the first of its Z-ordered list). Every output
+draws a counter in the strip format of crates/bench/src/marker.rs): the settings name it, and the application must be a
+build with test-devices, which can neither list nor record any other program's window (platform/guard.rs). Every output
 file is decoded for the marker and deleted at once; a run whose frames carry no marker is reported and dropped.
 Each row carries the binary's SHA-256, the git commit and a hash of the run configuration; the summary never averages across them.
 Every run gets a fresh, empty OPR_CONFIG_DIR. Only processes this script started are stopped, by pid."""
@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import file_sha256, git_rev, identity, script_version
-from liveproc import require_test_devices
+from liveproc import program_name, require_test_devices
 
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -93,20 +93,6 @@ def text_of(fn, hwnd):
     b = ctypes.create_unicode_buffer(512)
     fn(hwnd, b, 512)
     return b.value
-
-
-def first_listed(own_pid):
-    """The window the application lists first: its filter in crates/engine/src/platform/windows/sources.rs."""
-    for h in all_windows():
-        cloaked = ctypes.c_uint(0)
-        dwm.DwmGetWindowAttribute(wt.HWND(h), 14, ctypes.byref(cloaked), 4)
-        r = wt.RECT()
-        u32.GetWindowRect(h, ctypes.byref(r))
-        if (pid_of(h) == own_pid or cloaked.value or u32.GetWindowLongPtrW(h, -20) & WS_EX_TOOLWINDOW
-                or not text_of(u32.GetWindowTextW, h) or text_of(u32.GetClassNameW, h) == "Progman"
-                or not u32.IsWindowVisible(h) or r.right <= r.left or r.bottom <= r.top):
-            continue
-        return h
 
 
 def hotkey_window(pid):
@@ -197,9 +183,9 @@ def marker_child(log):
                     ("icon", wt.HICON), ("cursor", wt.HANDLE), ("bg", wt.HBRUSH), ("menu", wt.LPCWSTR), ("name", wt.LPCWSTR)]
     u32.SetProcessDPIAware()  # else the capture is scaled by the display scale and the cells are not 16 px
     keep = WNDPROC(lambda h, m, w, l: 1 if m == 0x14 else u32.DefWindowProcW(h, m, w, l))  # WM_ERASEBKGND: nothing
-    wc = WC(0, keep, 0, 0, k32.GetModuleHandleW(None), None, None, None, None, "opr_startup_marker")
+    wc = WC(0, keep, 0, 0, k32.GetModuleHandleW(None), None, None, None, None, "opr_test_startup_marker")
     u32.RegisterClassW(ctypes.byref(wc))
-    hwnd = u32.CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, "opr_startup_marker", MARKER_TITLE, 0x80000000 | 0x10000000,
+    hwnd = u32.CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, "opr_test_startup_marker", MARKER_TITLE, 0x80000000 | 0x10000000,
                                80, 80, MARKER_W, MARKER_H, None, None, wc.inst, None)  # WS_POPUP | WS_VISIBLE
     white, black, grey = gdi.CreateSolidBrush(0xFFFFFF), gdi.CreateSolidBrush(0), gdi.CreateSolidBrush(0x606060)
     dc = u32.GetDC(hwnd)
@@ -217,7 +203,7 @@ def marker_child(log):
             f.write(f"{n} {time.perf_counter_ns()}\n")
             if n == 1:
                 print("ready", flush=True)
-            if n % 20 == 0:  # stay the first window of the application's list
+            if n % 20 == 0:  # stay on top
                 u32.SetWindowPos(hwnd, wt.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)  # NOSIZE | NOMOVE | NOACTIVATE
             dwm.DwmFlush()
 
@@ -250,16 +236,17 @@ def one_record(exe, run, immediate):
     cfg, out = run / "cfg", run / "out"
     out.mkdir(parents=True)
     cfg.mkdir()
-    (cfg / "settings.json").write_text(json.dumps({
-        "source": "Window", "countdown": False, "cursor": False, "camera_on": False, "microphone_on": False,
-        "system_audio": False, "fps": 30, "folder": str(out)}))
     log = run / "marker.log"
     marker = subprocess.Popen([sys.executable, __file__, "marker", str(log)], stdout=subprocess.PIPE, text=True)
     proc = None
     try:
         if marker.stdout.readline().strip() != "ready":
             return {"error": "marker window did not start"}
-        mh = next((h for h in all_windows() if pid_of(h) == marker.pid and u32.IsWindowVisible(h)), None)
+        # Without a remembered window the shortcut opens the picker instead of recording.
+        (cfg / "settings.json").write_text(json.dumps({
+            "source": "Window", "window": {"app": program_name(marker.pid, sys.executable), "title": MARKER_TITLE},
+            "countdown": False, "cursor": False, "camera_on": False, "microphone_on": False, "system_audio": False,
+            "fps": 30, "folder": str(out)}))
         proc, t0 = start(exe, cfg)
         visible = hot = None
         while now() - t0 < 20 and not (hot and visible):
@@ -270,8 +257,6 @@ def one_record(exe, run, immediate):
             return {"error": "no window or shortcut window"}
         if not immediate:
             time.sleep(4)  # idle: the device lists and the AV1 probe are long done
-        if mh is None or first_listed(proc.pid) != mh:
-            return {"error": "the marker is not the first listed window: nothing recorded"}
         t_cmd, presses = now(), 1
         press_record(proc.pid)
         t_file = t_data = None
@@ -283,8 +268,6 @@ def one_record(exe, run, immediate):
                 t_data = now()
                 break
             if t_file is None and presses == 1 and now() - t_cmd > 1.5:  # the window list was not there yet
-                if first_listed(proc.pid) != mh:
-                    return {"error": "the marker is not the first listed window: nothing recorded"}
                 presses += 1
                 press_record(proc.pid)
             time.sleep(0.002)

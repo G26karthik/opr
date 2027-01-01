@@ -169,6 +169,7 @@ class OprApp:
     The shortcut arrives as the message Windows sends for it, because real key presses would count as owner input."""
 
     audio = True
+    records_the_player = True  # its window has to be there when the application starts
 
     def __init__(self, quality, exe=TARGET / "opr.exe"):
         self.quality, self.exe = quality, Path(exe)
@@ -179,7 +180,9 @@ class OprApp:
         self.dir = Path(out).parent / "opr"
         self.dir.mkdir()
         self.config = self.dir / "settings.json"
-        self.config.write_text(json.dumps({"countdown": False, "cursor": False, "quality": self.quality, "fps": fps, "folder": str(self.dir)}))
+        # A build with test-devices records no display: the player's window, which covers it, is recorded instead.
+        self.config.write_text(json.dumps({"source": "Window", "window": {"app": BENCH.stem, "title": "opr-bench play"},
+                                           "countdown": False, "cursor": False, "quality": self.quality, "fps": fps, "folder": str(self.dir)}))
         self.proc = subprocess.Popen([self.exe], env=os.environ | {"OPR_CONFIG_DIR": str(self.dir)})
         time.sleep(4)
         if self.proc.poll() is not None:
@@ -592,8 +595,12 @@ def run_once(recorder, scene, rep, seconds, fps, work, keep, config):
     row = {"id": rid, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "recorder": recorder, "scene": scene, "rep": rep, "seconds": seconds, "fps": fps, **prov}
     sampler = player = None
     try:
-        rec.launch(str(out), fps)  # may take seconds (OBS) and shows nothing
-        player = Player(scene, seconds + LEAD_OUT, fps, out_dir / "play.csv")
+        late = getattr(rec, "records_the_player", False)
+        if not late:
+            rec.launch(str(out), fps)  # may take seconds (OBS) and shows nothing
+        player = Player(scene, seconds + LEAD_OUT + (6 if late else 0), fps, out_dir / "play.csv")
+        if late:
+            rec.launch(str(out), fps)
         ready = player.ready
         sampler = lp.Sampler()
         sampler.start()
@@ -866,6 +873,7 @@ def main():
     print(f"planned screen time {total / 60:.1f} min, account has {left / 60:.1f} min left of {a.budget_min:.0f}")
     if a.cmd == "plan":
         return
+    lp.require_leave()
     if total > left:
         raise SystemExit("not enough screen time: reduce --reps, --seconds or --recorders")
     work = SCRATCH / "work"

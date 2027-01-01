@@ -40,6 +40,7 @@
 use crate::{frame::Rect, video::VideoCodec};
 use serde::{Deserialize, Serialize};
 
+mod guard;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -265,7 +266,7 @@ pub use test_devices::{cameras, microphones, open_camera, open_microphone, open_
 /// when told to with `OPR_TEST_DEVICES=1`. On macOS the only such test is ignored.
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) fn real_devices() -> bool {
-    ["GITHUB_ACTIONS", "OPR_TEST_DEVICES"].iter().any(|v| std::env::var_os(v).is_some())
+    guard::devices()
 }
 
 #[cfg(test)]

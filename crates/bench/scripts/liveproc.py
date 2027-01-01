@@ -2,6 +2,7 @@
 CPU time / private memory / handles, and GPU engine utilisation through PDH."""
 import ctypes
 import os
+import subprocess
 import threading
 import time
 from ctypes import wintypes as wt
@@ -27,10 +28,24 @@ def idle_seconds():
 
 
 def require_test_devices(exe):
-    """Ends the script before a build of the application starts that could open this computer's camera or microphone.
-    A build with the feature test-devices has no code for that; a CI machine has no devices."""
-    if "GITHUB_ACTIONS" not in os.environ and b"opr-test-camera" not in Path(exe).read_bytes():
-        raise SystemExit(f"{exe} could open the real camera and microphone: build it with --features test-devices")
+    """Ends the script before a build of the application starts that could reach this computer's camera, microphone,
+    screen or other programs' windows. A build with the feature test-devices cannot (platform/guard.rs), and carries
+    these words; a CI machine has nothing of anybody's."""
+    if "GITHUB_ACTIONS" not in os.environ and b"opr-test-sources-only" not in Path(exe).read_bytes():
+        raise SystemExit(f"{exe} could open the real camera, microphone and windows: build it with --features test-devices")
+
+
+def require_leave():
+    """Ends a script that records the real screen, unless this is nobody's computer or its owner asks for it."""
+    if "GITHUB_ACTIONS" not in os.environ and os.environ.get("OPR_TEST_DEVICES") != "1":
+        raise SystemExit("this records the real screen. Only the computer's owner runs it, with OPR_TEST_DEVICES=1")
+
+
+def program_name(pid, exe):
+    """The name the application gives the program of a window: the description in its file, else the file's name."""
+    found = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pid}).MainModule.FileVersionInfo.FileDescription"],
+                           capture_output=True, text=True).stdout.strip()
+    return found or Path(exe).stem
 
 
 def press_record(pid):

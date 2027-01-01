@@ -100,12 +100,16 @@ def desktop_lint():
 
 
 def desktop_tests():
-    # Some tests open the default microphone, camera or screen. That is right on a hosted computer and wrong on somebody's own.
+    # Some tests open the default microphone, camera or screen. That is right on a hosted computer and wrong on somebody's own:
+    # there the engine refuses them (platform/guard.rs), and the tests that need one are left out here.
     mine = [] if CI or os.environ.get("OPR_TEST_DEVICES") else ["--", "--skip", "platform::windows::audio", "--skip", "platform::windows::video::tests", "--skip", "platform::macos"]
-    command = ["cargo", "test", "--workspace", "--locked", *mine]
+    # The second run is the engine as the scripts drive the application: what that build must refuse.
+    driven = ["cargo", "test", "--locked", "-p", "opr-engine", "--features", "test-devices", "--lib", "--", "platform::test_devices", "platform::guard", "the_driven_application"]
+    own_screen = []
     if sys.platform == "linux":  # without -noreset the server starts over whenever its last client leaves, and refuses the next one meanwhile
-        command = ["xvfb-run", "-a", "-s", "-screen 0 1280x1024x24 -noreset", *command]
-    return run(*command)
+        # The tests may look at the X server made for them, and are told which one that is.
+        own_screen = ["xvfb-run", "-a", "-s", "-screen 0 1280x1024x24 -noreset", "sh", "-c", 'OPR_TEST_DISPLAY="$DISPLAY" exec "$@"', "sh"]
+    return run(*own_screen, "cargo", "test", "--workspace", "--locked", *mine) + run(*own_screen, *driven)
 
 
 def bench_compiles():

@@ -95,14 +95,14 @@ impl Window {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(procedure),
                 hInstance: instance.into(),
-                lpszClassName: w!("opr_bench_play"),
+                lpszClassName: w!("opr_test_bench_play"),
                 ..Default::default()
             };
             RegisterClassW(&class);
             // NOACTIVATE: a keystroke by the owner must not be typed into this window.
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("opr_bench_play"),
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE, // not a tool window: the application has to list it
+                w!("opr_test_bench_play"),
                 w!("opr-bench play"),
                 WS_POPUP | WS_VISIBLE,
                 rect.left,

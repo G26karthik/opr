@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import startup as su
-from liveproc import press_record, process_usage, require_test_devices
+from liveproc import press_record, process_usage, program_name, require_test_devices
 
 u32, k32, gdi, dwm = su.u32, su.k32, su.gdi, su.dwm
 ROOT = Path(__file__).resolve().parents[3]
@@ -56,11 +56,11 @@ def page(reference):
                     ("icon", wt.HICON), ("cursor", wt.HANDLE), ("bg", wt.HBRUSH), ("menu", wt.LPCWSTR), ("name", wt.LPCWSTR)]
     u32.SetProcessDPIAware()
     keep = su.WNDPROC(lambda h, m, w, l: 1 if m == 0x14 else u32.DefWindowProcW(h, m, w, l))
-    wc = WC(0, keep, 0, 0, k32.GetModuleHandleW(None), None, None, None, None, "opr_presenter_marker")
+    wc = WC(0, keep, 0, 0, k32.GetModuleHandleW(None), None, None, None, None, "opr_test_presenter_marker")
     u32.RegisterClassW(ctypes.byref(wc))
     x, y = corner()
     # Topmost keeps it composed; alpha 1/255 and click-through keep it unseen.
-    hwnd = u32.CreateWindowExW(su.WS_EX_TOPMOST | su.WS_EX_NOACTIVATE | 0x80000 | 0x20, "opr_presenter_marker", TITLE,
+    hwnd = u32.CreateWindowExW(su.WS_EX_TOPMOST | su.WS_EX_NOACTIVATE | 0x80000 | 0x20, "opr_test_presenter_marker", TITLE,
                                0x80000000 | 0x10000000, x, y, W, H, None, None, wc.inst, None)
     u32.SetLayeredWindowAttributes(hwnd, 0, 1, 2)
     header = (ctypes.c_uint32 * 11)(40, W, 0x100000000 - H, 1 | 32 << 16)
@@ -206,9 +206,7 @@ def session(exe, out):
     proc, stop, samples, events = None, threading.Event(), [], []
     try:
         assert child.stdout.readline().strip() == "ready", "no page window"
-        app_name = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                   f"(Get-Process -Id {child.pid}).MainModule.FileVersionInfo.FileDescription"],
-                                  capture_output=True, text=True).stdout.strip() or Path(sys.executable).stem
+        app_name = program_name(child.pid, sys.executable)
         layout = {"visible": True, "center": [0.75, 0.7], "size": 0.3, "aspect": CW / CH, "shape": {"Rect": {"radius": 0.0}},
                   "zoom": 1.0, "pan": [0.0, 0.0], "mirror": False, "border": None, "frame": None}
         (cfg / "settings.json").write_text(json.dumps({

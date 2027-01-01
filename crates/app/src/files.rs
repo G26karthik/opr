@@ -9,6 +9,9 @@ use time::OffsetDateTime;
 
 /// The system Videos folder, in an `OPR` subfolder.
 pub fn default_folder() -> PathBuf {
+    if cfg!(feature = "test-devices") {
+        return crate::settings::config_dir().join("videos"); // not among the user's own recordings
+    }
     dirs::video_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("OPR")
 }
 
