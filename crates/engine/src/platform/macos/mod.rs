@@ -1,5 +1,5 @@
 //! macOS 13 and later: ScreenCaptureKit, VideoToolbox, AVFoundation and AudioToolbox through the
-//! objc2 bindings. What real Macs showed, and what is still open, is in docs/research/macos-linux.md (1.7).
+//! objc2 bindings. What real Macs showed, and what is still open, is in docs/dev/research/macos-linux.md (1.7).
 
 mod aac;
 mod access;

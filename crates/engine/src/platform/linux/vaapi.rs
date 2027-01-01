@@ -1280,7 +1280,7 @@ mod tests {
 
     #[test]
     fn struct_layouts_match_the_c_headers() {
-        // sizeof() from va/va.h and va/va_enc_h264.h (VA-API 1.20), see docs/research/linux-vaapi.md.
+        // sizeof() from va/va.h and va/va_enc_h264.h (VA-API 1.20), see docs/dev/research/linux-vaapi.md.
         assert_eq!(size_of::<SequenceParam>(), 1132);
         assert_eq!(size_of::<PictureParam>(), 648);
         assert_eq!(size_of::<SliceParam>(), 3140);

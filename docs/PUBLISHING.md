@@ -51,14 +51,14 @@ The engine uses only encoders it does not ship, except on Linux:
 Linux audio is Opus through the system libopus (no AAC encoder). Cisco's binary is downloaded by OPR only after the
 user agrees, checked against a pinned SHA-256, and can be turned off in Settings; the notice "OpenH264 Video Codec
 provided by Cisco Systems, Inc." and Cisco's licence text are shown there (verified terms:
-docs/research/codec-licensing.md section 6). Cisco's cover is for its own binary only, so the Linux download
+docs/dev/research/codec-licensing.md section 6). Cisco's cover is for its own binary only, so the Linux download
 no longer needs withholding for encoder code; what remains is the owner's view on the AVC patent notice for
 the downloaded binary and the Opus-in-MP4 sharing caveat (README, docs/KNOWN-LIMITATIONS.md).
 
-Pool terms, Cisco's binary conditions and the options (A–D) are in docs/research/codec-licensing.md.
+Pool terms, Cisco's binary conditions and the options (A–D) are in docs/dev/research/codec-licensing.md.
 
 Linux binaries need glibc 2.35+ (Ubuntu 22.04, Debian 12) and the system's libpipewire-0.3,
-libfontconfig1 and libasound2: docs/research/linux-glibc.md.
+libfontconfig1 and libasound2: docs/dev/research/linux-glibc.md.
 
 ## 5. Beta mechanics (already in place)
 
@@ -81,9 +81,9 @@ libfontconfig1 and libasound2: docs/research/linux-glibc.md.
    Compare the Windows program with the one that was tested by hand: two builds of the same source differ only in the time and number of the build.
    Started by hand with the number of an earlier run (`gh workflow run release.yml -f run=<number>`), the workflow tries that run's files again.
 4. Put the release notes into the draft and prepare its website: `sh site/publish.sh --draft <day>` builds it into the branch `gh-pages-next`.
-   Then `publish.yml` publishes both, at a planned time or by hand (Actions, Publish, Run workflow), and compares what everybody gets with the draft.
+   Then `publish.yml` publishes both (Actions, Publish, Run workflow, with the tag), and compares what everybody gets with the draft. Without the tick it only rehearses: do that first.
    It works once per prepared website, so it can't publish again what was rolled back. "Draft" as the first word of the notes stops it.
-   Publish a security advisory right after, not before.
+   Publish a security advisory right after, not before. Then point the download links in `README.md` at the new files, and draw the buttons again with their sizes (`docs/dev/media.py`).
 
    Afterwards `python tools/check.py --live` compares the published files with their checksums and follows every link of the website.
    Which commit and which run made a file: `gh attestation verify <file> -R G26karthik/opr` (from the release after 1.2.0 on), and the summary of the release run.

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WINDOWS, CI = os.name == "nt", os.environ.get("GITHUB_ACTIONS") == "true"
 REPO = "G26karthik/opr"
 SITE = "https://g26karthik.github.io/opr/"
+PROMISED = ["extension/privacy/"]  # addresses that others rely on, such as the stores: every build of the website has them
 # Branch protection of main asks for these by name: a job that is renamed or never made would keep pull requests waiting for ever.
 REQUIRED = ["fmt", "clippy and tests (windows-latest)", "clippy and tests (ubuntu-latest)", "clippy and tests (macos-latest)", "licences-and-advisories"]
 DOWNLOADS = ["OPR-{v}-windows-x64.zip", "OPR-{v}-windows-arm64.zip", "OPR-{v}-macos-arm64.dmg", "OPR-{v}-macos-x64.dmg",
@@ -348,7 +349,8 @@ def site_builds():
             raise Failed(str(e))
         finally:
             sys.argv = kept
-        said, promised = [], {f"{base}v{v}/{n.format(v=v)}" for n in [*DOWNLOADS, "SHA256SUMS"]}
+        said = [f"the website has no {p} any more" for p in PROMISED if not Path(t, "out", p, "index.html").is_file()]
+        promised = {f"{base}v{v}/{n.format(v=v)}" for n in [*DOWNLOADS, "SHA256SUMS"]}
         for page in Path(t, "out").rglob("*.html"):
             text, name = page.read_text(encoding="utf-8"), page.relative_to(f"{t}/out").as_posix()
             said += [f"{name}: {{{{{n}}}}} was not filled in" for n in re.findall(r"\{\{(\w+)\}\}", text)]
@@ -645,7 +647,7 @@ def live():
         for a in latest["assets"]:
             Path(t, a["name"]).write_bytes(get(a["browser_download_url"]).read())
         print(downloads(t, version))
-    seen, todo, offered = set(), [SITE], set()
+    seen, todo, offered = set(), [SITE, *(SITE + p for p in PROMISED)], set()
     while todo:
         url = todo.pop()
         if url in seen:

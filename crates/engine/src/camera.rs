@@ -173,7 +173,7 @@ impl CameraRenderer {
     }
 
     /// Switches the temporal noise reduction on or off. Off by default: at the usual bubble size it
-    /// saved no bitrate in measurement (see docs/research/compression.md), only near native size.
+    /// saved no bitrate in measurement (see docs/dev/research/compression.md), only near native size.
     pub fn set_denoise(&mut self, on: bool) {
         self.denoise = on;
         self.scratch.prev.clear();

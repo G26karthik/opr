@@ -3,7 +3,7 @@
 Resume here. Update after every step.
 
 ## Done (on main)
-- Research: docs/research/{competitors,windows,macos-linux,ui,compression}.md. Design: docs/DESIGN.md. Decisions: docs/ARCHITECTURE.md.
+- Research: docs/dev/research/{competitors,windows,macos-linux,ui,compression}.md. Design: docs/dev/DESIGN.md. Decisions: docs/ARCHITECTURE.md.
 - Engine: timeline, scheduler (pacing, QP, bitrate cap), mixer, silence filter, hybrid MP4 with recovery, camera renderer,
   CPU canvas, session. Reviewed independently twice; every confirmed finding fixed with a regression test.
 - Windows: complete. Hardware path (WGC, D3D11, Media Foundation) and CPU-only path, recorded on real hardware and, without a
@@ -12,7 +12,7 @@ Resume here. Update after every step.
   Cameras were virtual (vivid, v4l2loopback). The screen stays on while recording: on KDE a recording outlasted a lock time of
   one minute, on GNOME the session lists the request.
 - macOS: recorded on hosted virtual Macs, macOS 15 and 26 (Apple silicon) and 15 (Intel): `.github/workflows/macos-recording.yml`,
-  results in docs/research/macos-linux.md 1.7.
+  results in docs/dev/research/macos-linux.md 1.7.
 - CI green on Windows, Linux and macOS. The release workflow started by hand built all six downloads and publishes nothing; a
   version tag makes a draft release. The Linux x86_64 and Windows x64 files built there were run and recorded.
 - Benchmarks of the final application against OBS 33.0.3 and ffmpeg: 158 live runs, docs/BENCHMARKS.md and the README table.
@@ -46,7 +46,7 @@ run. Read/search/write only. Done in this state:
   Linux downloads bundle OpenH264 from source — withhold until the owner's patent decision, or
   until Linux hardware encoding lands. Release workflow already builds checksums + draft release.
 - docs/USER-TESTS.md: tester checklist built from "Never verified" above, plus a bug-report form.
-- docs/research/linux-vaapi.md: coding-ready design for VA-API (DRM render node, run-time loaded,
+- docs/dev/research/linux-vaapi.md: coding-ready design for VA-API (DRM render node, run-time loaded,
   CQP per frame behind `Nv12Encoder`, struct layouts to be translated from the system headers with
   size-assert tests), NVENC second, OpenH264 last. No encoder code written: FFI layouts must not be
   typed from memory without a compiler and a device to test on.
@@ -82,18 +82,18 @@ then the `cpu` trace run (`OPR_INTERVAL` sweep) in its worktree.
   push builds.
 - Running in parallel, each in its own worktree under ~/.cache/opr-wt: `nvenc` (Linux NVENC, verified
   on the RTX 4060 through WSL), `ci` (failure history, caching, efficiency), `glibc` (Linux binary for
-  glibc ≤ 2.35), plus codec-licensing research (docs/research/codec-licensing.md).
+  glibc ≤ 2.35), plus codec-licensing research (docs/dev/research/codec-licensing.md).
 - Done: Linux NVENC (`linux/nvenc.rs`, nv-codec-headers n11.1.5.3, layouts pinned by a C sizeof test).
   Encoded for real on the RTX 4060 through WSL at 640x360 and 1920x1080; ffmpeg decodes the 30-frame
   clip (luma PSNR ≈ 49 dB), slice QP follows the scheduler, IDR on demand. Order: VA-API → NVENC → OpenH264.
   Not run on a native Linux NVIDIA driver yet.
 - Done: CI history classified (every failure of 2026-12-13 fixed since; run on 0d08bbc green); job
   timeouts, cache written only from main, docs-only pushes skip the build (main has no required checks).
-- Codec research: docs/research/codec-licensing.md. Hardware paths (VA-API, NVENC) use the system's
+- Codec research: docs/dev/research/codec-licensing.md. Hardware paths (VA-API, NVENC) use the system's
   licensed drivers; the open questions remain the bundled OpenH264 and AAC on Linux (owner decision).
 - Done: Linux release linked against glibc 2.35 with cargo-zigbuild; CI fails if any symbol needs more.
   Loads and starts in an Ubuntu 22.04 root (jammy libs, PipeWire 0.3.48); recording there not tested.
-  docs/research/linux-glibc.md.
+  docs/dev/research/linux-glibc.md.
 - Done: duplicated frames on the software path traced to WGC's minimum update interval. Live bench, `opr-sw`,
   `rapidmotion`, 30 fps, 144 Hz panel, 2 runs of 15 s per value (duplicated / missing / CPU % of a core):
   80% of a frame (old) 41,41 / 41,44 / 212,201; 50% 5,4 / 8,6 / 208,195; 10% 0,0 / 1,1 / 215,221;
@@ -170,7 +170,7 @@ Simulated or read from the code (not physical):
   A real failing GPU driver is unverified.
 
 ## Session 2026-12-18 (production pass, v0.1.2)
-- Whole-codebase audit with one owner per area; coverage, before and after figures and what was left: docs/research/audit-2026-12.md.
+- Whole-codebase audit with one owner per area; coverage, before and after figures and what was left: docs/dev/research/audit-2026-12.md.
 - Fixed: ALPC port per capture-support check, abort when memory runs out at recording start (now an error message), bubble
   restore position, partial OpenH264 file on a failed install. The encoder fallback reason is shown in Settings, About.
 - opr.exe 11.25 to 10.61 MB. New real-recording tests check that quality, resolution, frame rate and sound bitrate reach the file.
@@ -184,7 +184,7 @@ Simulated or read from the code (not physical):
     at pick, stage refresh and record start, so not worth a shared connection. macOS display cache not measurable here.
   - Size: no cut in our control; the largest parts are std, slint and its font and image stack.
 - The offline harness's `--encoder nvidia` fails with 0x8000FFFF unless the test exe exports `NvOptimusEnablement`
-  (docs/research/windows.md section 1); expected, not a product bug.
+  (docs/dev/research/windows.md section 1); expected, not a product bug.
 
 ## Session 2026-12-18 (next engine, branch `next-engine`, not released)
 Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tags are unchanged.
@@ -221,15 +221,15 @@ Work on a development branch; main and the v0.1.0/v0.1.1/v0.1.2 releases and tag
   NVIDIA hardware via the WSL driver, not a native Linux desktop; debug build, synthetic 1080p, one run): returns A B A B 3 662 278 -> 10 258 bytes, file
   6 092 324 -> 2 342 858 (-61.5 %), 180/180 frames decode in ffmpeg, also with QP changing between mark and use; camera PSNR 26.62 -> 31.73 dB at QP 36 with
   the control region unchanged, but 82 635 -> 444 616 bytes on a noisy camera. VA-API ROI is compiled and layout-tested only (no /dev/dri in WSL). Not done:
-  native Linux NVENC, real content, tuning of -6, Windows MFT (ignores ROI, section 9.2). Numbers: docs/research/compression.md section 10.1.
-- Research: docs/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
+  native Linux NVENC, real content, tuning of -6, Windows MFT (ignores ROI, section 9.2). Numbers: docs/dev/research/compression.md section 10.1.
+- Research: docs/dev/research/native-pipelines.md ranks the native zero-copy work: wake the video thread from capture events first,
   then compose from the WGC surface, Wayland damage, macOS NV12 and IOSurface, Linux DMA-BUF. D3D12 video and Vulkan Video not now.
 - Echo reduction (Windows, off by default, Settings → "Reduce echo from the speakers"): the microphone stream asks for the Communications category (no RAW mode) and, where Windows 11 offers it, points the echo reference at the default output. A stream that refuses falls back to plain recording. Measured on the laptop: the properties are accepted and the echo control exists. How much echo it removes is NOT measured; the reference does not follow a later change of default output. Linux and macOS ignore the setting.
 - Polling cost measured (Windows GPU path, first display, 60 fps, mostly static screen, % of one core over 30 s, alternated runs): POLLS=8 (today) 3.28, 4.01, 4.74, 3.12, 3.70; POLLS=1 3.07, 2.45, 4.22, 3.91. The gap (about 0.4 points) is inside the run-to-run spread, so the event-driven wake (native-pipelines step 1) is parked until a measurement shows a gain; its other benefit is up to step/8 of latency, which does not move timestamps.
 - A/V offset bimodality (about 6 or 16 ms, 15 runs: 3 low, 12 high): the whole 10 ms step is on the audio side, already present in the WASAPI loopback packet timestamps against the render stream's audible time; video delay stayed 9.8 to 11.0 ms in every run, and the mixer, AAC priming and writer add under 0.3 ms. Not an engine bug; which Windows clock is right needs a physical reference (microphone at the speaker). Untested alternative: the loopback device position instead of its QPC timestamp.
 - WGC capture reads the pool surface in place (next-pool, merged): copy 1 of each frame is gone when the surface can be sampled (BindFlags 0x28 here), with the copy kept as fallback; 4 pool buffers instead of 3. CPU at 60 fps on the AMD 780M laptop (% of one core, 30 s): static screen 3.49 vs 3.50 (5 runs each, no change); moving full-screen content 6.07 vs 5.17 (3 runs each). Not measured at 4K or on a discrete GPU.
 - Camera region QP on Windows (next-roi, docs only): the AMD 780M H.264 MFT accepts CODECAPI_AVEncVideoROIEnabled and the per-sample ROI_AREA, but output was byte-identical for QPDelta -25 to +25 at QP 34 and 42 (physical hardware). Not implemented on AMD. Untested: Intel, other AMD drivers.
-- Camera region QP on Windows, NVIDIA (next-roi2): the RTX 4060 H.264 MFT honours ROI when `ROIEnabled` is set before `SetOutputType` (QP 34, delta -6: 538 164 -> 734 808 bytes, inside +5.6 dB, outside +0.06 dB; physical hardware, synthetic content). Implemented in `windows/video/encode.rs` for NVIDIA H.264 only, delta -6, only while the QP is raised (Linux rule). Not measured on a real camera or on Intel; the product does not export `NvOptimusEnablement`, so this laptop still records through the AMD MFT. Numbers: docs/research/compression.md section 9.2.
+- Camera region QP on Windows, NVIDIA (next-roi2): the RTX 4060 H.264 MFT honours ROI when `ROIEnabled` is set before `SetOutputType` (QP 34, delta -6: 538 164 -> 734 808 bytes, inside +5.6 dB, outside +0.06 dB; physical hardware, synthetic content). Implemented in `windows/video/encode.rs` for NVIDIA H.264 only, delta -6, only while the QP is raised (Linux rule). Not measured on a real camera or on Intel; the product does not export `NvOptimusEnablement`, so this laptop still records through the AMD MFT. Numbers: docs/dev/research/compression.md section 9.2.
 - Opt-in pointer log (next-pointer, merged): Settings switch, off by default; writes <stem>.pointer.csv (t_ms media time, size/move/left_down/... rows, output-video pixels after crop and scale), only on change, flushed every 3 s; Cut trims it, starting with the size and position at the cut; rename and delete follow it. Windows checked live with SetCursorPos (moves only; clicks by unit test). X11 compiled and unit-tested in WSL, not run against an X server; macOS unbuilt locally. Base for click zoom (next).
 - Wayland keeps the screen choice between runs: the portal's restore token (persist mode Application) is kept
   in the settings folder (`portal-token`, mode 600; any program of the same user can read it, as OBS keeps its
@@ -311,7 +311,7 @@ Kani 0.68 (bounded model checker; install: `cargo install --locked kani-verifier
 ## Corrective direction (from 2026-12-18; next-engine frozen for new features)
 An outside review of next-engine at 0b24138 found regressions; the review file is not in the repo, so its points were checked against the code at baedac2.
 Confirmed in code: High (and Custom) stop at 2160 lines while hardware Automatic records at native size, so High is blurrier on 5K/6K screens; the Windows encoder's speed/quality setting is skipped above a fixed 1920x1080x60 pixel rate; the bitrate cap grows linearly with pixels and the base QP is the same at every resolution and DPI. The camera size and macOS copy regressions are being measured.
-Status at 2026-12-19 (all merged into next-engine; numbers in docs/research/compression.md, synthetic unless marked physical):
+Status at 2026-12-19 (all merged into next-engine; numbers in docs/dev/research/compression.md, synthetic unless marked physical):
 - High blurrier than Automatic: fixed (High/Custom on hardware record at native size, up to 4096 px).
 - Encoder effort skipped at high resolution: fixed (applied whenever a GPU encodes); -4.6 to -13.6 % bytes at higher SSIM.
 - 4K / high-DPI bitrate: Automatic on Windows hardware H.264 adds 6 QP when the monitor scale is 2 or more (`Scheduler::viewed_at`); physical AMD 780M and RTX 4060, synthetic scenes: -21 to -56 % bytes, edge-SSIM and PSNR at or above a 1080 downscale (compression.md 11). Now also applied, unmeasured: macOS (the display's scale for displays, regions and windows, SurfacePath and the CPU path), Linux X11 (Xft.dpi), and the Windows CPU path, all through `video::seen_scale` (only a picture at the source's own pixels). Wayland's portal gives no scale, so it stays 1.0. Open: a real Retina, X11 HiDPI and 200 % capture, ROI for text.

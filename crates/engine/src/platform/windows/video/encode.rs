@@ -41,7 +41,7 @@ use windows::{
 };
 
 /// Textures that can be at the encoder at once, plus the one being drawn. Three on AMD H.264 saves an NV12 picture
-/// (about 4 MB at 1080p, 14 MB at 4K) with no more dropped frames (docs/research/memory-camera-audio.md); an
+/// (about 4 MB at 1080p, 14 MB at 4K) with no more dropped frames (docs/dev/research/memory-camera-audio.md); an
 /// encoder that wants more inputs before its first output would stall, so unmeasured ones keep four.
 fn slots(vendor: u32, format: VideoCodec) -> usize {
     if vendor == AMD && format == VideoCodec::H264 { 3 } else { SLOTS }
@@ -193,7 +193,7 @@ fn set(codec: &ICodecAPI, key: &GUID, value: impl Into<VARIANT>) -> windows::cor
 
 /// Low latency mode. On AMD each frame then waits for the one before: under full load about 31 ms at 1080p,
 /// enough for 30 frames a second but not 60, and 4K takes 12-19 ms to encode alone. Off costs about 2.4 times
-/// the video engine's busy time for the same bytes. AV1 was not measured live (docs/research/windows.md).
+/// the video engine's busy time for the same bytes. AV1 was not measured live (docs/dev/research/windows.md).
 fn low_latency(amd: bool, format: VideoCodec, fps: u32, size: (u32, u32)) -> bool {
     !amd || (format == VideoCodec::H264 && fps <= 30 && size.0 * size.1 <= 2880 * 1800)
 }
@@ -257,7 +257,7 @@ fn media_type(subtype: GUID, (w, h): (u32, u32), fps: u32, input: bool) -> windo
 }
 
 /// How much work an encoder may spend per frame (AVEncCommonQualityVsSpeed, 0..=100): at the same
-/// quantiser it makes smaller files of the same quality (docs/research/windows.md, section G). Each
+/// quantiser it makes smaller files of the same quality (docs/dev/research/windows.md, section G). Each
 /// value is the cheapest setting of the best band measured (at 1080p60, and 1440p60 to 2160p60 on AMD and NVIDIA); `None` leaves an encoder at its default.
 fn effort(gpu: Option<&Gpu>) -> Option<u32> {
     match gpu.map(|g| g.vendor) {

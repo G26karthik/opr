@@ -505,7 +505,7 @@ impl Drop for Capture {
 /// newest stays: two and two, whenever the recording looks. And two that are a frame apart only count when the
 /// picture taken before them was as far back, since two of 60 a second arrive that far apart under load.
 /// Not at 60 fps, where the source would have to run at 120: a 60 a second one then loses more pictures, and a
-/// 144 a second one gets 10 ms older (simulated, docs/research/frame-delivery.md).
+/// 144 a second one gets 10 ms older (simulated, docs/dev/research/frame-delivery.md).
 fn choose(taken: i64, times: &[i64], step: i64) -> usize {
     let half_rate = step > SECOND / 45;
     let older = match times {
