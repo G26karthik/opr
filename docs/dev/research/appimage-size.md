@@ -5,6 +5,10 @@ changes were made: 512 KiB squashfs blocks (first attempt, **taken back**: 0.26 
 and about 20 ms at every start) and opt-level "z" for the Linux release except the crates that record or draw (second
 attempt, below). The sizes below are with 512K blocks unless said.
 
+**Since 2027-01-02 the "z" setting is gone** and Linux is built with "s" like Windows and macOS: with a 4K screen at 200%,
+dragging the recording area took 58 ms a picture with "z" and 26 ms with "s", for 270 KB more AppImage (123 KB more .tar.xz).
+Measured on a GitHub runner with `crates/bench/scripts/ui_latency.py`: `crates/bench/results/ui_latency_linux.csv`.
+
 | Build | AppImage, B | .tar.xz, B | Binary, B |
 |---|---|---|---|
 | v0.1.3 release | 9,292,280 | - | 18,732,264 |
