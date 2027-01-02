@@ -157,9 +157,8 @@ export function result(take, why) {
 
   /** The file that is sent: the recording itself where possible, otherwise a cut or smaller copy, which is kept until something changes. */
   let made = { key: null, file: null };
-  async function prepare(limit, spans = parts(), label = '') {
-    const title = take.title + label;
-    if (isWhole(spans) && (!limit || take.bytes <= limit)) return takeFile(take.id, title);
+  async function prepare(limit, spans = parts()) {
+    if (isWhole(spans) && (!limit || take.bytes <= limit)) return takeFile(take.id, take.title);
     const key = JSON.stringify([spans, limit]);
     if (made.key !== key) {
       progress.hidden = false;
@@ -172,7 +171,7 @@ export function result(take, why) {
         await removeTake('x-' + take.id);
       } finally { progress.hidden = true; }
     }
-    return new File([made.file], fileName(title), { type: 'video/mp4' });
+    return new File([made.file], fileName(take.title), { type: 'video/mp4' });
   }
 
   let working = false;
@@ -239,15 +238,19 @@ export function result(take, why) {
   }
   async function sendParts(count) {
     const limit = target(), page = await give(async () => {
-      for (let tries = 0; tries < 4 && count <= 12; tries++) try {
-        const all = parts(), step = total(all) / count, files = [];
-        for (let i = 0; i < count; i++) files.push(await prepare(limit, between(all, i * step, i === count - 1 ? Infinity : (i + 1) * step), ' (' + (i + 1) + ' of ' + count + ')'));
-        return files;
-      } catch (e) {
-        if (!(e instanceof TooBig)) throw e;
-        count = Math.max(count + 1, Math.ceil(seconds() / e.fits * 1.05));
+      const all = parts(), files = [], split = ([from, to], n) => Array.from({ length: n }, (_, i) => [from + (to - from) * i / n, from + (to - from) * (i + 1) / n]);
+      const left = split([0, total(all)], count);
+      // What happens in a recording is not spread evenly: only the part that is too big is split again, and the others stay as they are.
+      while (left.length) {
+        const part = left.shift();
+        try { files.push(await prepare(limit, between(all, ...part))); } catch (e) {
+          if (!(e instanceof TooBig)) throw e;
+          left.unshift(...split(part, Math.max(2, Math.ceil((part[1] - part[0]) / e.fits * 1.05))));
+          if (files.length + left.length > 12) throw new Error('Even in parts it does not fit ' + size(limit) + '. Save the file, or choose a place that takes more.');
+        }
       }
-      throw new Error('Even in parts it does not fit ' + size(limit) + '. Save the file, or choose a place that takes more.');
+      count = files.length;
+      return files.map((f, i) => new File([f], fileName(take.title + ' (' + (i + 1) + ' of ' + count + ')'), { type: f.type }));
     });
     tell(count + ' parts given to ' + page.name);
   }
