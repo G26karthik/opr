@@ -178,7 +178,7 @@ try {
   const strip = execFileSync('ffmpeg', ['-v', 'error', '-ss', String(Math.max(0, take.seconds - 0.5)), '-i', file, '-frames:v', '1', '-vf', 'crop=2:24:' + at + ':' + (row - 12), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
   let red = 0;
   for (let i = 0; i < strip.length; i += 3) if (strip[i] > 150 && strip[i + 1] < 100 && strip[i + 2] < 100) red++;
-  check('the line is in the recording', red >= 2, { red, seconds: take.seconds });
+  check('the line is in the recording', red >= 2, { red, seconds: take.seconds, recorded: [info.w, info.h], page: [w, h] });
   await when('drawing has ended with the recording', async () => (await seen()).pointer === 'none');
   await on('hide', { tab });
   await on(null, { tab });

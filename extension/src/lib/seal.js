@@ -13,7 +13,11 @@ let whole;
 /** The picture with the seal painted over, or null when it has none. The given one stays open. */
 export function unseal(frame) {
   const { displayWidth: w, displayHeight: h } = frame, wide = Math.ceil(w * BAR * BARS.length) + 1, high = Math.ceil(w * HIGH) + 1;
-  small.drawImage(frame, 0, w * HIGH / 2, w * BAR * BARS.length, 1, 0, 0, BARS.length, 1);
+  // Only the corner is read back: the whole picture takes milliseconds. Colour is stored for two by two pixels, so its sizes are even.
+  const { x, y, width } = frame.visibleRect, even = n => 2 * Math.ceil(n / 2);
+  const corner = new VideoFrame(frame, { visibleRect: { x, y, width: even(width * BAR * BARS.length), height: even(width * HIGH) } });
+  small.drawImage(corner, 0, width * HIGH / 2, width * BAR * BARS.length, 1, 0, 0, BARS.length, 1);
+  corner.close();
   const { data } = small.getImageData(0, 0, BARS.length, 1);
   for (let i = 0; i < data.length; i++) if (i % 4 < 3 && Math.abs(data[i] - (BARS[i >> 2] === '1' ? 255 : 0)) > NEAR) return null;
   if (whole?.canvas.width !== w || whole.canvas.height !== h) whole = new OffscreenCanvas(w, h).getContext('2d', { alpha: false });

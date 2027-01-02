@@ -60,7 +60,8 @@ class Recording {
     // Chrome's own "sharing this tab" bar makes the tab smaller a moment after the capture has begun. The frame is chosen after that.
     for (let size = '', since = 0, began = now(); now() - since < 400e3 && now() - began < 2e6; await sleep(40)) {
       const s = this.screen.displayWidth + 'x' + this.screen.displayHeight;
-      if (s !== size) { size = s; since = now(); }
+      // In the middle of that, a picture can come whose seal is out of place; the next one is right.
+      if (s !== size || this.unsealed) { size = s; since = now(); }
     }
     await this.frame();
     if (this.share) this.upload = new Uploader({ ...this.share, title: this.title }, (at, size) => { const b = new Uint8Array(size); this.file.read(b, { at }); return b; });
