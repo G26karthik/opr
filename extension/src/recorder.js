@@ -9,6 +9,7 @@ const NO_SIGHT = 'The camera sends no picture yet. Recording without it until it
 const SIGHT = 20000; // how long the first picture of a camera is waited for, opened again meanwhile: an encoder that hangs can hold it up for as long
 let state = { phase: 'idle' };
 let worker, streams = [], options, starting, uploads = 0, run = 0;
+let guard = false; // something is hidden in the page that is recorded
 let avoid = []; // encoders that did not work on this computer
 const fastest = {}; // the smallest delay of pictures seen so far, by kind of source: on a busy computer a take may have no quick one
 
@@ -16,7 +17,7 @@ function set(change) {
   const before = state.phase;
   state = { ...state, ...change };
   say('panel', { type: 'state', state });
-  if (state.phase !== before || 'left' in change) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, id: state.take?.id, surface: state.surface }).catch(() => {});
+  if (state.phase !== before || 'left' in change || 'still' in change) chrome.runtime.sendMessage({ to: 'background', type: 'phase', phase: state.phase, left: state.left, still: state.still, id: state.take?.id, surface: state.surface }).catch(() => {});
 }
 
 function newWorker() {
@@ -63,6 +64,8 @@ const heard = {
     const warning = lost.size ? 'The ' + [...lost].join(' and the ') + (lost.size > 1 ? ' are' : ' is') + ' gone. The recording goes on without.' : quiet > 5 ? 'No sound from the microphone.' : state.missing ?? null;
     set({ seconds, at, bytes, levels, quiet, warning });
   },
+  guarded() { guard = true; },
+  still({ on }) { set({ still: on }); },
   peek({ picture }) { say('panel', { type: 'peek', picture }); },
   lost({ name }) { if (name === 'camera') starting?.camera(false); if (name !== 'tab' && open()) { lost.add(DEVICES[name].title); regain(); } },
   full() { if (running()) { set({ note: 'The disk is almost full, so the recording was ended.' }); orders.stop(); } },
@@ -144,9 +147,14 @@ const orders = {
     const only = options.source === 'camera'; // no screen at all: the camera fills the picture
     options.layout.mode = only ? 'full' : 'bubble';
     lost.clear();
-    set({ phase: again ? 'countdown' : 'choosing', left: 0, seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, missing: null, log: [], info: null });
+    set({ phase: again ? 'countdown' : 'choosing', left: 0, seconds: 0, bytes: 0, warning: null, error: null, note: null, take: null, muted: false, quiet: 0, still: false, missing: null, log: [], info: null });
     const mine = ++run;
     try {
+      if (!again) {
+        const { count, lost } = only ? {} : await chrome.runtime.sendMessage({ to: 'background', type: 'hidden?' });
+        if (lost) throw new Error('The page was loaded anew, so what you had hidden in it can be seen again. Hide it again, or press Record once more to record the page as it is.');
+        guard = count > 0;
+      }
       // A press on Cancel needs no words; a refusal of the computer (a Mac that has not allowed the browser) does.
       const screen = only ? null : again ? display : await openScreen().catch(e => { throw e.name !== 'NotAllowedError' ? e : /system/i.test(e.message) ? new Error('This computer does not let the browser record the screen. Allow it in the system settings, then start the browser again.') : null; });
       display = screen;
@@ -165,7 +173,7 @@ const orders = {
       if (only && !camera) throw new Error('The camera did not start: ' + missing.join());
       const video = picture ? readable(picture) : null;
       const { id, title, fps, look, layout, share, target } = options, surface = only ? 'camera' : picture.getSettings().displaySurface;
-      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, known: fastest[surface] }, video, sound: !!(sound || mic) }, video ? [video] : []);
+      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, tab: surface === 'browser', guard: guard && surface === 'browser', known: fastest[surface] }, video, sound: !!(sound || mic) }, video ? [video] : []);
       for (const [name, stream] of [['tab', sound && readable(sound)], ['mic', mic]]) if (stream) worker.postMessage({ type: 'sound', name, stream }, [stream]);
       if (camera) worker.postMessage({ type: 'camera', stream: camera }, [camera]);
       set({ phase: 'countdown', surface, mode: layout.mode, hasMic: !!mic, hasCamera: !!camera, sending: share ? new URL(share.url).host : null, missing: missing.length ? 'Recording without ' + missing.join(' and ') : null });
@@ -220,6 +228,7 @@ const orders = {
     const { mode } = options?.layout ?? {}, modes = ['bubble', 'full', 'hidden'];
     if (running() && state.hasCamera && state.surface !== 'camera') orders.layout({ layout: { ...options.layout, mode: modes[(modes.indexOf(mode) + 1) % 3] } });
   },
+  guard({ on }) { guard = on; if (open() && state.surface === 'browser') worker.postMessage({ type: 'guard', on }); },
   peek() { if (running()) worker.postMessage({ type: 'peek' }); },
   /** Throws a running recording away. */
   async discard() {

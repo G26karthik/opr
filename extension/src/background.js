@@ -1,6 +1,7 @@
 // Starts things and holds no state: Chrome may stop it at any time. What matters lives in the recorder document.
 import { say } from './lib/talk.js';
-import { overlay } from './lib/onpage.js';
+import { COVER, overlay } from './lib/onpage.js';
+import { SEAL } from './lib/seal.js';
 
 const RUNNING = ['countdown', 'recording', 'paused'];
 const phase = async () => (await chrome.storage.session.get('phase')).phase ?? 'idle';
@@ -33,19 +34,30 @@ chrome.runtime.onMessage.addListener((m, sender, answer) => {
   if (m.to !== 'background') return;
   (async () => {
     if (m.type === 'wake') await recorder();
-    // Draw, blur, or neither, on the page on which Record is or was pressed.
+    // Draw, hide, or neither, on the page on which Record is or was pressed.
     if (m.type === 'onpage') {
       // From the page itself (Esc) it is that page. The panel may be in a tab of its own, which is not meant.
       const tab = m.tab ?? (sender.url?.startsWith(chrome.runtime.getURL('')) ? undefined : sender.tab?.id);
       if (tab) await chrome.storage.session.set({ marked: tab });
       const done = await onPage(tab, { mode: m.mode, clear: m.clear });
-      say('panel', { type: 'onpage', mode: done ? m.mode : null, blurred: done?.blurred ?? 0, failed: !done });
+      await note(tab ?? await home(), done, m.clear && 'user');
+      say('panel', { type: 'onpage', mode: done ? m.mode : null, failed: !done });
     }
+    // The page itself: more or less is hidden in it than before.
+    if (m.type === 'hidden') { await note(sender.tab.id, m, 'page'); say('panel', { type: 'onpage' }); }
+    // The recorder, before it begins. That a page lost what was hidden in it is said once.
+    if (m.type === 'hidden?') {
+      const tab = await home(), now = tab ? await note(tab, await onPage(tab, {})) : {};
+      if (now.lost) await chrome.storage.session.remove('hidden' + tab);
+      return now;
+    }
+    // The user wants the page recorded as it is now.
+    if (m.type === 'uncover') { const tab = await home(); if (tab) await chrome.storage.session.remove('hidden' + tab); say('recorder', { type: 'guard', on: false }); }
     if (m.type === 'phase') {
-      const [text, title] = LOOK[m.phase] ?? ['', 'OPR'];
+      const [text, title] = m.still && RUNNING.includes(m.phase) ? ['!', 'The recorded picture stands still, as hidden parts would be seen. Click to stop'] : LOOK[m.phase] ?? ['', 'OPR'];
       await chrome.storage.session.set({ phase: m.phase, surface: m.surface ?? null });
       if (m.phase === 'recording') await rings(m.surface);
-      // Drawing and rings stop before the recording begins and when it ends; what is blurred stays until the user shows it again.
+      // Drawing and rings stop before the recording begins and when it ends; what is hidden stays until the user shows it again.
       if (['choosing', 'countdown', 'saving', 'idle'].includes(m.phase)) {
         const { marked } = await chrome.storage.session.get('marked');
         for (const tab of new Set([marked, undefined])) await onPage(tab, { mode: null, rings: false });
@@ -63,14 +75,31 @@ chrome.runtime.onMessage.addListener((m, sender, answer) => {
         if (Date.now() - clicked > 3000 && !held.some(l => l.name === 'panel')) await chrome.tabs.create({ url: 'panel.html#' + m.id });
       }
     }
-  })().then(() => answer(true), e => answer({ error: String(e) }));
+  })().then(v => answer(v ?? true), e => answer({ error: String(e) }));
   return true;
 });
 
+const home = async () => (await chrome.storage.session.get('home')).home;
+
+let noting = Promise.resolve();
+/** Keeps how much is hidden in a tab. Hidden parts that are gone without a word of the page were lost with it; that stays so until the page vouches again or the user shows everything. */
+function note(tab, now, by) {
+  return noting = noting.catch(() => {}).then(async () => {
+    const key = 'hidden' + tab, { [key]: was } = await chrome.storage.session.get(key), count = now?.count ?? 0;
+    const next = { count, wider: !!now?.wider, lost: by !== 'user' && !now?.sealed && !!(was?.lost || now?.hold || was?.count && !count && !by) };
+    await chrome.storage.session.set({ [key]: next });
+    if (tab === await home() && !next.lost && (count || by)) say('recorder', { type: 'guard', on: count > 0 });
+    return next;
+  });
+}
+
 /** Null where OPR may not: no click on its button there, or a page of the browser itself. Without a tab: the one on which Record was pressed. */
 async function onPage(tab, want) {
-  const id = tab ?? (await chrome.storage.session.get('home')).home;
+  const id = tab ?? await home();
   if (!id) return null;
+  const { ['hidden' + id]: was } = await chrome.storage.session.get('hidden' + id);
+  want = { ...want, seal: SEAL, hold: !!(was?.lost || was?.count) };
+  if (want.mode === 'hide' && !await chrome.scripting.insertCSS({ target: { tabId: id }, css: COVER, origin: 'USER' }).then(() => true, () => false)) return null;
   // Chrome leaves null out of the arguments, and "off" would arrive as "as you were".
   return chrome.scripting.executeScript({ target: { tabId: id }, func: overlay, args: [want.mode === null ? { ...want, mode: '' } : want] }).then(([r]) => r.result, () => null);
 }
@@ -85,7 +114,9 @@ async function rings(surface) {
 chrome.tabs.onUpdated.addListener(async (id, change) => {
   if (change.status !== 'complete') return;
   const { home, phase, surface, marked } = await chrome.storage.session.get(['home', 'phase', 'surface', 'marked']);
-  if (id === marked) say('panel', { type: 'onpage', mode: null, blurred: 0 });
+  const key = 'hidden' + id, { [key]: was } = await chrome.storage.session.get(key);
+  if (was?.count || was?.lost) await note(id, await onPage(id, {}));
+  if (id === marked) say('panel', { type: 'onpage', mode: null });
   if (id === home && RUNNING.includes(phase)) await rings(surface);
 });
 

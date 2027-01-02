@@ -16,7 +16,7 @@ What the stores ask for was read on 27 December 2026 on [developer.chrome.com](h
 > You are filing a bug, answering a mail or explaining something in a chat, and showing it would be quicker than typing. Click OPR, record, and hand the video to the page you are writing on. It arrives like a file you attached yourself.
 >
 > RECORD SOMETHING
-> A browser tab, a window, the whole screen, or only yourself. Add your camera as a circle, a square or wide, and place, size and frame it as you like, also while recording. Microphone, sound of the tab, pause, mute, start over and shortcuts. In a recorded tab, your clicks show as rings, you can draw on the page, and you can blur what nobody should see, before or while you record.
+> A browser tab, a window, the whole screen, or only yourself. Add your camera as a circle, a square or wide, and place, size and frame it as you like, also while recording. Microphone, sound of the tab, pause, mute, start over and shortcuts. In a recorded tab, your clicks show as rings, you can draw on the page, and you can cover parts of it, before or while you record. Covers stay when the page redraws those parts; if the page is loaded anew, the picture waits for you. Watch a video before you send it: OPR cannot know if a page shows the same thing elsewhere in another form.
 >
 > MAKE IT FIT
 > Many places refuse files over 10 MB. OPR shows how large the recording is while you make it. Cut the ends or any part in the middle, or let OPR cut out the pauses in which nothing happens, and OPR makes a copy that fits. If text would no longer be readable, it tells you, and offers a shorter cut or several parts.
@@ -37,7 +37,7 @@ Do not add lists of site names or names of other recorders: Chrome's store count
 | Permission | Why |
 |---|---|
 | `activeTab` | The recording is handed only to a page on which the user clicked OPR's button. It also shows a small picture and the name of that page in the panel. No access to any other site is asked for, now or later. |
-| `scripting` | Puts the finished video into that page's text box or attachment field when the user presses "Put into", as if the file had been dropped there. On the same page, at the user's word, it also draws lines, blurs clicked parts and shows a ring at each click, so that these are in the recording. |
+| `scripting` | Puts the finished video into that page's text box or attachment field when the user presses "Put into", as if the file had been dropped there. On the same page, at the user's word, it also draws lines, covers clicked parts, keeps them covered when the page changes, and shows a ring at each click, so that these are in the recording. |
 | `offscreen` | A service worker cannot record. The recording runs in a hidden document, so that it goes on when the panel is closed. |
 | `sidePanel` | The whole interface is in the side panel, beside the page and outside a recording of the tab. |
 | `storage` | Keeps the user's choices: countdown, size, devices, place of the camera, and a share server if the user connects one. |

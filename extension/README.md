@@ -17,8 +17,9 @@ recorder.js             hidden document: screen, microphone, camera; keeps the s
 worker.js               one recording: pictures and sound in, a file in private storage out, complete every second
 editor.js               exact cuts and copies that fit a size
 lib/spans               what is left when parts are cut out, and where the pauses are
-lib/onpage              runs in the recorded page: rings at clicks, drawn lines, blurred parts
+lib/onpage              runs in the recorded page: rings at clicks, drawn lines, hidden parts
 welcome.html            opened once: three steps and a box to practise on
+lib/seal                how the recorder sees in a picture that hidden parts are still covered
 lib/mp4 encoder sound audio scheduler compose timeline fit remake spans library insert places upload hear
 share/                  optional server for own links: one Cloudflare Worker over one bucket
 store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`); privacy page
@@ -33,7 +34,9 @@ Rules that came from faults seen in running code:
 - A recording with a camera begins with its first picture.
 - What is cut out, at the ends or in the middle, is not in the file that is sent, picture or sound.
 - A pause is cut only where nothing is heard and no picture changes outside the camera's bubble, and the user sees it before sending.
-- Draw, blur and rings work only on the page on which OPR's button was clicked; nothing of it is read, stored or sent.
+- Draw, hide and rings work only on the page on which OPR's button was clicked; nothing of it is stored or sent.
+- What is hidden is painted over in one grey, not blurred. In doubt more is covered: what the page puts where a hidden part was, beside it in its likeness, or elsewhere with the same words.
+- While something is hidden the page carries a seal (`lib/seal.js`), and the recorder takes only pictures of the tab that have it. Reloaded, another tab, script gone: the picture stands still and the panel says so. The user decides, never a message that may come late.
 - Every source is placed on one clock; holes in the sound become silence.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
 - A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
@@ -50,7 +53,7 @@ npm run browser                   the cases that lose recordings elsewhere, in a
 node test/panel.mjs               the panel in Chrome's side panel, with pictures in test/out
 node test/remake.mjs scroll 24    exact cuts and size targets, checked picture by picture
 node test/edits.mjs               start over, parts cut out of the middle, pauses
-node test/onpage.mjs              rings, lines and blur on the recorded page
+node test/onpage.mjs              rings and lines; hidden parts through everything that pages do to them, in every picture of the recording
 node test/bench.mjs               against the recorder settings of others: size, quality, sound, processor, memory
 node test/insert.mjs              every way in which a page may take a file
 node test/apps.mjs gitlab         a real product in Docker; meant for hosted machines

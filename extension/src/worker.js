@@ -8,6 +8,7 @@ import { PictureEncoder, encoders } from './lib/encoder.js';
 import { SoundEncoder } from './lib/sound.js';
 import { Composer, glide, place } from './lib/compose.js';
 import { Uploader } from './lib/upload.js';
+import { unseal } from './lib/seal.js';
 
 const now = () => performance.now() * 1000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -20,6 +21,7 @@ const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late pac
 const SAVE = 9e5; // how often everything there is goes to the disk: a crash loses about a second
 const LOW_SPACE = 100e6;
 const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost; twice as long after every opening that brought nothing
+const UNSEALED = 1000; // milliseconds without the seal until the user is told; the picture stands still from the first one
 const GLIDE = 280e3; // how long the camera takes from the corner to the full picture
 
 /** Stands for the screen when only the camera is recorded, which then covers it. */
@@ -40,6 +42,7 @@ class Recording {
   delay = { screen: Infinity, camera: Infinity };
   patience = NO_PICTURE;
   lastTs = -1;
+  looked = -Infinity;
   stats = { pictures: 0, skipped: 0, trouble: [] };
   covered = new Set(); // where the camera's bubble has stood
 
@@ -50,7 +53,7 @@ class Recording {
     this.file = await handle.createSyncAccessHandle();
     this.file.truncate(0);
     this.sound = sound ? await SoundEncoder.create(s => this.writer?.add(1, s), m => this.trouble(m)) : null;
-    const first = new Promise((yes, no) => { this.firstPicture = yes; setTimeout(no, 15000, new Error('The shared surface sent no picture.')); });
+    const first = new Promise((yes, no) => { this.firstPicture = yes; this.noPicture = no; setTimeout(no, 15000, new Error('The shared surface sent no picture.')); });
     if (video) this.read(video, f => this.onScreen(f)).then(() => { this.ended = true; postMessage({ type: 'ended' }); });
     else this.onScreen(blank());
     await first;
@@ -109,11 +112,46 @@ class Recording {
 
   onScreen(frame) {
     this.shot = this.taken(frame, 'screen');
+    // The tab that was chosen, or changed to, may be another one than OPR knows of.
+    if (this.tab && !this.guard && now() - this.looked > 1e6) {
+      this.looked = now();
+      const clean = unseal(frame);
+      if (clean) { clean.close(); this.guard = true; postMessage({ type: 'guarded' }); }
+    }
+    if (this.guard) {
+      const clean = unseal(frame);
+      this.unsealed?.close();
+      this.unsealed = clean ? null : frame;
+      if (!clean) { this.missing ??= setTimeout(() => this.stand(true), UNSEALED); return; }
+      this.stand(false);
+      frame.close();
+      frame = clean;
+    }
     this.screen?.close();
     this.screen = frame;
     this.fresh.screen = true;
     this.firstPicture?.();
     this.wake();
+  }
+
+  /** Whether the picture stands still because nobody vouches any more for what the user has hidden. */
+  stand(still) {
+    clearTimeout(this.missing);
+    this.missing = still || null;
+    if (still && !this.screen) return this.noPicture(new Error('What you have hidden is not in what you chose to record. Choose the tab in which you hid it, or show it all again there first.'));
+    if (still !== !!this.still) postMessage({ type: 'still', on: this.still = still });
+  }
+
+  /** From now on only pictures with the seal of the page are taken, or, when the user says so, all. */
+  setGuard(on) {
+    this.guard = on;
+    if (on) return;
+    this.stand(false);
+    const frame = this.unsealed;
+    this.unsealed = null;
+    if (!frame) return;
+    this.fresh.layout = true; // it belongs to now, not to when it was held back
+    this.onScreen(frame);
   }
 
   /** Stands for a camera; null switches it off. */
@@ -328,6 +366,7 @@ const orders = {
   sound({ name, stream }) { recording?.addSound(name, stream); },
   camera({ stream }) { recording?.setCamera(stream); },
   layout({ layout, at }) { recording?.arrange(layout, at); },
+  guard({ on }) { recording?.setGuard(on); },
   async peek() { await recording?.peek(); },
   mute({ name, on }) { if (recording) recording.mixer.source(name).muted = on; },
   async go() { await recording.go(); },

@@ -25,11 +25,18 @@ export function tell(text) {
   setTimeout(() => { if (line.parentNode === box) line.remove(); }, 3500);
 }
 
+/** What is hidden in the page that is meant now. */
+async function looked() {
+  const key = 'hidden' + (idle() ? page?.id : (await chrome.storage.session.get('home')).home);
+  hidden = (await chrome.storage.session.get(key))[key] ?? {};
+}
+
 /** The page beside the panel. Its address is only visible after a click on OPR's button there; without that OPR cannot reach it either. */
 async function look() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const place = tab?.url && /^https?:/.test(tab.url) ? placeOf(tab.url) : tab?.url?.startsWith(chrome.runtime.getURL('welcome.html')) ? { host: 'welcome', name: 'the practice page', own: true } : null;
   page = tab ? { id: tab.id, title: place ? tab.title : null, ...place } : null;
+  await looked();
   screen?.page?.(page);
 }
 export const here = () => page;
@@ -49,18 +56,22 @@ export function show(name, ...args) {
   screen.update?.(state);
 }
 
-/** Draw and blur on the page beside the panel. The state is what the page confirmed last. */
-let drawing = null, blurred = 0;
+/** Draw and hide on the page beside the panel. The state is what the page confirmed last. */
+let drawing = null, hidden = {};
 // While recording it is the page on which Record was pressed, whichever is beside the panel: only that one OPR may reach without stopping.
-const onPage = (mode, more) => chrome.runtime.sendMessage({ to: 'background', type: 'onpage', mode, tab: state.phase === 'idle' || state.phase === 'done' ? page?.id : undefined, ...more });
+const idle = () => state.phase === 'idle' || state.phase === 'done';
+const onPage = (mode, more) => chrome.runtime.sendMessage({ to: 'background', type: 'onpage', mode, tab: idle() ? page?.id : undefined, ...more });
 function pageTools(...modes) {
-  const note = el('p.soft.small'), all = modes.map(([mode, text]) => el('button.pill', { 'data-key': 'page-' + mode, onclick: () => onPage(drawing === mode ? null : mode) }, text));
+  const note = el('p.soft.small', { style: { margin: '8px 0 0' } }), all = modes.map(([mode, text]) => el('button.pill', { 'data-key': 'page-' + mode, onclick: () => onPage(drawing === mode ? null : mode) }, text));
   const clear = el('button.pill', { onclick: () => onPage(null, { clear: true }) }, 'Show it all again');
   const root = el('div', {}, el('div.cuts', {}, ...all, clear), note);
   const draw = () => {
     all.forEach((b, i) => b.setAttribute('aria-pressed', String(drawing === modes[i][0])));
-    clear.hidden = !blurred;
-    note.textContent = drawing === 'blur' ? 'Click what should be blurred in the page, again to show it. Esc when done. Look that it stays blurred.' : drawing === 'draw' ? 'Draw in the page; the lines fade by themselves. Esc when done.' : '';
+    clear.hidden = !hidden.count;
+    note.textContent = drawing === 'hide' ? 'Click what nobody should see; click a cover to show it again. Esc when done. This guards a recording of this tab only, and OPR cannot know if the page shows the same in another form. Watch the video before you send it.'
+      : drawing === 'draw' ? 'Draw in the page; the lines fade by themselves. Esc when done.'
+      : hidden.lost ? 'The page was loaded anew. What you had hidden in it can be seen again.'
+      : hidden.count ? 'Hidden in this page: ' + hidden.count + (hidden.wider ? '. The page drew something hidden anew, so OPR covers more, to be safe.' : '.') : '';
   };
   draw();
   return { root, draw };
@@ -179,7 +190,7 @@ async function start() {
   notice = null;
   await chrome.runtime.sendMessage({ to: 'background', type: 'wake' });
   await listening;
-  chrome.storage.session.set({ home: page?.id ?? null });
+  await chrome.storage.session.set({ home: page?.id ?? null });
   const { source, micOn, mic, cameraOn, camera, layout, countdown, look, fps, cleanVoice, server, uploadLive } = options;
   say('recorder', { type: 'start', options: null, source, mic: micOn && mic, camera: (cameraOn || source === 'camera') && camera, layout, countdown, look, fps, cleanVoice, target: target(), share: server && uploadLive && { ...server, id: newId() } });
 }
@@ -212,15 +223,17 @@ const SCREENS = {
       else recent.replaceChildren(el('h2', {}, 'Recent'), ...takes.slice(0, 3).map(row), ...(takes.length > 3 ? [el('button.take.soft', { onclick: () => show('list') }, 'All ' + takes.length + ' recordings')] : []));
     });
     const go = el('button.pill.wide.record', { onclick: start }, el('span.disc'), 'Record', key);
-    const tools = options.source === 'browser' && pageTools(['blur', 'Blur parts of this page']);
+    const bare = el('p.note', { hidden: true }, 'You have hidden parts of this page. OPR guards them only in a recording of the tab: in one of a window or the screen they show as soon as the page is loaded anew.');
+    const guards = () => { bare.hidden = !hidden.count || !['window', 'monitor'].includes(options.source); };
+    const tools = options.source === 'browser' && pageTools(['hide', 'Hide parts of this page']);
     queueMicrotask(() => { if (!document.activeElement || document.activeElement === document.body) go.focus({ focusVisible: false }); });
     return {
-      root: [head('OPR', round('list', 'Recordings', () => show('list')), round('gear', 'Settings', () => show('settings'))), warn, stage,
+      root: [head('OPR', round('list', 'Recordings', () => show('list')), round('gear', 'Settings', () => show('settings'))), warn, bare, stage,
         tools && tools.root, camera && cameraLook(camera), sources, only ? mic : el('div.pair', {}, device('camera', 'Camera'), mic), chosen.field,
         host && el('label.field', {}, 'Upload to ' + host + ' while recording', el('input', { type: 'checkbox', checked: options.uploadLive, onchange: e => keep({ uploadLive: e.target.checked }) })), go, recent].filter(Boolean),
       first: go,
-      page(p) { if (tools) tools.root.hidden = !p?.host || !!p.own; picture(); chosen.name(); },
-      onpage() { tools?.draw(); picture(); },
+      page(p) { if (tools) tools.root.hidden = !p?.host || !!p.own; if (tools) tools.draw(); guards(); picture(); chosen.name(); },
+      onpage() { if (tools) tools.draw(); guards(); picture(); },
       update(s) { if (s.error) { warn.textContent = s.error; warn.hidden = false; } go.disabled = s.phase !== 'idle'; },
       leave() { camera?.leave?.(); listen?.(); },
     };
@@ -255,13 +268,14 @@ const SCREENS = {
       return b;
     };
     const halt = el('button.pill.wide.record', { onclick: () => say('recorder', { type: 'stop' }) }, el('span.square'), 'Stop');
-    const tools = state.surface === 'browser' && pageTools(['draw', 'Draw'], ['blur', 'Blur']);
+    const tools = state.surface === 'browser' && pageTools(['draw', 'Draw'], ['hide', 'Hide']);
+    const bare = el('button.pill.wide', { hidden: true, onclick: () => chrome.runtime.sendMessage({ to: 'background', type: 'uncover' }) }, 'Record it as it is');
     const again = twice('button.pill', 'Start over', 'Really start over?', 'restart'), drop = twice('button.pill.danger', 'Discard', 'Really discard?', 'discard');
     let drawn = '', early;
     return {
-      root: [clock, meter, left, host, warn, stage, modes, state.hasMic ? el('div.pair', {}, pause, el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute)) : pause, tools && tools.root, halt, el('div.pair', {}, again, drop)].filter(Boolean),
+      root: [clock, meter, left, host, warn, bare, stage, modes, state.hasMic ? el('div.pair', {}, pause, el('div.device', { style: { gridTemplateColumns: '1fr' } }, mute)) : pause, tools && tools.root, halt, el('div.pair', {}, again, drop)].filter(Boolean),
       first: halt,
-      onpage() { tools?.draw(); },
+      onpage() { if (tools) tools.draw(); },
       update(s) {
         clock.textContent = time(s.seconds ?? 0);
         const limit = target(), bytes = s.bytes ?? 0;
@@ -273,8 +287,10 @@ const SCREENS = {
         meter.classList.toggle('over', limit > 0 && bytes > limit);
         const more = (limit - bytes) / rate;
         left.textContent = size(bytes) + (!limit || s.seconds < 10 || !rate ? '' : bytes > limit * OUTGROWN ? '. Too long for ' + size(limit) + ' in one piece; it can go in parts.' : bytes > limit ? '. OPR will make it fit ' + size(limit) + '.' : more < 3600 ? ' of ' + size(limit) + ', about ' + (more < 90 ? Math.round(more / 10) * 10 + ' s' : Math.round(more / 60) + ' min') + ' left' : ' of ' + size(limit));
-        warn.hidden = !s.warning;
-        warn.textContent = s.warning ?? '';
+        bare.hidden = !s.still;
+        const told = s.still ? 'The picture stands still, the sound goes on: what you have hidden could be seen now. The page was loaded anew, or another one is shown. Hide it again and press Esc, go back, or record it as it is.' : s.warning ?? '';
+        warn.hidden = !told;
+        if (warn.textContent !== told) warn.textContent = told;
         level.style.height = s.muted ? 0 : Math.min(100, Math.sqrt(s.levels?.mic ?? 0) * 100) + '%';
         if (camera && s.mode && s.mode !== options.layout.mode) { options.layout.mode = s.mode; camera.draw(); drawModes(); }
         const now = s.phase + s.muted;
@@ -344,10 +360,9 @@ channel.onmessage = ({ data }) => {
   if (data.type === 'link') screen.link?.(data);
   if (data.type === 'peek') screen.peek?.(data.picture);
   if (data.type === 'onpage') {
-    drawing = data.mode;
-    blurred = data.blurred ?? blurred;
+    if ('mode' in data) drawing = data.mode;
     if (data.failed) tell("Click OPR's button in the toolbar on that page first.");
-    screen.onpage?.();
+    looked().then(() => screen.onpage?.());
   }
   if (data.type !== 'state') return;
   answered();
