@@ -57,6 +57,9 @@ class Recording {
     if (video) this.read(video, f => this.onScreen(f)).then(() => { this.ended = true; postMessage({ type: 'ended' }); });
     else this.onScreen(blank());
     await first;
+    this.firstAt = now();
+    // On Linux that bar has been seen to open long after the capture began, later than the wait below: see go().
+    this.late = !!video && navigator.userAgent.includes('Linux');
     // Chrome's own "sharing this tab" bar makes the tab smaller a moment after the capture has begun. The frame is chosen after that.
     for (let size = '', since = 0, began = now(); now() - since < 400e3 && now() - began < 2e6; await sleep(40)) {
       const s = this.screen.displayWidth + 'x' + this.screen.displayHeight;
@@ -290,6 +293,8 @@ class Recording {
   }
 
   async go() {
+    // With a countdown these two seconds are long over. With none the size is not trusted before, or a black strip stays below the tab.
+    while (this.late && now() - this.firstAt < 2e6) await sleep(40);
     while (Math.abs(this.screen.displayWidth - this.w) > 1 || Math.abs(this.screen.displayHeight - this.h) > 1) await this.frame();
     postMessage({ type: 'started', w: this.w, h: this.h });
     this.timeline.start(now());

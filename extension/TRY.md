@@ -5,7 +5,7 @@ Things that cannot be tested without you: a real camera and microphone, the whol
 **Install.** `chrome://extensions` → *Developer mode* on → *Load unpacked* → choose the folder `extension/src`. (Already installed from there? Press the round arrow on OPR's card, then close and open the panel.) A welcome page opens. Pin OPR (puzzle piece, then the pin).
 
 1. **First impression (2 min).** Follow the welcome page without this list. Where did you hesitate? That is the most useful answer of all.
-2. **Camera and microphone (3 min).** On any page: click OPR, switch on Camera and Mic, open *Customize camera*, record a tab for 30 seconds while talking. Drag the camera, press *Full*, then *Bubble*. Watch it: are lips and voice together? Is the voice clear? How large is the file?
+2. **Camera and microphone (3 min).** On any page: click OPR, switch on Camera and Mic (both must then say *On*), open *Customize camera* below Record, record a tab for 30 seconds while talking. Drag the camera, press *Full*, then *Bubble*. Watch it: are lips and voice together? Is the voice clear? How large is the file?
 3. **Whole screen (2 min).** Close or cover what is private first: everything on the screen is recorded, notifications too. Choose *Screen*, record 20 seconds, scroll in another program, stop with a click on OPR's button. Is text sharp?
 4. **GitHub (2 min).** Open a new issue in `opr-integration-test`, click OPR, record 10 seconds, *Put into GitHub*. A video should appear in the text box. Close the page without creating the issue.
 5. **Gmail (3 min).** Open two new mails, both with nobody in *To*. Click into the text of one, click OPR, choose a recording from the list, *Put into Gmail*. It should be attached to that one only. Discard both drafts.

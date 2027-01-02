@@ -43,7 +43,7 @@ try {
   await words('Stop');
   await sleep(13000);
   await panel('recording');
-  await p.run("[...document.querySelectorAll('button')].find(b => b.innerText === 'Stop').click()");
+  await p.run("document.querySelector('.record').click()"); // Stop
   await words('Put into');
   await p.run("const n = document.querySelector('.name'); n.value = 'Pay button jumps'; n.dispatchEvent(new Event('change')); const g = document.querySelectorAll('.grip'); for (let i = 0; i < 3; i++) g[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true })); for (let i = 0; i < 2; i++) g[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }));");
   await sleep(700);
@@ -59,8 +59,8 @@ try {
     ['1-put-it-there', 'filled', 'given', 'Put it directly where you need it.', 'One press hands the video to the page, like a file you attached.'],
     ['2-choose', 'page', 'home', 'Record something.', 'A tab, a window, the screen or just you. No account.'],
     ['3-recording', 'shop', 'recording', 'See what you record, and how large it is.', 'OPR watches the size while you record.'],
-    ['4-camera', 'shop', 'look', 'Your camera, your way.', 'Place it, shape it, frame it. Move it or fill the picture while you record.'],
-    ['5-cut', 'shop', 'cut', 'Make it fit.', 'Cut the ends. If it is still too large, OPR makes a smaller copy, or says that text would blur.'],
+    ['4-camera', 'page', 'look', 'Your camera, your way.', 'Place it, shape it, frame it. Move it or fill the picture while you record.'],
+    ['5-cut', 'shop', 'cut', 'Make it fit.', 'Cut ends, parts or pauses. If it is still too large, OPR makes a smaller copy, or says that text would blur.'],
   ];
   for (const [name, left, right, title, text] of shots) {
     await frame.run(`document.querySelector('h1').textContent = ${JSON.stringify(title)}; document.querySelector('p').textContent = ${JSON.stringify(text)}; for (const [q, n] of [['.page', ${JSON.stringify(left)}], ['.panel', ${JSON.stringify(right)}]]) { const i = new Image(); i.src = '/store/pictures/' + n + '.png'; await i.decode(); document.querySelector(q).style.backgroundImage = 'url(' + i.src + ')'; } await new Promise(r => setTimeout(r, 300));`);

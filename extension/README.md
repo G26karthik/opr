@@ -22,7 +22,8 @@ welcome.html            opened once: three steps and a box to practise on
 lib/seal                how the recorder sees in a picture that hidden parts are still covered
 lib/mp4 encoder sound audio scheduler compose timeline fit remake spans library insert places upload hear
 share/                  optional server for own links: one Cloudflare Worker over one bucket
-store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`); privacy page
+store/                  store entry: texts, pictures and the package (`npm run pictures`, `npm run package`)
+                        the privacy page is part of the website: ../site/pages/extension-privacy.html
 ```
 
 Rules that came from faults seen in running code:

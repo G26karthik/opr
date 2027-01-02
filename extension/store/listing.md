@@ -7,7 +7,7 @@ What the stores ask for was read on 27 December 2026 on [developer.chrome.com](h
 
 **Name** and **short description** come from the manifest: "OPR: screen recorder" and "Record a tab, a window, the screen or yourself, make it fit, and put the MP4 directly into the page you are writing on. No account."
 **Language:** English. **Website:** `https://github.com/G26karthik/opr`. **Support:** `https://github.com/G26karthik/opr/issues`.
-**Privacy policy:** `https://g26karthik.github.io/opr/extension/privacy/` (text: `store/privacy.html`; online after the desktop release of 28 December, see *Privacy page*).
+**Privacy policy:** `https://g26karthik.github.io/opr/extension/privacy/` (text: `site/pages/extension-privacy.html`, see *Privacy page*).
 
 **Description:**
 
@@ -59,11 +59,12 @@ Leave the others empty; what people show or say in a recording counts as website
 
 > No account or password is needed. No website has to be signed in to.
 > 1. After the installation a welcome page with a practice box opens. Click OPR's button in the toolbar there. The side panel opens.
-> 2. Press Record, choose any tab in the browser's window, and wait for the countdown. The badge says REC.
-> 3. Press Stop in the panel. Drag an end of the bar below the video to cut it.
+> 2. Press Record. In the browser's window choose the tab "Welcome to OPR" (or any other) and confirm. Wait for the countdown; the badge says REC.
+> 3. Press Stop, at the top of the panel. Drag an end of the bar below the video to cut it.
 > 4. Press "Put into the practice page". The video appears in the box. Nothing is uploaded.
 > 5. To see it on a website, open any page with a text box that takes files, click into the box, click OPR's button and press "Put into". If two text boxes could be meant, OPR outlines them and asks for a click.
-> Camera and microphone are off until switched on in the panel; the browser then asks once.
+> 6. "Hide parts of this page", below Record, shows what the `scripting` permission is for besides handing over: click something on the page, press Esc, and record that tab.
+> Camera and microphone are off until switched on in the panel; the browser then asks once, on a page of OPR's own.
 > "Links from your own server" in the settings is for people who run a server of their own. Without one the extension makes no network requests.
 
 ## Only Chrome
@@ -90,16 +91,15 @@ Leave the others empty; what people show or say in a recording counts as website
 
 ## Privacy page
 
-The desktop release replaces the whole website on 28 December at 09:00 in India, so a page added earlier would vanish. The page is in the branch
-`extension-privacy-page` (draft pull request for `dev`). `sh store/publish-privacy.sh <checkout of that branch>` adds this one file to the live website. It refuses until 1.2.0 and
-its website are out, and never overwrites. The pull request has to be merged as well: the next complete build of the website would drop the page otherwise.
+One source: `site/pages/extension-privacy.html`. Every build of the website has it (`python site/build.py` to look, `sh site/publish.sh` to publish). On 2 January 2027 the address
+served the wording of 27 December. The wording of 2 January (drawing and covering) waits for the owner's yes: publishing the website from a tree that has it is publishing it.
 
 ## Checklist
 
 1. **Try it** with real devices: [TRY.md](../TRY.md).
 2. **Chrome account** (owner): [chrome.google.com/webstore/devconsole](https://chrome.google.com/webstore/devconsole). Two-step sign-in on, one-time fee of 5 dollars, publisher name, a confirmed contact address, trader or non-trader. The contact address is public, and so is what a trader enters: use an address made for this. The account's address cannot be changed later.
 3. **Edge account** (owner): [partner.microsoft.com](https://partner.microsoft.com/dashboard/microsoftedge) with a Microsoft or GitHub sign-in. Free. Type *Individual*; country and type cannot be changed later.
-4. Privacy page online and readable without a sign-in.
+4. Privacy page in the wording of 2 January approved by the owner, online and readable without a sign-in.
 5. The package of the last green run of *Extension* on GitHub (artifact `package`: the zip and `BUILD.json` with its commit and sha256). `python tools/check.py --only extension-package`
    builds the same bytes from that commit, and `python tools/check.py --release ext-v2.0.0` says whether the versions agree.
 6. Upload to both as a draft, paste the texts above, add the pictures.

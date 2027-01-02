@@ -163,7 +163,7 @@ try {
   // The panel's own button, and the keyboard, which arrives on Stop.
   const ui = () => p.page.run("const b = document.querySelector('[data-key=page-draw]'); return { focus: document.activeElement.textContent, draw: b?.getAttribute('aria-pressed') }");
   await when('the panel shows the recording', async () => (await ui()).draw);
-  check('the keyboard is on Stop', (await ui()).focus === 'Stop', await ui());
+  check('the keyboard is on Stop', (await ui()).focus.startsWith('Stop'), await ui());
   await p.page.run("document.querySelector('[data-key=page-draw]').click()");
   await when('the button is pressed and the page listens', async () => (await ui()).draw === 'true' && (await seen()).pointer === 'auto');
   await mouse('mousePressed', 300, 400);
@@ -173,8 +173,10 @@ try {
   await p.say('stop');
   const { take } = await p.until('idle');
   const file = await p.save(take.id, 'onpage.mp4', s);
+  // Chrome's bar makes the tab lower. A recording that kept the height from before it would have a black strip below.
+  check('the recording has the shape of the tab', Math.abs(info.h - h * info.w / w) <= 3, { recorded: [info.w, info.h], page: [w, h] });
   // One row of the last picture but half a second, across the line.
-  const at = Math.round(600 * info.w / w), row = Math.round(400 * info.w / w); // Chrome's bar may open after the size was chosen, and leave a strip below
+  const at = Math.round(600 * info.w / w), row = Math.round(400 * info.w / w); // by the width, which the bar does not change
   const strip = execFileSync('ffmpeg', ['-v', 'error', '-ss', String(Math.max(0, take.seconds - 0.5)), '-i', file, '-frames:v', '1', '-vf', 'crop=2:24:' + at + ':' + (row - 12), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
   let red = 0;
   for (let i = 0; i < strip.length; i += 3) if (strip[i] > 150 && strip[i + 1] < 100 && strip[i + 2] < 100) red++;
