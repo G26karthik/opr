@@ -4,6 +4,8 @@
 *.yuv
 *.h264
 !crates/engine/tests/data/*
+# The website's clips and films are in the repository, so that a checkout builds without a network. Each under 1.5 MB (tools/check.py).
+!site/static/video/*.mp4
 /bench-out
 /dist
 __pycache__/

@@ -3,7 +3,7 @@
 use crate::{
     Error, Result,
     frame::{Image, Rect},
-    platform::{Display, Source, Window, locate},
+    platform::{Display, Source, Window, guard, locate},
     pointer::{LEFT, RIGHT},
 };
 use std::{collections::HashMap, mem, ptr, slice};
@@ -92,10 +92,12 @@ pub fn windows() -> Result<Vec<Window>> {
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         let mut cloaked = 0u32;
         let _ = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4) };
-        let (mut title, mut class) = ([0; 512], [0; 64]);
+        if !may_see(hwnd) {
+            continue; // before its title is read
+        }
+        let (mut title, class) = ([0; 512], class_of(hwnd));
         unsafe { GetWindowTextW(hwnd, &mut title) };
-        unsafe { GetClassNameW(hwnd, &mut class) };
-        let (title, class) = (utf16(&title), utf16(&class));
+        let title = utf16(&title);
         let tool = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
         if pid == own
             || cloaked != 0
@@ -111,6 +113,19 @@ pub fn windows() -> Result<Vec<Window>> {
         windows.push(Window { id: hwnd.0 as u64, title, app });
     }
     Ok(windows)
+}
+
+/// Whether this build may look at the window (platform/guard.rs).
+pub(super) fn may_see(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    guard::window(pid, || class_of(hwnd))
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0; 64];
+    unsafe { GetClassNameW(hwnd, &mut class) };
+    utf16(&class)
 }
 
 /// Where the source is now on the virtual desktop, in physical pixels; `None` when it is
@@ -129,6 +144,9 @@ pub fn source_rect(source: &Source) -> Option<Rect> {
 
 /// The pointer on the virtual desktop in physical pixels, and the buttons held ([`crate::pointer`]).
 pub fn pointer() -> Option<(i32, i32, u8)> {
+    if !guard::screen() {
+        return None;
+    }
     let _physical = Physical::enter();
     let mut at = POINT::default();
     unsafe { GetCursorPos(&mut at) }.ok()?;
@@ -141,6 +159,9 @@ pub fn pointer() -> Option<(i32, i32, u8)> {
 
 /// An opaque copy of the display as it looks now.
 pub fn screenshot(display: &str) -> Result<Image> {
+    if !guard::screen() {
+        return Err(guard::refused());
+    }
     let _physical = Physical::enter();
     let fail = |e| Error::platform("Capturing the screen", e);
     let rect = display_rect(display).ok_or(Error::SourceClosed)?;
@@ -164,6 +185,9 @@ pub fn screenshot(display: &str) -> Result<Image> {
 pub fn window_picture(id: u64) -> Result<Image> {
     let _physical = Physical::enter();
     let hwnd = HWND(id as _);
+    if !may_see(hwnd) {
+        return Err(guard::refused());
+    }
     if unsafe { IsIconic(hwnd) }.as_bool() {
         return Err(Error::Unsupported("the window is minimised".into()));
     }
@@ -201,6 +225,9 @@ pub fn window_picture(id: u64) -> Result<Image> {
 pub fn window_icon(id: u64) -> Option<Image> {
     const SIDE: u32 = 32;
     let hwnd = HWND(id as _);
+    if !may_see(hwnd) {
+        return None;
+    }
     let ask = |kind: u32| {
         let mut icon = 0;
         let (kind, wait) = (WPARAM(kind as usize), SMTO_ABORTIFHUNG);
@@ -472,6 +499,19 @@ mod tests {
         unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) }.unwrap();
         assert!(matches!(window_picture(id), Err(Error::Unsupported(_))));
         unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    /// Only on a CI machine: were the guard broken, this would read the windows of whoever ran it.
+    #[cfg(feature = "test-devices")]
+    #[test]
+    fn the_driven_application_sees_no_window_of_anybody_else_on_windows() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return eprintln!("skipped: runs on a CI machine");
+        }
+        let theirs = unsafe { GetDesktopWindow() };
+        assert!(!may_see(theirs) && window_icon(theirs.0 as u64).is_none());
+        assert!(window_picture(theirs.0 as u64).is_err() && screenshot(&displays().unwrap()[0].id).is_err());
+        assert!(windows().unwrap().is_empty() && pointer().is_none());
     }
 
     #[test]

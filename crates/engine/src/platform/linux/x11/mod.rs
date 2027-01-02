@@ -12,7 +12,7 @@ pub use clipboard::copy_file;
 use crate::{
     Error, Result,
     frame::{Image, Rect},
-    platform::{Display, Source, Window, locate},
+    platform::{Display, Source, Window, guard, locate},
     pointer::{LEFT, RIGHT},
 };
 use std::cell::RefCell;
@@ -85,6 +85,9 @@ fn monitors(conn: &RustConnection, root: u32) -> Result<Vec<Display>> {
 /// is read many times a second.
 pub fn pointer() -> Option<(i32, i32, u8)> {
     thread_local!(static CONNECTION: RefCell<Option<(RustConnection, u32)>> = const { RefCell::new(None) });
+    if !guard::screen() {
+        return None;
+    }
     CONNECTION.with_borrow_mut(|cached| {
         let (conn, root) = match cached {
             Some(c) => c,
@@ -135,7 +138,13 @@ pub fn windows() -> Result<Vec<Window>> {
     for id in list.value32().into_iter().flatten() {
         let Ok(attributes) = conn.get_window_attributes(id).map_err(fail)?.reply() else { continue };
         let pid = conn.get_property(false, id, atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1).map_err(fail)?;
-        let own = pid.reply().ok().and_then(|r| r.value32()?.next()) == Some(std::process::id());
+        let pid = pid.reply().ok().and_then(|r| r.value32()?.next());
+        let own = pid == Some(std::process::id());
+        // WM_CLASS holds the instance and the class name.
+        let class = text(&conn, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into())?.unwrap_or_default();
+        if !may_see_class(pid, &class) {
+            continue; // before its title is read
+        }
         let title = text(&conn, id, atoms._NET_WM_NAME, atoms.UTF8_STRING)?
             .or(text(&conn, id, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())?)
             .unwrap_or_default();
@@ -148,12 +157,25 @@ pub fn windows() -> Result<Vec<Window>> {
         if attributes.map_state != MapState::VIEWABLE || own || part_of_desktop || title.is_empty() {
             continue;
         }
-        // WM_CLASS holds the instance and the class name; the class is the one people know.
-        let class = text(&conn, id, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into())?.unwrap_or_default();
+        // Of the two names the class is the one people know.
         let app = class.split('\0').rfind(|s| !s.is_empty()).unwrap_or_default().to_owned();
         windows.push(Window { id: id.into(), title, app });
     }
     Ok(windows)
+}
+
+fn may_see_class(pid: Option<u32>, class: &str) -> bool {
+    class.split('\0').any(|name| guard::window(pid.unwrap_or(0), || name.to_owned()))
+}
+
+/// Whether this build may look at the window (platform/guard.rs).
+fn may_see(conn: &RustConnection, window: u32) -> bool {
+    let value = |name: &[u8]| conn.intern_atom(false, name).ok()?.reply().ok();
+    let pid = value(b"_NET_WM_PID").and_then(|a| {
+        conn.get_property(false, window, a.atom, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?.value32()?.next()
+    });
+    let class = text(conn, window, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
+    may_see_class(pid, &class.ok().flatten().unwrap_or_default())
 }
 
 fn text(conn: &RustConnection, window: u32, property: u32, kind: u32) -> Result<Option<String>> {
@@ -165,6 +187,9 @@ fn text(conn: &RustConnection, window: u32, property: u32, kind: u32) -> Result<
 /// has: without one the server keeps no picture of a window, and asking for one makes the window draw itself anew.
 pub fn window_picture(id: u32) -> Result<Image> {
     let (conn, root) = connect()?;
+    if !may_see(&conn, id) {
+        return Err(guard::refused());
+    }
     let manager = Atoms::new(&conn).map_err(fail)?.reply().map_err(fail)?._NET_WM_CM_S0;
     if conn.get_selection_owner(manager).map_err(fail)?.reply().map_err(fail)?.owner == x11rb::NONE {
         return Err(Error::Unsupported("there is no compositing manager".into()));
@@ -194,6 +219,9 @@ pub fn window_picture(id: u32) -> Result<Image> {
 /// The window's icon as premultiplied BGRA: the smallest that is at least 32 pixels wide, else the largest.
 pub fn window_icon(id: u32) -> Option<Image> {
     let (conn, _) = connect().ok()?;
+    if !may_see(&conn, id) {
+        return None;
+    }
     let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
     let sizes = conn.get_property(false, id, atoms._NET_WM_ICON, AtomEnum::CARDINAL, 0, 1 << 20).ok()?.reply().ok()?;
     best_icon(&sizes.value32()?.collect::<Vec<_>>())
@@ -231,6 +259,9 @@ fn opaque(mut data: Vec<u8>, w: u32, h: u32) -> Result<Image> {
 
 /// An opaque copy of a display, for the region selector.
 pub fn screenshot(display: &str) -> Result<Image> {
+    if !guard::screen() {
+        return Err(guard::refused());
+    }
     let (conn, root) = connect()?;
     let rect = monitors(&conn, root)?.into_iter().find(|d| d.id == display).ok_or(Error::SourceClosed)?.rect;
     let (w, h) = (rect.w as u16, rect.h as u16);

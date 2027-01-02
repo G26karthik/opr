@@ -5,7 +5,7 @@ use super::now;
 use crate::{
     Error, Result,
     audio::{AudioInput, CHANNELS, RATE, block_start},
-    platform::Device,
+    platform::{Device, guard},
     timeline::SECOND,
 };
 use cpal::{
@@ -36,6 +36,9 @@ fn id(device: &impl DeviceTrait) -> Option<String> {
 }
 
 pub fn microphones() -> Result<Vec<Device>> {
+    if !guard::devices() {
+        return Ok(Vec::new());
+    }
     let host = host()?;
     let default = host.default_input_device().as_ref().and_then(id);
     let devices = host.input_devices().map_err(|e| to_error(&e, "microphone", "Listing microphones"))?;
@@ -52,11 +55,17 @@ pub fn microphones() -> Result<Vec<Device>> {
 
 /// An empty `id` is the default microphone, which the capture then follows.
 pub fn open_microphone(id: &str, _reduce_echo: bool) -> Result<Box<dyn AudioInput>> {
+    if !guard::devices() {
+        return Err(Error::DeviceLost("microphone"));
+    }
     Capture::open(Pick::Microphone(id.to_owned())).map(|c| Box::new(c) as _)
 }
 
 /// Everything the default output plays: its monitor source. Follows the default output.
 pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
+    if !guard::devices() {
+        return Err(Error::DeviceLost("audio device"));
+    }
     Capture::open(Pick::Monitor).map(|c| Box::new(c) as _)
 }
 

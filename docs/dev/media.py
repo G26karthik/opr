@@ -84,17 +84,15 @@ STAGE, RECORD = shot("1.2-camera.png", (31, 121, 629, 457), 560), shot("1.2-came
 # file, the part of it that matters, headline, one line
 FEATURES = [("1.2-windows.png", (20, 174, 623, 690), "Record one window and leave the rest out.", "Whatever pops up in front of it stays out of the video; or take the whole screen, or draw an area."),
             ("1.2-camera.png", (14, 105, 646, 610), "Put your face in a corner, or don't.", "Circle, square or a shape you draw: drag it, resize it, hide it."),
-            ("1.2-cut.png", (14, 484, 646, 838), "Cut off the fumbling at the start.", "Drag two handles, and the cut lands on the exact frame.")]
+            ("1.2-cut.png", (14, 484, 646, 838), "Cut off the fumbling at the start.", "Drag two handles. Nothing is compressed again, and the original stays.")]
 FEATURES = [(shot(name, crop, 560), (crop[3] - crop[1]) / (crop[2] - crop[0]), head, line) for name, crop, head, line in FEATURES]
 SAID = " ".join(f"{head} {line}" for _, _, head, line in FEATURES)
 for name, box in (("windows", (20, 174, 623, 690)), ("camera", (14, 105, 646, 610)), ("cut", (14, 484, 646, 838))):  # the same parts, for docs/FEATURES.md
     Image.open(MEDIA / "ui" / f"1.2-{name}.png").crop(box).save(MEDIA / "ui" / f"part-{name}.png", optimize=True)
-ROWS = [("Camtasia", "335"), ("OBS Studio", "194"), ("ShareX", "168"), ("Cap", "148"), ("Loom", "142"), ("Bandicam", "63.4"), ("OPR", "4.1")]
-SIZES = "Windows download in MB, drawn to scale: " + ", ".join(f"{n} {v}" for n, v in ROWS) + ". From the makers' release pages and file headers, 25 December 2026."
-# big number, two lines that say what it is, two lines to compare with
-FACTS = [("4–7%", ("of one processor thread", "while it records 1080p"), ("OBS Studio, as installed:", "17–22%")),
-         ("30 MB", ("an hour of typing code,", "nobody speaking"), ("OBS, constant quality: 71 MB", "OBS, as installed: 2,705 MB")),
-         ("9.4 MB", ("on your disk,", "in four files"), ("OBS Studio:", "617 MB"))]
+# big number, two lines that say what it is, two lines that say when that is true
+FACTS = [("4.1 MB", ("to download on Windows,", "9.4 MB once unzipped"), ("macOS: 3.9 MB", "Linux AppImage: 6.4 MB")),
+         ("6 MB", ("of memory while it waits,", "before you record"), ("one hosted Windows computer,", "no camera or microphone")),
+         ("0", ("accounts, uploads,", "watermarks or time limits"), ("free and open source:", "MIT or Apache 2.0"))]
 
 for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     # the dark ground is near GitHub's: a hairline keeps the card's edge
@@ -103,18 +101,15 @@ for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     mark = lambda x, y, s: corners(x, y, s, s, s * .29, s * .1, type_) + dot(x + s / 2, y + s / 2, s * .24)
 
     b = card(1280, 620) + mark(72, 68, 54) + text("OPR", 148, 118, 70, type_, BIG, .03)
-    b += text("The ", 68, 290, 172, type_, BIG) + text("4 MB", 68 + width(BIG, "The ", 172), 290, 172, RED, BIG)
-    b += text("screen", 68, 432, 172, type_, BIG) + text("recorder.", 68, 574, 172, type_, BIG)
+    b += text("Don’t", 68, 290, 154, type_, BIG) + text("type it.", 68, 432, 154, type_, BIG) + text("Show it.", 68, 574, 154, RED, BIG)
     b += rounded(APP, 806, 52, 392, 514, 14) + corners(780, 28, 444, 562, 70, 14, type_)
-    svg(f"hero-{theme}.svg", 1280, 620, "OPR, the 4 MB screen recorder, with its window: a camera picture on a recorded editor and the red Record button", b)
+    svg(f"hero-{theme}.svg", 1280, 620, "Don’t type it. Show it. OPR, with its window: a camera picture on a recorded editor and the red Record button", b)
 
     b = card(600, 1030) + mark(36, 36, 48) + text("OPR", 102, 80, 62, type_, BIG, .03)
-    big = int(528 / max(width(BIG, t, 1) for t in ("The 4 MB", "screen", "recorder.")))  # the headline takes the full width
-    b += text("The ", 36, 250, big, type_, BIG) + text("4 MB", 36 + width(BIG, "The ", big), 250, big, RED, BIG)
-    b += text("screen", 36, 402, big, type_, BIG) + text("recorder.", 36, 554, big, type_, BIG)
+    b += text("Don’t", 36, 236, 180, type_, BIG) + text("type it.", 36, 400, 180, type_, BIG) + text("Show it.", 36, 564, 180, RED, BIG)
     b += rounded(STAGE, 60, 622, 480, 270, 7) + rounded(RECORD, 60, 910, 480, 67, 33.5)  # the stage and the record bar, each with its own shape
     b += corners(40, 602, 520, 400, 60, 12, type_)
-    svg(f"hero-{theme}-narrow.svg", 600, 1030, "OPR, the 4 MB screen recorder, with its window: a camera picture on a recorded editor and the red Record button", b)
+    svg(f"hero-{theme}-narrow.svg", 600, 1030, "Don’t type it. Show it. OPR, with its window: a camera picture on a recorded editor and the red Record button", b)
 
     h, rows = 40, ""
     for i, (href, ratio, head, line) in enumerate(FEATURES):
@@ -181,30 +176,6 @@ for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
         if theme == "light":
             print(f'get-{key}: width="{round(w * .6)}" in README.md')
 
-    bar = lambda x, y, w, h, ours: f'<rect x="{x}" y="{y}" width="{w:.1f}" height="{h}" fill="{RED if ours else type_}" fill-opacity="{1 if ours else .82}"/>'
-
-    b = card(1100, 544) + text("What you download on Windows, in MB", 56, 71, 44, type_, BIG)
-    for i, (who, mb) in enumerate(ROWS):
-        y, ours = 106 + i * 45, who == "OPR"
-        length = float(mb) * 2.1
-        y += 8 if ours else 0
-        b += text(who, 262, y + 26, 29, RED if ours else type_, TXT, anchor="end") + bar(290, y, length, 34, ours)
-        b += text(mb, 318, y + 52, 76, RED, BIG) if ours else text(mb, 290 + length + 16, y + 29, 36, type_, BIG)
-    b += text("Windows x64, from the makers' release pages and file headers, 25 December 2026.", 56, 476, 22, type_)
-    b += text("1 MB is 1,000,000 bytes. Bars drawn to scale.", 56, 502, 22, type_)
-    svg(f"sizes-{theme}.svg", 1100, 544, SIZES, b)
-
-    b = card(600, 632) + text("What you download on Windows, in MB", 28, 66, 39, type_, BIG)
-    for i, (who, mb) in enumerate(ROWS):
-        y, ours = 104 + i * 53, who == "OPR"
-        length = float(mb) * 1.0
-        y += 10 if ours else 0
-        b += text(who, 170, y + 29, 28, RED if ours else type_, TXT, anchor="end") + bar(184, y, length, 38, ours)
-        b += text(mb, 204, y + 56, 80, RED, BIG) if ours else text(mb, 184 + length + 12, y + 32, 38, type_, BIG)
-    for i, line in enumerate(("From the makers' release pages and", "file headers, 25 December 2026.", "Bars drawn to scale.")):
-        b += text(line, 28, 534 + i * 28, 23, type_)
-    svg(f"sizes-{theme}-narrow.svg", 600, 632, SIZES, b)
-
     # the film's own button: without it the moving preview reads as one more chart
     label = "Watch the film"
     w = round(width(BIG, label, 42) + 58 + 2 * 36 + 20)
@@ -215,7 +186,7 @@ for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     if theme == "light":
         print(f'watch: width="{round(w * .6)}" in README.md')
 
-    alt = "Measured: " + "; ".join(f"{n} {' '.join(what)} ({', '.join(other)})" for n, what, other in FACTS) + "."
+    alt = "; ".join(f"{n} {' '.join(what)} ({', '.join(other)})" for n, what, other in FACTS) + "."
     b, n_ = card(1100, 330), card(600, 850)
     for i, (n, what, other) in enumerate(FACTS):
         x, y = 190 + i * 360, i * 280

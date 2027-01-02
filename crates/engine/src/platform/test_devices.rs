@@ -1,6 +1,7 @@
 //! Feature `test-devices`, never in a release: a synthetic camera and a microphone fed from a WAV file, so that the
 //! whole application can be driven without the user's devices. A build with it cannot open a real camera, microphone or
-//! system sound, nor even list them: nothing here calls the code that does. No screen pictures are taken either.
+//! system sound, nor even list them: nothing here calls the code that does, and that code refuses (guard.rs). The
+//! same goes for the screen and for windows other than its own and the harness's.
 //!
 //! Both devices count from one epoch: the camera flashes and the microphone beeps at every full `PERIOD` of it.
 
@@ -71,9 +72,10 @@ pub fn open_system_audio() -> Result<Box<dyn AudioInput>> {
     Ok(Box::new(Player::new(sound.unwrap_or_default(), false)))
 }
 
-/// The application's still preview would photograph the real desktop.
+/// The application's still preview would photograph the real desktop. The scripts look for the last words in a binary
+/// before they start it (liveproc.py): a build without them is not kept from the screen and other windows.
 pub fn screenshot(_: &str) -> Result<Image> {
-    Err(Error::Unsupported("no screen pictures with test devices".into()))
+    Err(Error::Unsupported("no screen pictures with test devices (opr-test-sources-only)".into()))
 }
 
 /// The samples of a 48 kHz, 16-bit mono WAV file.
