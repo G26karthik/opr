@@ -7,7 +7,7 @@ With --draft and the day it comes out, they come from the draft of DESCRIBES, fo
 A domain of its own on GitHub Pages: put it into DOMAIN and point its DNS there. Another host (docs/dev/AMPLIFY.md): set SITE_BASE.
 Everything a build needs is in this folder, the films too. Without a network it takes the release from release.json.
 """
-import argparse, html, json, os, re, shutil, subprocess, urllib.parse, urllib.request
+import argparse, datetime, html, json, os, re, shutil, subprocess, urllib.parse, urllib.request
 from pathlib import Path
 
 DOMAIN = ""  # for example "opr.example"
@@ -51,6 +51,11 @@ def values(rel):
         v[key], v[key + "_mb"] = url, f"{size / 1e6:.1f}"
     v["max_mb"] = str(int(max(float(v[k]) for k in v if k.endswith("_mb"))) + 1)
     v["host"], v["robots"] = LOGS[bool(AMPLIFY)], '<meta name="robots" content="noindex">' if PREVIEW else ""
+    # The day of the release as the changelog gives it; GitHub's is in UTC and may be the day before.
+    log = HERE.parent / "CHANGELOG.md"  # not there when the folder is built on its own
+    said = log.exists() and re.search(rf"^## {re.escape(rel['version'])} \((\d{{4}}-\d\d-\d\d)\)", log.read_text(encoding="utf-8"), re.M)
+    day = datetime.date.fromisoformat(said[1] if said else rel["date"])
+    v["released"] = f"{day.day} {day:%B %Y}"
     v["sums"] = f"https://github.com/{REPO}/releases/download/v{rel['version']}/SHA256SUMS"
     v["measured"] = fill((HERE / "measured.html").read_text(encoding="utf-8"), v)
     v["hour"] = "<i></i>" * 90  # 2,705 MB, one square for every 30, as in the film
