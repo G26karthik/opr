@@ -390,7 +390,9 @@ Cumulative metrics (each row says how it was measured; "-" = not measured yet):
   after it drifted from 61 to 39 dB within 230 frames.
 - The Windows decoder with MF_LOW_LATENCY works on one frame at a time. Without it a cut and its preview take about half the time.
 - The feature `test-devices` replaces the real camera, microphone and system sound instead of adding to them, and the scripts that drive the
-  application refuse a build without it outside CI. Before, a scripted click could reach the owner's webcam, and once did.
+  application refuse a build without it outside CI. Before, a scripted click could reach the owner's webcam, and once did. A scripted Record
+  later opened the window picker over the owner's windows: such a build now lists and records only windows that a harness made, and every test
+  build is refused the screen and the devices where they are somebody's (`platform/guard.rs`).
 - NVIDIA's encoder marks long-term pictures without max_long_term_frame_idx_plus1. OpenH264 stops there; the file writer now adds it.
 - Tried and dropped: H.264 without the deblocking filter (x264, seven scenes, quantiser 22 and 28: 5 % smaller to 3 % larger, edge SSIM the
   same or slightly worse), although its strong filter puts grey pixels beside text in key frames; sharpening the camera after its area average

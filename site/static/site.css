@@ -35,8 +35,9 @@ main { flex: 1; min-width: 0; }
 .button small { grid-column: 2; font-weight: 500; font-size: 15px; } .button:hover { background: #bd201b; }
 
 .hero { display: grid; grid-template-columns: minmax(470px, 2fr) minmax(0, 3fr); gap: clamp(24px, 3vw, 44px); align-items: center; padding: clamp(22px, 5vh, 60px) var(--side) clamp(36px, 6vh, 80px); }
-.hero h1 { max-width: 4.8em; }
-h1 em { font-style: normal; color: var(--red); white-space: nowrap; }
+.hero h1 { font-size: clamp(56px, min(7.2vw, 15vh), 112px); line-height: .88; }
+h1 em { display: block; font-style: normal; color: var(--red); white-space: nowrap; }
+.still { display: block; margin: 8px auto 0; padding: 4px 10px; font: inherit; font-size: 14px; color: var(--soft); background: none; border: 0; text-decoration: underline; cursor: pointer; } .still[hidden] { display: none; }
 .hero .intro { margin-top: clamp(16px, 3.4vh, 32px); font-size: clamp(20px, 1.75vw, 24px); line-height: 1.45; max-width: 27em; }
 .get { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin: clamp(18px, 3.4vh, 30px) 0 14px; }
 /* A screen being recorded, in the viewfinder; it reaches into the right margin. */
@@ -65,6 +66,8 @@ section { padding: clamp(64px, 8vw, 112px) var(--side); }
 /* On the poster, in the space between its words and its window. */
 .play { position: absolute; left: 47.5%; top: 42%; transform: translate(-50%, -50%); width: clamp(56px, 8vw, 104px); aspect-ratio: 1; padding: 0; display: grid; place-items: center; background: var(--bone); border: 0; border-radius: 50%; box-shadow: 0 10px 40px #0009; cursor: pointer; }
 .play:hover { background: #fff; } .play svg { width: 46%; fill: var(--ink); } .film.on .play { display: none; }
+.short h2 { font-size: clamp(40px, 5vw, 72px); } .short .film { margin-top: 36px; max-width: 1100px; --gap: clamp(10px, 1.6vw, 22px); } .short .play { left: 17%; top: 50%; }
+.short details { margin-top: 20px; font-size: 16px; color: var(--dim); } .short details p { margin-top: 10px; max-width: 80ch; }
 .showing details { margin-top: 20px; font-size: 16px; color: var(--dim); } .showing details p { margin-top: 10px; max-width: 80ch; }
 summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 
@@ -97,16 +100,13 @@ tbody th, thead td { font-weight: 500; color: var(--soft); min-width: 136px; pad
 td:nth-child(2), thead th:nth-child(2) { background: var(--ink); color: var(--bone); border-color: #f2ecdf30; }
 thead th:nth-child(2) { font-size: 34px; border-radius: 16px 16px 0 0; } tbody tr:last-child td:nth-child(2) { border-radius: 0 0 16px 16px; }
 td b { font-weight: 700; }
-.says { list-style: none; padding: 0; margin-top: 40px; }
-.says li { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 6px 40px; align-items: end; border-top: 3px solid var(--ink); padding: 20px 0 36px; }
-.says h3 { grid-column: 1 / -1; font: 600 20px/1.3 "Instrument Sans", sans-serif; letter-spacing: 0; }
-.say { font-weight: 700; font-stretch: 75%; font-size: clamp(68px, 11vw, 164px); line-height: .84; letter-spacing: -.028em; }
-.them { font-size: clamp(20px, 1.9vw, 27px); line-height: 1.4; max-width: 24em; }
-.versus .quiet { max-width: 80ch; }
 
 .own h2 { max-width: 10em; font-size: clamp(56px, 10vw, 150px); line-height: .86; }
 .three { list-style: none; padding: 0; margin: clamp(32px, 4vw, 56px) 0 28px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; font-size: 20px; line-height: 1.45; }
 .three li { border-top: 2px solid #f2ecdf55; padding-top: 14px; } .three b { display: block; font-size: 24px; line-height: 1.25; }
+
+.proof { padding-top: 0; } .proof h2 { font-size: clamp(40px, 5vw, 72px); } .proof .three li { border-color: var(--ink); } .proof .quiet { max-width: 78ch; }
+.proof .n { margin-bottom: 14px; font-stretch: 75%; font-size: clamp(76px, 9vw, 132px); line-height: .9; letter-spacing: -.03em; white-space: nowrap; } .proof .n small { font-size: .36em; letter-spacing: 0; }
 
 .files { list-style: none; padding: 0; margin: 36px 0 28px; max-width: 900px; border-bottom: 2px solid var(--line); }
 .files li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 24px; align-items: center; border-top: 2px solid var(--line); padding: 14px 0; }
@@ -116,7 +116,7 @@ td b { font-weight: 700; }
 .files b { font-stretch: 75%; font-size: 34px; line-height: 1; white-space: nowrap; } .files b small { font-size: .55em; }
 .files .mine .who a { display: inline-block; background: var(--red); color: #fff; text-decoration: none; font-size: 20px; line-height: 1.25; border-radius: 40px; padding: 13px 26px; margin-bottom: 4px; }
 .files .mine .who a::before { content: "Download "; } .files .mine:hover .who a { background: #bd201b; }
-h3.big { margin: 64px 0 14px; scroll-margin-top: 24px; }
+h3.big { margin: 64px 0 14px; scroll-margin-top: 24px; } h3.big ~ p { margin-top: 12px; }
 .first { margin: 24px 0 28px; max-width: 900px; }
 .first details { border-top: 2px solid var(--line); padding: 4px 0; font-size: 18px; } .first details:last-child { border-bottom: 2px solid var(--line); }
 .first summary { font-size: 21px; padding: 12px 0; } .first details > p, .first details > ol { padding-bottom: 14px; } .first ol { padding-left: 1.3em; max-width: 62ch; }
@@ -153,13 +153,13 @@ footer a { text-decoration-color: #f2ecdf55; } footer a:hover { text-decoration-
   .shot { width: 100%; margin: 0; } .shot .frame { width: min(100%, 720px); }
   .steps li, .steps li:nth-child(even) { grid-template-columns: minmax(0, 560px); justify-content: center; gap: 20px; } .steps li:nth-child(even) video { order: 0; }
   .row { grid-template-columns: minmax(0, 1fr); }
-  .three, .says li { grid-template-columns: minmax(0, 1fr); }
+  .three { grid-template-columns: minmax(0, 1fr); }
   footer { grid-template-columns: 1fr 1fr; } footer div { grid-column: 1 / -1; }
 }
 @media (max-width: 700px) {
   body { font-size: 18px; }
   section { padding-top: 52px; padding-bottom: 52px; }
-  h1 { font-size: min(15.6vw, 62px); } .hero h1 { max-width: none; }
+  h1 { font-size: min(15.6vw, 62px); } .hero h1 { font-size: min(14vw, 60px); }
   header { padding-top: 10px; padding-bottom: 10px; } .brand { font-size: 23px; gap: 6px; } .brand img { width: 26px; height: 26px; }
   header { gap: 6px; } nav { font-size: 14.5px; gap: 9px; } nav .navgit { display: none; } nav .navget { font-size: 14px; padding: 3px 10px; }
   /* Headline, download, one line, then the product. */
@@ -167,6 +167,7 @@ footer a { text-decoration-color: #f2ecdf55; } footer a:hover { text-decoration-
   .hero .get { order: 2; margin: 16px 0 8px; gap: 8px; } .hero .button { width: 100%; font-size: 21px; padding-left: 20px; padding-right: 20px; } .hero .get > a:not(.button) { display: none; } .hero #getnote { order: 3; font-size: 14.5px; line-height: 1.4; }
   .hero .intro { order: 1; margin-top: 14px; font-size: 17.5px; } 
   .text > h1 + p, .text .big { font-size: 20px; } .shot { order: 4; margin-top: 18px; } .shot .frame { --gap: 12px; }
+  .short .play { left: 14%; }
   .showing { padding-top: 0; }
   .files .mine .who { grid-column: 1 / -1; text-align: center; } .files .mine .who a { display: block; } .files .mine > b { grid-column: 1 / -1; text-align: center; font-size: 24px; }
   .text .bars li, .text .bars li + li, .bars li, .bars .us { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 6px 0; }
@@ -182,3 +183,5 @@ footer a { text-decoration-color: #f2ecdf55; } footer a:hover { text-decoration-
   .labelled td:nth-child(2), .labelled tbody tr:last-child td:nth-child(2) { border-radius: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+/* A phone held upright gets the portrait film. */
+@media (max-width: 600px) and (orientation: portrait) { .short .film video { aspect-ratio: 9 / 16; } .short .play { left: 50%; top: 50%; } }

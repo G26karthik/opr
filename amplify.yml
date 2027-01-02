@@ -1,0 +1,11 @@
+# AWS Amplify Hosting. Steps and costs: docs/dev/AMPLIFY.md
+version: 1
+frontend:
+  phases:
+    build:
+      commands:
+        - python3 site/build.py --out _site
+  artifacts:
+    baseDirectory: _site
+    files:
+      - '**/*'

@@ -100,7 +100,7 @@ A modular monolith in Rust: one engine library, one desktop application, one ben
 
 ### Own rate control
 
-**The scheduler sets the QP of every frame and caps the bitrate itself.**
+**The scheduler chooses the QP of every frame and holds its own bitrate cap by raising it. The cap is soft: a burst passes, the raise is limited (18 steps), and Maximum and Custom have none. An encoder that takes no QP per frame gets its nearest quality setting (Apple's software encoder: a bitrate).**
 
 - Why: No hardware encoder honoured an 8 Mbit/s target on dense text (10.6-19.3 measured); bitrate modes cost 10-250% more bytes at equal text quality ([research note](dev/research/compression.md)); per-frame QP was exact on AMD and NVIDIA
 - Rejected: Encoder rate control
@@ -123,7 +123,7 @@ A modular monolith in Rust: one engine library, one desktop application, one ben
 
 **Own hybrid MP4 writer.**
 
-- Why: Crash leaves a playable file, finishing needs no remux, same on all systems
+- Why: After a crash everything up to the last written fragment stays playable (about the last second is lost, about ten after a power cut), finishing needs no remux, same on all systems
 - Rejected: Media Foundation / AVFoundation writers: no recovery, three behaviours
 
 ### One sprite renderer

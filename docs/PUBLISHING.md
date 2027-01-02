@@ -89,7 +89,7 @@ libfontconfig1 and libasound2: docs/dev/research/linux-glibc.md.
    Which commit and which run made a file: `gh attestation verify <file> -R G26karthik/opr` (from the release after 1.2.0 on), and the summary of the release run.
 
 5. The website alone, after a correction or a rollback: `sh site/publish.sh`. It makes the built pages the only commit
-   of the branch `gh-pages`, which GitHub Pages serves. It is one commit on purpose: the film in it is 18 MB.
+   of the branch `gh-pages`, which GitHub Pages serves. It is one commit on purpose: it holds the films, a few MB each build.
 
 Rollback: turn the bad release back into a draft (`gh release edit vX.Y.Z --draft`), which hides it, make the previous one the
 latest (`gh release edit vA.B.C --latest`) and publish the website again (step 5): it then gives out the previous one and says so. Keep the tag. Fix on `dev` and release the next patch

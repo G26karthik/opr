@@ -22,10 +22,10 @@ What you can do with OPR 1.2.1. How far each part was really tried, and which ve
 
 <p align="center"><img src="media/ui/part-cut.png" width="420" alt="The two handles and the times of a cut"></p>
 
-- **Cut** with two handles, or type the times. The recording starts and ends at exactly the chosen times: the picture at the start is stored anew without any loss, every other frame is copied.
+- **Cut** with two handles, or type the times. An H.264 recording starts at the picture you chose, an AV1 one at the next key frame. Nothing is encoded again: the picture at the start is stored anew without loss, the others are copied. The sound can end up to 43 ms before the picture.
 - **Rename, delete, copy the file.** This covers every part of a recording (`name (2).mp4`, ...) and the pointer log and camera file it made, never a look-alike file. A rename that would overwrite is refused.
 - **Smaller copy** for sharing: at most 10, 25 or 50 MB.
-- **After a crash** OPR repairs the recording, and only the pointer log and camera file it listed when it started.
+- **After a crash** OPR finishes the recording at its next start. It writes about once a second and forces the file to the disk every ten, so a crash of OPR costs about the last second and a power cut up to about ten. It touches only the recording and the pointer log and camera file it listed when it started.
 
 ## The file
 
