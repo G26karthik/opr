@@ -14,7 +14,7 @@ let last = -1, lit = false;
 globalThis.flashes = 0; // how many were painted: a busy computer leaves some out, and a test needs a few
 (function draw() {
   const o = a.getOutputTimestamp(), t = (o.contextTime || a.currentTime) - t0, i = Math.max(0, Math.floor(t * 30));
-  if (i !== last && (last < 0 || scene.changed(i) || !q.get('still') && Math.floor(i / 3) % 10 !== Math.floor(last / 3) % 10 && (i % 30 < 3 || i % 30 === 3) || q.get('all'))) {
+  if (i !== last && (last < 0 || scene.changed(i) || !q.get('still') && i % 30 < 3 !== lit || q.get('all'))) {
     scene.draw(x, i);
     const white = !q.get('still') && t > 0 && t % 1 < 0.1;
     if (white && !lit) flashes++;

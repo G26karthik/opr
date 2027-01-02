@@ -144,6 +144,19 @@ test('sound that Chrome loses later is made up for within seconds', () => {
   assert.equal(at, 1999e4 + 25000);
 });
 
+test('packets that waited while the computer was held up are late, not from another clock', () => {
+  const c = new StreamClock(20000, 0);
+  for (let i = 0; i < 100; i++) assert.equal(c.place(i * 1e4, i * 1e4 + 20000), i * 1e4 + 20000);
+  // The worker stands still for 1.5 s; then the queue comes out at once.
+  for (let i = 100; i < 250; i++) assert.equal(c.place(i * 1e4, 2.5e6 + i * 100), i * 1e4 + 20000);
+  for (let i = 251; i < 300; i++) assert.equal(c.place(i * 1e4, i * 1e4 + 20000), i * 1e4 + 20000);
+});
+
+test('a computer that is held up in the first second does not bring the sound too late', () => {
+  const rows = Array.from({ length: 100 }, (_, i) => [i * 1e4, Math.max(i * 1e4, i >= 45 && i < 95 ? 95e4 + i * 100 : 0) + 20000]);
+  assert.ok(clockOffset(rows) <= 21000, String(clockOffset(rows)));
+});
+
 test('a stream that changes its clock is followed', () => {
   const c = new StreamClock(0, 0);
   let at;
@@ -196,6 +209,17 @@ test('holes become silence, sources add up, a switched microphone fades', () => 
   const [q] = m.pull(480);
   assert.ok(q[0] > 0.24 && q[120] < 0.13 && q[479] === 0);
   assert.ok(limit(5) < 1 && limit(-5) > -1 && limit(0.5) === 0.5);
+});
+
+test('what follows a hole stands at its own time', () => {
+  // Seen on a hosted Mac: 0.4 s of sound were missing, and the tone after them came 276 ms too early, in pieces.
+  const m = new Mixer(), quiet = new Float32Array(480), loud = new Float32Array(480).fill(0.25);
+  for (let k = 0; k < 50; k++) m.push('tab', k * 1e4, quiet);
+  for (let k = 90; k < 120; k++) m.push('tab', k * 1e4, k < 100 ? quiet : loud);
+  const [l] = m.pull(57600), first = l.findIndex(x => x > 0.1);
+  assert.ok(Math.abs(first - 48000) <= 480, 'the tone of 1.000 s is at ' + first / 48000);
+  assert.ok(l.subarray(first).every(x => x === 0.25), 'and in one piece');
+  assert.ok(Math.abs(m.source('tab').hole - 400) < 1);
 });
 
 test('other sample rates are brought to 48 kHz without distortion', () => {
@@ -364,6 +388,18 @@ test('a crash between the index and the last header does not cost the recording'
   const m = await readMp4(disk.blob);
   assert.ok(m && !m.finished);
   assert.equal([...samplesOf(m.tracks[0])].length, 30);
+});
+
+test('pictures that were put too late go to their own time when the recording ends', async () => {
+  const disk = new Disk(), w = new Mp4Writer(disk.write, [{ video: true, scale: 90000, w: 640, h: 360, entries: [videoEntry(config, 640, 360)] }]), s = (ts, own) => ({ data: Uint8Array.of(1), ts, own, key: ts === 90, entry: 0 });
+  // The clock is known to be 1000 behind only at the end. The picture without a time of its own stays, and nobody gets before it.
+  for (const x of [s(90, -3000), s(30000, 2000), s(60000), s(63000, 50000), s(90000, 89000)]) w.add(0, x);
+  w.fragment(1);
+  w.add(0, s(120000, 119000));
+  w.finish(2, 1000);
+  const { tracks: [t] } = await readMp4(disk.blob), all = [...samplesOf(t)];
+  assert.deepEqual(all.map(x => x.ts + 90), [90, 3000, 60000, 60001, 90000, 120000]);
+  assert.equal(all.at(-1).ts + all.at(-1).dur + 90, 180000);
 });
 
 test('what did not reach the disk is not in the index', async () => {

@@ -28,7 +28,9 @@ function newWorker() {
   worker.postMessage({ type: 'warm', avoid });
 }
 
-const readable = track => new MediaStreamTrackProcessor({ track }).readable;
+// Of pictures only the newest counts. Of sound Chrome keeps ten packets, a tenth of a second, and throws away the rest when the worker is held up
+// for longer: here it may wait for ten seconds.
+const readable = track => new MediaStreamTrackProcessor(track.kind === 'audio' ? { track, maxBufferSize: 1000 } : { track }).readable;
 const running = () => ['recording', 'paused'].includes(state.phase), open = () => running() || state.phase === 'countdown';
 
 function release() {

@@ -38,7 +38,7 @@ Rules that came from faults seen in running code:
 - Draw, hide and rings work only on the page on which OPR's button was clicked; nothing of it is stored or sent.
 - What is hidden is painted over in one grey, not blurred. In doubt more is covered: what the page puts where a hidden part was, beside it in its likeness, or elsewhere with the same words.
 - While something is hidden the page carries a seal (`lib/seal.js`), and the recorder takes only pictures of the tab that have it. Reloaded, another tab, script gone: the picture stands still and the panel says so. The user decides, never a message that may come late.
-- Every source is placed on one clock; holes in the sound become silence.
+- Every source is placed on one clock; holes in the sound become silence. What comes late, because the computer was held up, is put where it was taken.
 - The shared track is never copied: a second capture of the same tab can then stay without pictures.
 - A recording has one destination, settled at the press and checked again when it is handed over. In doubt the user clicks it.
 - A page has taken a file only when it stopped the drop *and* looked at the file.

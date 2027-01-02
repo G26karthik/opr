@@ -5,7 +5,7 @@ const SLIP = 480; // blocks within 10 ms of the expected place are appended, the
 const RING = 1 << 19; // about 11 s per source
 const KNEE = 0.8;
 const FADE = 240;
-const GAP = 5e5;
+const GAP = 5e4; // us; a stamp further off than this is no jitter but a hole: following it slowly would play what comes after the hole too early
 
 /**
  * Places the blocks of several sources on the media timeline and sums them. Holes become silence. A device clock that runs fast or
@@ -18,7 +18,7 @@ export class Mixer {
 
   source(name) {
     let s = this.sources.get(name);
-    if (!s) this.sources.set(name, s = { left: new Float32Array(RING), right: new Float32Array(RING), end: null, due: null, gain: 1, peak: 0 });
+    if (!s) this.sources.set(name, s = { left: new Float32Array(RING), right: new Float32Array(RING), end: null, due: null, gain: 1, peak: 0, hole: 0 });
     return s;
   }
 
@@ -30,6 +30,7 @@ export class Mixer {
     s.due = start + n / RATE * 1e6;
     const at = Math.round(start * RATE / 1e6), off = s.end === null ? Infinity : at - s.end;
     if (at - this.next > RING - 2 * RATE) return; // a broken stamp; it would silence the source until then
+    if (off > SLIP && s.end !== null) s.hole += off / RATE * 1000;
     let from = at, length = n;
     if (Math.abs(off) <= SLIP) {
       from = s.end;

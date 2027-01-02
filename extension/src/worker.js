@@ -18,6 +18,8 @@ const { port1, port2 } = new MessageChannel(), turns = [];
 port1.onmessage = () => turns.shift()();
 const turn = () => new Promise(r => { turns.push(r); port2.postMessage(0); });
 const SOUND_LAG = 400e3; // how far the mix stays behind the clock, for late packets
+const SILENT = 5e6; // a source of sound that has sent nothing for this long is not waited for
+const LATE = 9e5; // a picture may come this much later than it was taken and still get its own time, after a second without a change
 const SAVE = 9e5; // how often everything there is goes to the disk: a crash loses about a second
 const LOW_SPACE = 100e6;
 const NO_PICTURE = 4e6; // a camera that is silent for this long counts as lost; twice as long after every opening that brought nothing
@@ -42,8 +44,10 @@ class Recording {
   delay = { screen: Infinity, camera: Infinity };
   patience = NO_PICTURE;
   lastTs = -1;
+  own = new Map(); // pictures in the encoder: when they were taken, by the clock of the screen (units of the track)
   looked = -Infinity;
   stats = { pictures: 0, skipped: 0, trouble: [] };
+  timing = { pictureLate: 0, pictureMoved: 0, soundLate: {} }; // milliseconds: the longest wait of a picture and of sound, and how far a picture stands from its own time
   covered = new Set(); // where the camera's bubble has stood
 
   constructor(options) { Object.assign(this, options); }
@@ -115,6 +119,7 @@ class Recording {
 
   onScreen(frame) {
     this.shot = this.taken(frame, 'screen');
+    if (this.timeline.running) this.timing.pictureLate = Math.max(this.timing.pictureLate, (now() - this.shot) / 1000);
     // The tab that was chosen, or changed to, may be another one than OPR knows of. Looking costs time, so only when something is hidden in some tab.
     if (this.watch && !this.guard && now() - this.looked > 1e6) {
       this.looked = now();
@@ -199,18 +204,22 @@ class Recording {
     }
     // A camera that fills the picture is the picture, and gets the quality of one.
     const filled = box && box.w === this.w && box.h === this.h;
-    const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout || this.fresh.camera && filled, this.fresh.camera && !!box, this.force);
+    const newCamera = this.fresh.camera, seen = this.asked || this.fresh.layout || this.fresh.screen || newCamera && box;
+    const hint = this.scheduler.tick(at, this.fresh.screen || this.fresh.layout || newCamera && filled, newCamera && !!box, this.force);
     if (!hint) return;
-    const shot = this.timeline.at(this.asked ?? (this.fresh.layout ? time : this.fresh.screen ? this.shot : this.fresh.camera ? this.cameraShot : time));
-    const newCamera = this.fresh.camera;
+    // The same picture once more gets an early time: the next one may have been taken already, and only be on its way. It could not stand before this one.
+    const shot = seen ? this.timeline.at(this.asked ?? (this.fresh.layout ? time : this.fresh.screen ? this.shot : this.cameraShot)) : Math.max(this.lastTs + 1e6 / this.fps, at - LATE);
     if (box && this.layout.mode === 'bubble' && !this.moving && this.covered.size < 200) this.covered.add([box.x / this.w, box.y / this.h, box.w / this.w, box.h / this.h].map(v => v.toFixed(3)).join());
+    const own = seen && shot !== null && !this.asked && !this.fresh.layout && this.fresh.screen ? (shot - this.delay.screen) * 0.09 : undefined;
     this.asked = null;
     this.fresh.screen = this.fresh.camera = this.force = false;
     this.fresh.layout = !!this.moving; // goes on until the camera has arrived
     this.lastTs = Math.max(this.lastTs + 1000, shot ?? at);
+    if (shot !== null) this.timing.pictureMoved = Math.max(this.timing.pictureMoved, (this.lastTs - shot) / 1000);
     this.stats.pictures++;
     const same = this.screen.displayWidth === this.w && this.screen.displayHeight === this.h;
     const picture = !box && same ? this.screen : new VideoFrame(this.composer.draw(this.screen, this.camera, box, this.layout, newCamera), { timestamp: 0 });
+    if (own !== undefined) this.own.set(Math.round(this.lastTs), own);
     this.encoder.encode(picture, this.lastTs, hint);
     if (picture !== this.screen) picture.close();
     if (this.moving) this.timer ??= setTimeout(() => { this.timer = null; this.wake(); }, 1000 / this.fps);
@@ -247,7 +256,8 @@ class Recording {
 
   onEncoded({ data, us, key, entry }) {
     this.scheduler.spent(data.length, key);
-    this.writer.add(0, { data, ts: Math.round(us * 0.09), key, entry });
+    this.writer.add(0, { data, ts: Math.round(us * 0.09), key, entry, own: this.own.get(us) });
+    this.own.delete(us);
   }
 
   /** Reads one source of sound; a second call with the same name takes the place of the first. */
@@ -267,7 +277,11 @@ class Recording {
       }
       data.close();
       const at = this.timeline.at(began);
-      if (at !== null) this.mixer.push(name, at, ...planes);
+      source.heard = now();
+      if (at === null) return;
+      source.to = at + length;
+      this.timing.soundLate[name] = Math.max(this.timing.soundLate[name] ?? 0, (arrival - began - length) / 1000);
+      this.mixer.push(name, at, ...planes);
     };
     // The first second decides which clock the stamps belong to.
     source.release = () => {
@@ -289,6 +303,8 @@ class Recording {
   mix(until) {
     if (!this.sound) return;
     if ([...this.sounds.values()].some(s => s.held?.length && now() - s.held[0][1] < 1.2e6) && !this.stopping) return;
+    // What waited while this thread was held up is still to come; silence must not take its place.
+    if (!this.stopping) for (const s of this.sounds.values()) if (now() - s.heard < SILENT) until = Math.min(until, s.to ?? until);
     while ((this.mixer.next + this.sound.frame) / RATE * 1e6 <= until) this.sound.encode(...this.mixer.pull(this.sound.frame));
   }
 
@@ -347,13 +363,14 @@ class Recording {
     for (const s of this.sounds.values()) s.release();
     this.mix(length + this.sound?.frame / RATE * 1e6);
     await Promise.all([this.encoder.finish(), this.sound?.finish()]);
-    this.writer.finish(length / 1e6);
+    // How little a picture can be late is known only after some of them: on a busy computer the first ones were put too late.
+    this.writer.finish(length / 1e6, this.delay.screen * 0.09);
     this.file.truncate(this.writer.pos);
     this.file.flush();
     const link = this.upload?.finish(this.writer.pos).then(({ url }) => ({ url }), e => ({ error: String(e.message ?? e) }));
     this.file.close();
     const { pictures, trouble } = this.stats;
-    postMessage({ type: 'done', id: this.id, bytes: this.writer.pos, seconds: length / 1e6, w: this.w, h: this.h, pictures, trouble, lost: this.encoder.lost, encoder: this.encoder.kind, covered: [...this.covered].map(b => b.split(',').map(Number)), delay: this.delay.screen + performance.timeOrigin * 1000,
+    postMessage({ type: 'done', id: this.id, bytes: this.writer.pos, seconds: length / 1e6, w: this.w, h: this.h, pictures, trouble, lost: this.encoder.lost, timing: { ...this.timing, soundMissing: Object.fromEntries([...this.mixer.sources].map(([n, s]) => [n, s.hole])) }, encoder: this.encoder.kind, covered: [...this.covered].map(b => b.split(',').map(Number)), delay: this.delay.screen + performance.timeOrigin * 1000,
       savedMs: (now() - this.stopping) / 1000 });
     if (link) postMessage({ type: 'shared', id: this.id, ...await link, sharedMs: (now() - this.stopping) / 1000 });
   }

@@ -1,7 +1,7 @@
 // Start over, cutting parts out of the middle and finding pauses, on real recordings: node test/edits.mjs
 import { browser, serve, sleep } from './chrome.mjs';
 import { describe, panel } from './record.mjs';
-import { sync } from './sync.mjs';
+import { marks, sync } from './sync.mjs';
 import { numbers } from './compare.mjs';
 import { between, kept, total } from '../src/lib/spans.js';
 
@@ -51,8 +51,8 @@ try {
   });
   const same = n.length === wanted.length && n.every((x, i) => x.n === wanted[i].n && Math.abs(x.at - wanted[i].at) < 0.005);
   check('the parts follow each other, picture by picture', same, { pictures: [n.length, wanted.length], off: n.map((x, i) => [x, wanted[i]]).filter(([x, w]) => !w || x.n !== w.n || Math.abs(x.at - w.at) >= 0.005).slice(0, 3) });
-  const late = sync(f);
-  check('length and sound', Math.abs(describe(f).seconds - total(spans)) < 0.1 && late.length >= 5 && late.every(ms => Math.abs(ms) < (process.env.SLOW || process.env.WEAK ? 150 : 60)), { seconds: describe(f).seconds, wanted: total(spans), late: late.join(' '), before: sync(full).join(' ') });
+  const joins = spans.slice(0, -1).map((_, i) => total(spans.slice(0, i + 1))), late = sync(f, false, joins);
+  check('length and sound', Math.abs(describe(f).seconds - total(spans)) < 0.1 && late.length >= 5 && late.every(ms => Math.abs(ms) < (process.env.SLOW || process.env.WEAK ? 150 : 60)), { seconds: describe(f).seconds, wanted: total(spans), late: late.join(' '), before: sync(full).join(' '), timing: take.timing, full: marks(full), cuts: marks(f), joins });
 
   // The same parts, made to fit: joined first, then shrunk.
   const target = Math.round(r.made.bytes * 0.7), small = await edit(take.id, { spans, target });

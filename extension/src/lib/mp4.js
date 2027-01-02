@@ -35,7 +35,7 @@ const KEY = 0x02000000, DELTA = 0x01010000;
 /**
  * Tracks: {video, scale, w, h, entries} or {scale, frame, entries, skip}; `entries` are sample descriptions, `skip` is how many
  * units of the track lie before its start (encoder delay, or the packets a cut has to keep).
- * Samples: {data, ts, key, entry}, ts in units of the track.
+ * Samples: {data, ts, key, entry, own}, ts in units of the track; `own`: when a picture was taken by the clock of its source, if `finish` is to place it by that.
  */
 export class Mp4Writer {
   constructor(write, tracks, plain = false) {
@@ -104,15 +104,29 @@ export class Mp4Writer {
     this.put(this.plain ? concat(data) : concat(head, u32(size + 8), text.encode('mdat'), data));
     // Only now: what a full disk refused must not be in the index.
     for (const [t, run] of parts) {
-      t.chunks.push({ at, entry: run[0].entry ?? 0, samples: run.map(s => ({ ts: s.ts, dur: s.dur, size: s.data.length, key: s.key })) });
+      t.chunks.push({ at, entry: run[0].entry ?? 0, samples: run.map(s => ({ ts: s.ts, dur: s.dur, size: s.data.length, key: s.key, own: s.own })) });
       for (const s of run) at += s.data.length;
       if (!t.frame) t.tail = t.chunks.at(-1).samples.at(-1);
     }
   }
 
-  /** Ends the file; the last picture is shown until `end` (s). */
-  finish(end) {
+  /** Pictures go from where they were put at first to their own time, where the clock of their source is `clock` behind. None gets before another. */
+  settle(track, clock) {
+    const all = this.tracks[track].chunks.flatMap(c => c.samples);
+    for (let i = 1; i < all.length; i++) {
+      const s = all[i], before = all[i - 1];
+      if (s.own === undefined) continue;
+      const ts = Math.max(before.ts + 1, Math.min(s.ts, Math.round(s.own + clock)));
+      s.dur += s.ts - ts;
+      before.dur = ts - before.ts;
+      s.ts = ts;
+    }
+  }
+
+  /** Ends the file; the last picture is shown until `end` (s). `clock`: see `settle`. */
+  finish(end, clock) {
     this.fragment(end);
+    if (clock !== undefined) this.settle(0, clock);
     const data = this.pos;
     this.put(this.moov(true));
     this.write(concat(u32(1), text.encode('mdat'), u64(data - this.body)), this.body);

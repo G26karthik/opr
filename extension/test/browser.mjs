@@ -1,7 +1,7 @@
 // The cases that lose recordings elsewhere, each in a real browser: node test/browser.mjs [name...]
 import { NOWHERE, allowed, browser, deaden, ffprobe, serve, sleep } from './chrome.mjs';
 import { describe, panel } from './record.mjs';
-import { sync } from './sync.mjs';
+import { marks, sync } from './sync.mjs';
 import { share } from './share.mjs';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -62,6 +62,34 @@ function pictures(file, places) {
 const story = all => all.filter((f, i) => !i || f.seen.join() !== all[i - 1].seen.join()).map(f => f.at.toFixed(2) + ' ' + f.seen.map(Number).join('')).join(', ');
 /** From when on the pictures show `seen`, counted from `from`; Infinity when it is not so until `to`. */
 const settled = (all, from, to, ...seen) => { to -= 0.01; const last = all.findLast(f => f.at < to && f.seen.join() !== seen.join()), next = all.find(f => f.at < to && f.at > (last?.at ?? -1)); return !next ? Infinity : last ? Math.max(0, next.at - from) : 0; };
+
+/**
+ * Notes when Chrome says that pictures were taken and tones began, and which time the worker gives to the pictures. Whatever a slow computer does to the
+ * page, what is in the file has to lie as far apart as it was taken. `late`: a picture after half a second without one comes this much later (ms);
+ * as long as `noted.starting` is set, every one does.
+ */
+const watch = (w, late = 0) => w.run(`globalThis.noted = { tones: [], pictures: [] };
+  const read = ReadableStreamDefaultReader.prototype.read, encode = VideoEncoder.prototype.encode;
+  let quiet = 1e9, last = 0, shot = null;
+  ReadableStreamDefaultReader.prototype.read = async function () {
+    const r = await read.call(this), v = r.value;
+    if (v instanceof VideoFrame) {
+      const wait = last && v.timestamp - last > 5e5;
+      last = v.timestamp;
+      if ((wait || noted.starting) && ${late}) await new Promise(r => setTimeout(r, ${late}));
+      shot = v.timestamp;
+    } else if (v instanceof AudioData) {
+      const pcm = new Float32Array(v.numberOfFrames);
+      v.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
+      pcm.forEach((x, i) => { if (Math.abs(x) > 600 / 32768) { if (quiet > v.sampleRate / 4) noted.tones.push(v.timestamp / 1e6 + i / v.sampleRate); quiet = 0; } else quiet++; });
+    }
+    return r;
+  };
+  VideoEncoder.prototype.encode = function (f, o) { if (f.timestamp) { noted.pictures.push(shot); shot = null; } return encode.call(this, f, o); };`);
+/** How far the pictures of a file are from where they were taken. Those that are older than the recording stand at its start. */
+const displaced = (file, taken) => { const at = ffprobe(file, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time * 1000); const all = at.slice(0, taken.length).map((t, i) => [t, taken[i] / 1000]).filter((_, i) => taken[i] !== null), off = astray(all.map(([t, own]) => t - own)); return off.filter((d, i) => all[i][0] - d > 0); };
+/** How far each value is from the middle one. */
+const astray = values => { const middle = [...values].sort((a, b) => a - b)[values.length >> 1]; return values.map(v => Math.round(v - middle)); };
 
 const KEPT = 2; // seconds that a crash may cost: everything goes to the disk about once a second
 /** Ends the browser from outside and starts it again: what was recorded has to be there, but for the last moments. */
@@ -148,6 +176,47 @@ const cases = {
     const { file, take } = await stop('slow-encoder'), all = pictures(file, [[Math.round(info.w * 0.8), Math.round(info.h * 0.8) - 100]]);
     check('it is given the time it needs, and nothing is lost', trouble(take).length <= 1 && !take.lost, { trouble: take.trouble, lost: take.lost });
     check('the camera is gone from the press on', settled(all, hidden, Infinity, false) < 0.25, { hidden, story: story(all) });
+    healthy(file);
+  },
+  // The computer holds the worker up again and again, once for longer than the recording may lag behind. Sound has to wait meanwhile: what Chrome throws
+  // away leaves a hole, and what followed a hole once came up to half a second too early.
+  async heldUp() {
+    const w = await b.worker(p.recorder);
+    await watch(w);
+    await start();
+    await grow(1);
+    await w.run('(async () => { for (const ms of [450, 450, 450, 450, 1500, 450, 450]) { await new Promise(r => setTimeout(r, 900)); for (const end = performance.now() + ms; performance.now() < end;); } globalThis.over = true; })();');
+    await when('all of it is over', () => w.run('return !!globalThis.over'));
+    await grow(1);
+    const taken = (await w.run('return noted')).tones, { take, file } = await stop('held-up'), { tones } = marks(file), n = Math.min(taken.length, tones.length);
+    // A tone that is missing puts all before it a second off. One that sounded already when the recording began tells nothing.
+    const off = astray(tones.slice(-n).map((t, i) => (t - taken.at(i - n)) * 1000)).filter((_, i) => tones.at(i - n) > 0.15);
+    check('every tone stands where it was heard (ms)', n > 8 && off.every(ms => Math.abs(ms) <= 30), { off, tones, taken });
+    check('what waited was not thrown away', take.timing.soundMissing.tab < 500, take.timing); // of 4200 ms; a starved Chrome may lose some by itself
+    healthy(file);
+  },
+  // Nothing changes for a second, so the last picture is stored once more, while the next one is on its way already.
+  async latePicture() {
+    const w = await b.worker(p.recorder);
+    await watch(w, 400);
+    await start();
+    await grow(8);
+    const { pictures } = await w.run('return noted'), { file, take } = await stop('late-picture'), off = displaced(file, pictures);
+    check('every picture stands where it was taken (ms)', off.length > 20 && off.every(ms => Math.abs(ms) <= 40), { off: off.join(' '), timing: take.timing });
+    healthy(file);
+  },
+  // The computer is so busy at the start that every picture comes late: how long a picture really needs shows only later.
+  async lateStart() {
+    const w = await b.worker(p.recorder);
+    await watch(w, 300);
+    await w.run('noted.starting = true;');
+    await start();
+    await beats(2);
+    await w.run('noted.starting = false;');
+    await grow(5);
+    const { pictures } = await w.run('return noted'), { file, take } = await stop('late-start'), off = displaced(file, pictures);
+    check('the first pictures stand where they were taken, too (ms)', off.length > 20 && off.every(ms => Math.abs(ms) <= 40), { off: off.join(' '), timing: take.timing });
+    steady(file);
     healthy(file);
   },
   // The camera is open but sends nothing, as when another program holds it.
@@ -411,7 +480,7 @@ for (const name of Object.keys(cases).filter(n => !wanted.length || wanted.inclu
   } catch (e) { failed++; caseFailed = true; console.log('  FAIL ' + e.stack); }
   if (caseFailed) {
     console.log('  recorder: ' + JSON.stringify(await Promise.race([p?.state(), sleep(3000)]).catch(String)));
-    if (shown) try { const at = ffprobe(shown, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time); console.log('  file ' + shown + ': ' + JSON.stringify(describe(shown)) + ', pictures at ' + at.map(t => t.toFixed(2)).join(' ')); } catch (e) { console.log('  file ' + shown + ' cannot be read: ' + e); }
+    if (shown) try { const at = ffprobe(shown, '-select_streams', 'v', '-show_entries', 'packet=pts_time').packets.map(x => +x.pts_time); console.log('  file ' + shown + ': ' + JSON.stringify(describe(shown)) + ', pictures at ' + at.map(t => t.toFixed(2)).join(' ') + ', tones and flashes at ' + JSON.stringify(marks(shown))); } catch (e) { console.log('  file ' + shown + ' cannot be read: ' + e); }
   }
   console.log('  ' + ((Date.now() - began) / 1000).toFixed(0) + ' s');
   await b.close();
