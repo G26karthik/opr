@@ -80,7 +80,7 @@ const watch = (w, late = 0) => w.run(`globalThis.noted = { tones: [], pictures: 
         noted.held = true;
         this.waiting ??= [];
         const end = new Promise(r => setTimeout(r, ${late})).then(() => { noted.held = false; });
-        while (noted.held) { const next = read.call(this); this.waiting.push(next); await Promise.race([next, end]); }
+        while (noted.held) { const next = read.call(this); this.waiting.push(next); if ((await Promise.race([next, end]))?.done) break; }
       } else if (noted.starting) await new Promise(r => setTimeout(r, ${late}));
       shot = v.timestamp;
     } else if (v instanceof AudioData) {
@@ -205,9 +205,9 @@ const cases = {
   async latePicture() {
     const w = await b.worker(p.recorder);
     await watch(w, 400);
-    // After the two seconds that Linux waits by itself, so that nothing else comes between.
+    // It also ends while one is on its way. The start comes after the two seconds that Linux waits by itself, so that nothing else comes between.
     await w.run(`const order = onmessage, until = async is => { while (!is()) await new Promise(r => setTimeout(r, 2)); };
-      onmessage = async e => { if (e.data.type === 'go') { await new Promise(r => setTimeout(r, 2100)); await until(() => !noted.held); await until(() => noted.held); } order(e); };`);
+      onmessage = async e => { if (e.data.type === 'go') await new Promise(r => setTimeout(r, 2100)); if (['go', 'stop'].includes(e.data.type)) { await until(() => !noted.held); await until(() => noted.held); } order(e); };`);
     await start();
     await grow(8);
     const { pictures } = await w.run('return noted'), { file, take } = await stop('late-picture'), off = displaced(file, pictures);
