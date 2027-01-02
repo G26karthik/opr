@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="t d">
+  <title id="t">OPR</title>
+  <desc id="d">A dark rounded square with four white corner brackets, like a camera viewfinder, around a red recording dot.</desc>
+  <rect x="2" y="2" width="252" height="252" rx="58" fill="#1b1d25" stroke="#3a3e4a" stroke-width="4"/>
+  <g fill="none" stroke="#f3f4f6" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M58 98V76a18 18 0 0 1 18-18h22"/>
+    <path d="M158 58h22a18 18 0 0 1 18 18v22"/>
+    <path d="M198 158v22a18 18 0 0 1-18 18h-22"/>
+    <path d="M98 198H76a18 18 0 0 1-18-18v-22"/>
+  </g>
+  <circle cx="128" cy="128" r="36" fill="#e5383b"/>
+</svg>
