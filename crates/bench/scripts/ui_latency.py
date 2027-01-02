@@ -9,7 +9,7 @@ with --bin take turns, so that a slower or faster moment of the computer reaches
 
 The area selector needs a picture of the display, which a test-devices build refuses: to measure it, build with
 `screenshot` in platform/test_devices.rs returning a made-up picture. Without that those lines are left out.
-Needs Xvfb, openbox, xdotool, libXtst and libXdamage.
+Needs Xvfb, openbox, xdotool, libXtst, libXdamage and libXcomposite; recording needs an H.264 library as for any user.
 """
 
 import argparse, csv, ctypes, json, os, pathlib, select, shutil, signal, statistics, subprocess, sys, tempfile, time
@@ -335,6 +335,9 @@ def main():
     args = parser.parse_args()
     builds = [b.split("=", 1) for b in args.bin]
     rows = []
+    table = open(args.out, "w", newline="")
+    out = csv.writer(table)
+    out.writerow(["scale", "round", "build", "interaction", "first_ms", "settled_ms", "ui_cpu_ms"])
     for scale in map(int, args.scale.split(",")):
         number = 90 + scale
         name = f":{number}"
@@ -355,6 +358,8 @@ def main():
                 for build, exe in builds[turn % len(builds):] + builds[:turn % len(builds)]:
                     def record(interaction, first, settled, cpu, build=build):
                         rows.append((scale, turn, build, interaction, round(first, 2), round(settled, 2), round(cpu, 2)))
+                        out.writerow(rows[-1])
+                        table.flush()  # a run that stops half way keeps what it measured
                     window = {"app": WINDOWS[0][0], "title": WINDOWS[0][1]}
                     for settings, what in ((dict(BASE, source="Window", window=window), pages),
                                            (dict(BASE, source="Screen", camera_on=True), bubble)):
@@ -369,10 +374,7 @@ def main():
             for server in reversed(servers):
                 server.terminate()
                 server.wait()
-    with open(args.out, "w", newline="") as f:
-        out = csv.writer(f)
-        out.writerow(["scale", "round", "build", "interaction", "first_ms", "settled_ms", "ui_cpu_ms"])
-        out.writerows(rows)
+    table.close()
     summary(rows, [b for b, _ in builds])
 
 
