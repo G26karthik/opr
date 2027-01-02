@@ -155,10 +155,14 @@ try {
   const { info } = await p.until('recording');
   const [w, h] = await page.run('return [innerWidth, innerHeight]');
   // A ring where the user clicks, and the page still gets that click.
-  await when('rings are on', () => page.run("return !!document.getElementById('__opr')"));
-  await click(150, 120);
-  await sleep(100);
-  const ring = await page.run("const c = document.getElementById('__opr'), k = devicePixelRatio, d = c.getContext('2d').getImageData(110 * k, 80 * k, 80 * k, 80 * k).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n");
+  // Rings are switched on a moment after the recording has begun, the canvas is there from the cover already, and a ring fades within half a
+  // second. So: click until one is seen, and look after the page has drawn.
+  let ring = 0;
+  await when('a ring', async () => {
+    await click(150, 120);
+    ring = await page.run("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.getElementById('__opr'), k = devicePixelRatio, d = c.getContext('2d').getImageData(110 * k, 80 * k, 80 * k, 80 * k).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n");
+    return ring > 100;
+  }, 20000).catch(() => {});
   check('a click rings, and reaches the page', ring > 100 && (await seen()).hash === '#gone', { ring, hash: (await seen()).hash });
   // The panel's own button, and the keyboard, which arrives on Stop.
   const ui = () => p.page.run("const b = document.querySelector('[data-key=page-draw]'); return { focus: document.activeElement.textContent, draw: b?.getAttribute('aria-pressed') }");
