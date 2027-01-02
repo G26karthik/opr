@@ -314,6 +314,34 @@ pub fn block_start(next: &mut Option<i64>, measured: i64, frames: usize) -> i64 
     start
 }
 
+/// Places blocks that a capture can only stamp on delivery (PulseAudio). A stall delivers what is left of its backlog
+/// at once and drops the rest, so a single late stamp does not say which happened: blocks continue back to back
+/// until the stamps have stayed late for a tenth of a second, and then the smallest lateness was a gap.
+#[derive(Default)]
+pub struct Arrivals {
+    next: Option<i64>,
+    /// While stamps are late: when the first of them was made, and the smallest lateness since.
+    late: Option<(i64, i64)>,
+}
+
+impl Arrivals {
+    /// The start of a block of `frames`, given the host time `measured` for it.
+    pub fn start(&mut self, measured: i64, frames: usize) -> i64 {
+        const LATE: i64 = SECOND * 3 / 100;
+        let Some(expected) = self.next.filter(|&e| measured - e > LATE) else {
+            self.late = None;
+            return block_start(&mut self.next, measured, frames);
+        };
+        let late = measured - expected;
+        let (since, least) = self.late.map_or((measured, late), |(since, least)| (since, least.min(late)));
+        let gap = if measured - since >= SECOND / 10 { least } else { 0 };
+        self.late = (gap == 0).then_some((since, least));
+        let start = expected + gap;
+        self.next = Some(start + frames as i64 * SECOND / i64::from(RATE));
+        start
+    }
+}
+
 /// `block` with its first frames faded in, for a microphone that was switched on.
 pub fn fade_in(block: &[f32]) -> Vec<f32> {
     block.iter().enumerate().map(|(i, x)| x * ((i / CHANNELS) as f32 / FADE as f32).min(1.0)).collect()
@@ -585,6 +613,33 @@ pub mod tests {
         assert!(m.pull(ns(1300), &mut out));
         let expected: Vec<f32> = (200..500).flat_map(|i| [i as f32 * 1e-3; CHANNELS]).collect();
         assert_eq!(out.to_vec(), expected);
+    }
+
+    /// What a sound server does after a stall (measured: about 0.28 s of the backlog arrives at once, the rest is
+    /// dropped): the backlog keeps its time, and what follows is placed after the loss, not at the stall's end.
+    #[test]
+    fn late_deliveries_are_placed_where_they_were_captured() {
+        const B: i64 = SECOND / 100;
+        // Stalled from 1 s for `stall` blocks, of which the first `kept` survive; `gap` blocks are lost without a stall.
+        for (stall, kept, gap) in [(100, 28, 0), (49, 27, 0), (30, 30, 0), (3, 3, 0), (0, 0, 40)] {
+            let mut arrivals = Arrivals::default();
+            let mut misplaced = Vec::new();
+            for k in 0..300_i64 {
+                if (100 + kept..100 + stall).contains(&k) || (100..100 + gap).contains(&k) {
+                    continue;
+                }
+                let arrived = if (100..100 + stall).contains(&k) { 100 + stall } else { k + 1 };
+                let jitter = k * 7 % 5 * 1_000_000; // up to 4 ms
+                let start = arrivals.start((arrived - 1) * B + jitter, 480);
+                if (start - k * B).abs() > SECOND / 100 {
+                    misplaced.push(k);
+                }
+            }
+            // A loss shows only once the stamps have stayed late for a tenth of a second.
+            assert!(misplaced.len() <= 11, "stall {stall}, kept {kept}, gap {gap}: {misplaced:?}");
+            let settled = 100 + stall.max(gap) + 11;
+            assert!(misplaced.iter().all(|&k| k <= settled), "stall {stall}, kept {kept}, gap {gap}: {misplaced:?}");
+        }
     }
 
     #[test]

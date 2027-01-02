@@ -594,6 +594,9 @@ fn record_audio(
     loop {
         thread::sleep(Duration::from_millis(10));
         let stopping = shared.stop.load(Relaxed);
+        // Taken before the sources are read: mixing up to a later time would drop what one of them captured while
+        // another held this thread up, as opening a device again can.
+        let recorded = shared.clock(|t, now| t.duration(now)).unwrap_or(0);
         for (i, source) in sources.iter_mut().enumerate() {
             let microphone = source.microphone;
             let went_silent = source.read(shared, |media_time, samples| {
@@ -609,7 +612,7 @@ fn record_audio(
         }
         // At the end, one more packet covers the last incomplete one, after the last of the delayed sound.
         let margin = if stopping { shared.sound_delay + frame as i64 * SECOND / RATE as i64 } else { -AUDIO_LATENCY };
-        let until = shared.clock(|t, now| t.duration(now)).unwrap_or(0) + margin;
+        let until = recorded + margin;
         for lane in &mut lanes {
             while lane.mixer.pull(until, &mut block) {
                 lane.silence.block(&block);
@@ -1968,6 +1971,16 @@ mod tests {
         }
     }
 
+    /// Delivers nothing; a read after nanoseconds were stored takes that long, as opening a device again does.
+    struct Stall(Arc<AtomicI64>);
+
+    impl AudioInput for Stall {
+        fn read(&mut self, _: &mut dyn FnMut(i64, &[f32])) -> Result<()> {
+            thread::sleep(Duration::from_nanos(self.0.swap(0, Relaxed) as u64));
+            Ok(())
+        }
+    }
+
     struct Slow(Latest, i64);
 
     impl Camera for Slow {
@@ -1986,6 +1999,7 @@ mod tests {
         camera: Option<i64>,
         visible: bool,
         camera_file: bool,
+        system_audio: Option<OpenAudio>,
         act: impl Fn(&Recorder, &dyn Fn()),
     ) -> (Vec<i64>, i64) {
         let dir = std::env::temp_dir().join(format!("opr-sound-{}-{name}", std::process::id()));
@@ -2017,7 +2031,7 @@ mod tests {
             camera,
             layout: CameraLayout { visible, ..CameraLayout::default() }.into(),
             microphone: Some(microphone),
-            system_audio: None,
+            system_audio,
             aac,
             separate_audio: false,
             replay: Duration::ZERO,
@@ -2058,8 +2072,25 @@ mod tests {
 
     /// The last click is made just before the end: it must be in the file, and the video as long as the sound.
     #[test]
+    fn a_source_that_holds_the_thread_up_costs_the_other_no_sound() {
+        let stall = Arc::new(AtomicI64::new(0));
+        let system_audio: OpenAudio = {
+            let stall = stall.clone();
+            Box::new(move || Ok(Box::new(Stall(stall.clone()))))
+        };
+        let (late, _) = heard_late("stall", None, true, false, Some(system_audio), |_, click| {
+            stall.store(SECOND * 4 / 5, Relaxed);
+            until(|| stall.load(Relaxed) == 0);
+            thread::sleep(Duration::from_millis(100));
+            click();
+            thread::sleep(Duration::from_millis(300));
+        });
+        assert_late(&late, SCREEN_LATE);
+    }
+
+    #[test]
     fn without_a_camera_sound_is_written_as_late_as_the_screen_and_the_end_is_kept() {
-        let (late, after) = heard_late("screen", None, true, false, |_, click| {
+        let (late, after) = heard_late("screen", None, true, false, None, |_, click| {
             click();
             thread::sleep(Duration::from_millis(150));
             click();
@@ -2070,7 +2101,7 @@ mod tests {
 
     #[test]
     fn a_late_camera_delays_all_sound_alike_through_pause_and_hiding() {
-        let (late, after) = heard_late("camera", Some(150_000_000), true, false, |recorder, click| {
+        let (late, after) = heard_late("camera", Some(150_000_000), true, false, None, |recorder, click| {
             let show = |visible| recorder.set_layout(CameraLayout { visible, ..CameraLayout::default() });
             click();
             show(false);
@@ -2094,7 +2125,7 @@ mod tests {
     /// A camera hidden from the start is not in the picture; showing it later moves no sound.
     #[test]
     fn a_camera_hidden_at_the_start_or_in_a_file_of_its_own_does_not_move_the_sound() {
-        let (late, _) = heard_late("hidden", Some(150_000_000), false, false, |recorder, click| {
+        let (late, _) = heard_late("hidden", Some(150_000_000), false, false, None, |recorder, click| {
             click();
             recorder.set_layout(CameraLayout { visible: true, ..CameraLayout::default() });
             thread::sleep(Duration::from_millis(100));
