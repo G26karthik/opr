@@ -1,12 +1,27 @@
 path: /compare/
-title: OPR compared with OBS Studio, ShareX, Cap, Loom and other screen recorders
-description: Download size, price, limits and privacy of ten screen recorders, each with its source and date, and our measurements against OBS Studio. Including what the others do better.
+title: OPR compared with other screen recorders: who does what best
+description: Who leads in size, price, privacy, editing, polish, sharing and platforms among screen recorders, each with its source and date, our own measurements, and where OPR is behind.
 
 <article class="text">
-<h1>Ten recorders, side by side</h1>
-<p>Facts come from the makers' own pages and release files, read on 25 December 2026. Numbers under "Measured" are ours, with the method next to them. If something is wrong or out of date, <a href="{{repo}}/issues/new/choose">tell us</a> and it gets fixed.</p>
+<h1>Who does what best</h1>
+<p><b>Documented</b> means the maker's own page, with the date we read it. <b>Measured</b> means our own runs, with the computer and the date. The first table was read on 2 January 2027, the other two on 25 December 2026. If something is wrong or out of date, <a href="{{repo}}/issues/new/choose">tell us</a> and it gets fixed.</p>
 </article>
 <div class="wide">
+<div class="scroll" tabindex="0" role="region" aria-label="Who leads each point"><table>
+<caption><h2>Point by point</h2></caption>
+<thead><tr><td></td><th scope="col">OPR</th><th scope="col">Who leads</th><th scope="col">How we know</th></tr></thead>
+<tbody>
+<tr><th scope="row">Nothing to install</th><td>A {{win_mb}} MB zip, no installer</td><td><b>The recorder your system has</b>: Snipping Tool on Windows, Shift+Command+5 on a Mac</td><td>Documented: <a href="https://support.microsoft.com/en-us/windows/use-snipping-tool-to-capture-screenshots-00246869-1843-655f-f220-97299b865f6b">Microsoft</a>, <a href="https://support.apple.com/en-us/102618">Apple</a></td></tr>
+<tr><th scope="row">Smallest download</th><td>{{win_mb}} MB, with sound and camera</td><td><b>LICEcap</b>, 250 KB, which records silent GIFs</td><td>Documented: <a href="https://www.cockos.com/licecap/">its page</a></td></tr>
+<tr><th scope="row">Light before you record</th><td><b>6 MB of memory, window up in 0.07 s</b></td><td><b>OPR</b>, against OBS Studio, ShareX and Cap; others not run</td><td>Measured: hosted Windows computer, OPR 1.2.0, 25 December 2026 (<a href="{{docs}}/BENCHMARKS.md">method</a>)</td></tr>
+<tr><th scope="row">Free, no limit, no account</th><td><b>Yes</b>, and it sends nothing</td><td>Shared: OPR, OBS Studio, ShareX and <a href="https://github.com/getopenscreen/openscreen">OpenScreen</a> are free and open source</td><td>Documented: their licences and pages</td></tr>
+<tr><th scope="row">Editing</th><td>Cuts the start and the end</td><td><b>Descript</b>: you edit the video by editing its words. <b>OpenScreen</b>, free: crop, trim, speed, notes on the picture</td><td>Documented: <a href="https://www.descript.com/pricing">Descript</a>, <a href="https://github.com/getopenscreen/openscreen">OpenScreen</a></td></tr>
+<tr><th scope="row">Polish</th><td>Zoom on clicks, Windows only, off at first</td><td><b>Screen Studio</b> (Mac, paid): zooms by itself, captions. <b>OpenScreen</b> and <b>Recordly</b> do that on Windows, Mac and Linux</td><td>Documented: <a href="https://screen.studio/">Screen Studio</a>, <a href="https://github.com/getopenscreen/openscreen">OpenScreen</a>, <a href="https://github.com/webadderallorg/recordly">Recordly</a></td></tr>
+<tr><th scope="row">Sending it</th><td>You send the file</td><td><b>Loom, Cap, Tella, Supercut</b>: a link to a hosted video</td><td>Documented: <a href="https://www.atlassian.com/software/loom/pricing">Loom</a>, <a href="https://cap.so/pricing">Cap</a>, <a href="https://www.tella.com/pricing">Tella</a>, <a href="https://supercut.ai/pricing">Supercut</a></td></tr>
+<tr><th scope="row">Phone and browser</th><td>Neither: Windows, macOS, Linux</td><td><b>Loom</b>: also Chrome, iOS and Android</td><td>Documented: <a href="https://support.atlassian.com/loom/docs/loom-device-compatibility/">Loom</a></td></tr>
+<tr><th scope="row">Live streaming</th><td>No</td><td><b>OBS Studio</b></td><td>Documented: <a href="https://obsproject.com/">OBS</a></td></tr>
+</tbody></table></div>
+
 <div class="scroll" tabindex="0" role="region" aria-label="Free and open source recorders"><table>
 <caption><h2>Free and open source</h2></caption>
 <thead><tr><td></td><th scope="col">OPR</th><th scope="col">OBS Studio</th><th scope="col">ShareX</th><th scope="col">Cap</th><th scope="col">Screenity</th></tr></thead>
@@ -16,7 +31,7 @@ description: Download size, price, limits and privacy of ten screen recorders, e
 <tr><th scope="row">Price</th><td><b>Free</b></td><td><b>Free</b></td><td><b>Free</b></td><td><a href="https://cap.so/pricing">Free for personal use</a>; $29 a year or $58 once for work</td><td><b>Free</b>; paid cloud editor</td></tr>
 <tr><th scope="row">Licence</th><td>MIT or Apache 2.0</td><td><a href="https://github.com/obsproject/obs-studio">GPL 2.0</a></td><td><a href="https://github.com/ShareX/ShareX">GPL 3.0</a></td><td><a href="https://github.com/CapSoftware/Cap/blob/main/LICENSE">AGPL 3.0, parts MIT</a></td><td><a href="https://github.com/alyssaxuu/screenity">GPL 3.0</a></td></tr>
 <tr><th scope="row">Camera picture</th><td>Circle, squares, ellipse, or a shape you draw</td><td>As a source in a scene</td><td><a href="https://getsharex.com/changelog">Rectangle or circle</a></td><td>Yes, layouts can change afterwards</td><td>Yes</td></tr>
-<tr><th scope="row">Cutting</th><td><b>Start and end, at any frame</b> (AV1: at key frames), never encoded again</td><td>Not listed</td><td><a href="https://getsharex.com/changelog">Trimmer</a></td><td>Editor</td><td><b>Trim, cut and crop</b></td></tr>
+<tr><th scope="row">Cutting</th><td><b>Start and end, at any frame</b>, without loss (AV1: key frames only; Linux needs OpenH264)</td><td>Not listed</td><td><a href="https://getsharex.com/changelog">Trimmer</a></td><td>Editor</td><td><b>Trim, cut and crop</b></td></tr>
 <tr><th scope="row">Share link</th><td>No</td><td>No</td><td><b>Through services you set up</b></td><td><b>Yes</b>, free up to 5 minutes and 25 a month</td><td>Google Drive</td></tr>
 <tr><th scope="row">Live streaming</th><td>No</td><td><b>Yes</b></td><td>No</td><td>No</td><td>No</td></tr>
 <tr><th scope="row">Reports home</th><td><b>Never</b></td><td><a href="https://obsproject.com/privacy-policy">See its privacy policy</a></td><td><b><a href="https://getsharex.com/privacy-policy">"does not collect data of any kind"</a></b></td><td><a href="https://cap.so/changelog/desktop">Usage data, can be turned off</a></td><td><b>Says it collects none</b></td></tr>
@@ -33,35 +48,6 @@ description: Download size, price, limits and privacy of ten screen recorders, e
 <tr><th scope="row">What it does better</th><td>Small, offline, no limits</td><td>A link the moment you stop, comments, viewers</td><td>Automatic zooms, captions, polish</td><td>Game recording</td><td>Instant links</td><td>Nothing to install, made for schools</td></tr>
 </tbody></table></div>
 </div>
-<section class="ink hour" aria-labelledby="hour">
-<h2 id="hour">One hour of typing code, nobody talking</h2>
-<div class="row">
-<p class="num"><b>2,705 <small>MB</small></b> OBS Studio, as installed</p>
-<div class="weigh" aria-hidden="true">{{hour}}</div>
-</div>
-<div class="row us">
-<p class="num"><b>30 <small>MB</small></b> OPR</p>
-<div class="weigh" aria-hidden="true"><i></i></div>
-</div>
-<p class="key">One square is 30&nbsp;MB.</p>
-<p class="tuned">Tune OBS to constant quality and the same hour takes about <b>71&nbsp;MB</b>. OPR still takes <b>30</b>.</p>
-<p class="fine">Calculated from measured rates: 15-second runs at 1080p and 30 frames a second. As installed, OBS also looked sharper. Talking all hour adds 43 to 58&nbsp;MB to OPR's file. <a href="{{docs}}/BENCHMARKS.md">Method and results.</a></p>
-</section>
-
-<section class="ink showing" aria-labelledby="watch">
-<h2 id="watch">The same numbers, moving</h2>
-<div class="frame film">
-<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/film.jpg" aria-label="The OPR film">
-<source src="{{root}}video/opr-film.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
-<source src="{{root}}video/opr-film.mp4" type="video/mp4">
-</video>
-<button class="play" type="button" aria-label="Watch the film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
-</div>
-<details><summary>What the film shows</summary>
-<p>The download sizes of other recorders, down to Bandicam's 63.4&nbsp;MB, then OPR's 4&nbsp;MB. One window picked out of several. A camera picture moved into a corner. A recording of a few lines of code. Processor use on one Windows laptop: OPR 4 to 7&nbsp;% of one thread, OBS Studio as installed 17 to 22&nbsp;%. One hour of typing code with nobody speaking, calculated from measured rates: 30&nbsp;MB from OPR, 2,705&nbsp;MB from OBS Studio as installed (tuned to constant quality, OBS needs about 71&nbsp;MB). A cut at the exact frame (H.264 recordings). The file stays on your computer: no account, no upload, no watermark.</p>
-<p>The interface in the film is OPR's own, drawn by its test program. The windows and the person are invented.</p></details>
-</section>
-
 <article class="text" style="padding-top:60px">
 <h2 id="sizes">Download sizes</h2>
 <p>Windows x64 installer or package, 1 MB = 1,000,000 bytes, read from release pages and file headers on 25 December 2026. Nothing was rounded in anybody's favour.</p>
@@ -96,3 +82,32 @@ description: Download size, price, limits and privacy of ten screen recorders, e
 <h3>Why the others aren't measured</h3>
 <p>Loom's terms forbid publishing measurements of its free plan, and Camtasia's of its trial. ShareX's new recorder wants a video chip, which our neutral test computer doesn't have. We'd rather leave a gap than print a number that isn't fair.</p>
 </article>
+
+<section class="ink hour" aria-labelledby="hour">
+<h2 id="hour">One hour of typing code, worked out</h2>
+<div class="row">
+<p class="num"><b>2,705 <small>MB</small></b> OBS Studio, as installed</p>
+<div class="weigh" aria-hidden="true">{{hour}}</div>
+</div>
+<div class="row us">
+<p class="num"><b>30 <small>MB</small></b> OPR</p>
+<div class="weigh" aria-hidden="true"><i></i></div>
+</div>
+<p class="key">One square is 30&nbsp;MB.</p>
+<p class="tuned">Tune OBS to constant quality and the same hour takes about <b>71&nbsp;MB</b>. OPR still takes <b>30</b>.</p>
+<p class="fine">Calculated from measured rates: 15-second runs at 1080p and 30 frames a second. As installed, OBS also looked sharper. Talking all hour adds 43 to 58&nbsp;MB to OPR's file. <a href="{{docs}}/BENCHMARKS.md">Method and results.</a></p>
+</section>
+
+<section class="ink showing" aria-labelledby="watch">
+<h2 id="watch">The same numbers, moving</h2>
+<div class="frame film">
+<video preload="none" playsinline width="1920" height="1080" poster="{{root}}img/film.jpg" aria-label="The OPR film">
+<source src="{{root}}video/opr-film.av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
+<source src="{{root}}video/opr-film.mp4" type="video/mp4">
+</video>
+<button class="play" type="button" aria-label="Watch the film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+</div>
+<details><summary>What the film shows</summary>
+<p>The download sizes of other recorders, down to Bandicam's 63.4&nbsp;MB, then OPR's 4&nbsp;MB. One window picked out of several. A camera picture moved into a corner. A recording of a few lines of code. Processor use on one Windows laptop: OPR 4 to 7&nbsp;% of one thread, OBS Studio as installed 17 to 22&nbsp;%. One hour of typing code with nobody speaking, calculated from measured rates: 30&nbsp;MB from OPR, 2,705&nbsp;MB from OBS Studio as installed (tuned to constant quality, OBS needs about 71&nbsp;MB). A cut at the exact frame (H.264 recordings). The file stays on your computer: no account, no upload, no watermark.</p>
+<p>The interface in the film is OPR's own, drawn by its test program. The windows and the person are invented.</p></details>
+</section>

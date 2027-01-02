@@ -17,7 +17,7 @@ const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [..
   if (!row) return;
   row.closest('li').classList.add('mine'); $('details[data-os=' + key.replace('arm', '') + ']').open = true;
   button.href = row.href; button.firstChild.textContent = 'Download for ' + { win: 'Windows', winarm: 'Windows on ARM', mac: 'Mac', appimage: 'Linux', appimagearm: 'Linux on ARM' }[key]; $('small', button).textContent = row.dataset.mb + ' MB, version ' + button.dataset.version;
-  $('#getnote').innerHTML = { win: 'Unzip it and double-click opr.exe. Windows will <a href="#first-start">ask you once</a> whether you trust it.', mac: 'For Apple silicon. An older Mac needs the <a href="' + $('[data-file=macintel]').href + '">Intel version</a>. macOS will <a href="#first-start">ask you once</a> whether you trust it.', appimage: 'An AppImage, ' + row.dataset.mb + ' MB: make it executable and start it.' }[key.replace('arm', '')];
+  $('#getnote').innerHTML = { win: 'Unzip it and double-click opr.exe. Windows will warn you: <a href="#first-start">check the file first</a>.', mac: 'For Apple silicon. An older Mac needs the <a href="' + $('[data-file=macintel]').href + '">Intel version</a>. macOS will warn you: <a href="#first-start">check the file first</a>.', appimage: 'An AppImage, ' + row.dataset.mb + ' MB: make it executable and start it.' }[key.replace('arm', '')];
 })();
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let still = calm;

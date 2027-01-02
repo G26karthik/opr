@@ -72,17 +72,19 @@ The cut starts at the picture you choose (AV1 recordings: at the next key frame;
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/facts-dark-narrow.svg">
     <source media="(max-width: 600px)" srcset="docs/media/facts-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/facts-dark.svg">
-    <img src="docs/media/facts-light.svg" width="830" alt="4.1 MB to download on Windows, 9.4 MB once unzipped (macOS: 3.9 MB, Linux AppImage: 6.3 MB). 4 to 7% of one processor thread while it records 1080p30, on one Windows laptop with the graphics chip's encoder. 30 MB for an hour of typing code, nobody speaking; talking all hour adds 43 to 58 MB">
+    <img src="docs/media/facts-light.svg" width="830" alt="4.1 MB to download on Windows, 9.4 MB once unzipped (macOS: 3.9 MB, Linux AppImage: 6.4 MB). 6 MB of memory while it waits, before recording. No accounts, uploads, watermarks or time limits">
   </picture>
 </p>
 
-<p align="center"><sub>Processor and hour: one Windows laptop, 13 December 2026, a build before 0.1.2; the hour is worked out from 15-second runs at 1080p30. Sizes: 1.2.0.<br><a href="docs/BENCHMARKS.md">Method, all results, and where OPR loses</a>.</sub></p>
+<p align="center"><sub>Memory: OPR 1.2.0 on one hosted Windows computer without camera or microphone, 25 December 2026; on our laptop 13 to 15 MB, and recording takes about 145 MB. Sizes: 1.2.1.<br><a href="docs/BENCHMARKS.md">Method, all results, and where OPR loses</a>.</sub></p>
 
-OPR has no link to send, no live streaming and no editor beyond cutting. [OPR beside OBS Studio, Loom, Cap, ShareX and five more](https://g26karthik.github.io/opr/compare/), with what each does better.
+OPR has no link to send, no live streaming and no editor beyond cutting. [How OPR compares with other screen recorders](https://g26karthik.github.io/opr/compare/), and who does each thing best.
 
 ## First start, and where it was tried
 
-The builds aren't signed with a paid certificate: on Windows click **More info**, then **Run anyway**; on macOS allow OPR under System Settings > Privacy & Security. You need Windows 10 (1903), macOS 13 or a Linux with glibc 2.35, or newer. [Install, step by step](docs/INSTALL.md).
+The builds aren't signed with a paid certificate, so Windows and macOS warn you: they can't tell who made the file. First check it against the release's `SHA256SUMS`, or run `gh attestation verify <file> --repo G26karthik/opr`. Then allow that one file: on Windows **More info**, then **Run anyway**; on macOS **Open Anyway** under System Settings > Privacy & Security. Leave the protection itself on. [Check and install, step by step](docs/INSTALL.md).
+
+You need Windows 10 (1903), macOS 13 or a Linux with glibc 2.35, or newer.
 
 Tried on one Windows 11 laptop, virtual Linux computers and hosted Macs ([what was run where](docs/TESTING.md)), so yours may well be the first of its kind. [Tell us how it went](docs/USER-TESTS.md), and check the [known limitations](docs/KNOWN-LIMITATIONS.md).
 

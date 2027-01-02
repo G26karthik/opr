@@ -90,9 +90,9 @@ SAID = " ".join(f"{head} {line}" for _, _, head, line in FEATURES)
 for name, box in (("windows", (20, 174, 623, 690)), ("camera", (14, 105, 646, 610)), ("cut", (14, 484, 646, 838))):  # the same parts, for docs/FEATURES.md
     Image.open(MEDIA / "ui" / f"1.2-{name}.png").crop(box).save(MEDIA / "ui" / f"part-{name}.png", optimize=True)
 # big number, two lines that say what it is, two lines that say when that is true
-FACTS = [("4.1 MB", ("to download on Windows,", "9.4 MB once unzipped"), ("macOS: 3.9 MB", "Linux AppImage: 6.3 MB")),
-         ("4–7%", ("of one processor thread", "while it records 1080p30"), ("one Windows laptop, with the", "graphics chip's encoder")),
-         ("30 MB", ("an hour of typing code,", "nobody speaking"), ("talking all hour adds", "43 to 58 MB"))]
+FACTS = [("4.1 MB", ("to download on Windows,", "9.4 MB once unzipped"), ("macOS: 3.9 MB", "Linux AppImage: 6.4 MB")),
+         ("6 MB", ("of memory while it waits,", "before you record"), ("one hosted Windows computer,", "no camera or microphone")),
+         ("0", ("accounts, uploads,", "watermarks or time limits"), ("free and open source:", "MIT or Apache 2.0"))]
 
 for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     # the dark ground is near GitHub's: a hairline keeps the card's edge
@@ -186,7 +186,7 @@ for theme, ground, type_ in (("light", BONE, INK), ("dark", INK, BONE)):
     if theme == "light":
         print(f'watch: width="{round(w * .6)}" in README.md')
 
-    alt = "Measured: " + "; ".join(f"{n} {' '.join(what)} ({', '.join(other)})" for n, what, other in FACTS) + "."
+    alt = "; ".join(f"{n} {' '.join(what)} ({', '.join(other)})" for n, what, other in FACTS) + "."
     b, n_ = card(1100, 330), card(600, 850)
     for i, (n, what, other) in enumerate(FACTS):
         x, y = 190 + i * 360, i * 280
