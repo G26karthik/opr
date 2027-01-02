@@ -3,6 +3,12 @@
 Notable changes per release. The builds are not code-signed. 0.1.x were betas; 0.1.1, 0.1.3 and 0.1.4 were never published,
 so everything under 1.0.0 and 0.1.3 is new to users of 0.1.2.
 
+## Unreleased
+
+- A recording no longer loses sound from one source while OPR is held up by another, as when system sound is opened again after
+  headphones were plugged in.
+- Linux: after the computer stalls, sound is no longer placed late or skipped while it catches up.
+
 ## 1.2.1 (2027-01-02)
 
 Repairs for Linux. On Windows and macOS OPR works as in 1.2.0.

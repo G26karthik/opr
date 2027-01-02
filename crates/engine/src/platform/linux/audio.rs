@@ -4,7 +4,7 @@
 use super::now;
 use crate::{
     Error, Result,
-    audio::{AudioInput, CHANNELS, RATE, block_start},
+    audio::{Arrivals, AudioInput, CHANNELS, RATE},
     platform::{Device, guard},
     timeline::SECOND,
 };
@@ -174,13 +174,13 @@ fn stream(pick: &Pick, host: &cpal::Host, queue: &Arc<Mutex<Queue>>) -> Result<(
     // The server converts whatever the device runs at, so the engine needs no resampler.
     let config = StreamConfig { channels: CHANNELS as u16, sample_rate: RATE, buffer_size: BufferSize::Fixed(BLOCK) };
     let (blocks, errors) = (queue.clone(), queue.clone());
-    let mut next = None;
+    let mut arrivals = Arrivals::default();
     let data = move |samples: &[f32], _: &cpal::InputCallbackInfo| {
         // The server delivers a block when it is complete, so its first sample is one block old.
         // The latency in the callback info is not used: it swings by 100 ms between callbacks.
         let frames = samples.len() / CHANNELS;
         let measured = now() - frames as i64 * SECOND / i64::from(RATE);
-        let start = block_start(&mut next, measured, frames);
+        let start = arrivals.start(measured, frames);
         blocks.lock().unwrap_or_else(PoisonError::into_inner).blocks.push((start, samples.to_vec()));
     };
     let error = move |e: cpal::Error| fail(&errors, to_error(&e, what, "Reading audio"));
