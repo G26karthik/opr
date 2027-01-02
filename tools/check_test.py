@@ -1,4 +1,4 @@
-"""python -m unittest tools/check_test.py: what must hold about accepted weaknesses in libraries."""
+"""python -m unittest tools/check_test.py: what must hold about accepted weaknesses in libraries, and which checks run when."""
 import datetime, importlib.util, unittest
 from pathlib import Path
 
@@ -37,3 +37,14 @@ class Exceptions(unittest.TestCase):
     def test_which_versions_fit(self):
         for new, old, fit in (("5.19.1", "5.19.0", True), ("6.9.0", "5.19.0", False), ("0.4.9", "0.4.2", True), ("0.5.0", "0.4.2", False), ("5.1.0", "5.19.0", False)):
             self.assertEqual(check.fits(new, old), fit, (new, old))
+
+
+class Selection(unittest.TestCase):
+    def test_what_ci_asks_of_pages_runs_before_every_push(self):
+        quick = check.chosen({"extension"}, False)
+        self.assertIn("extension-pages", quick)
+        self.assertIn("extension-smoke", quick)
+        self.assertNotIn("extension-pages", check.chosen({"docs"}, False))
+        full = check.chosen({"extension"}, True)
+        self.assertIn("extension-recorder", full)
+        self.assertNotIn("extension-smoke", full)

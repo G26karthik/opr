@@ -1,0 +1,7 @@
+// A share server of your own: npx wrangler deploy. The first deployment makes the bucket; then set the password: npx wrangler secret put TOKEN
+{
+  "name": "opr-share",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "opr-recordings" }]
+}

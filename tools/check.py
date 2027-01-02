@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks what a change affects, before it is pushed. GitHub Actions runs the same checks from this file.
 
-  python tools/check.py              the quick checks for what changed since the last push: seconds to about two minutes
+  python tools/check.py              the checks for what changed since the last push: seconds to some minutes, longest for the extension
   python tools/check.py --full       everything that can be known on this computer about the same change: before a release or a large merge
   python tools/check.py --all        not only for what changed (also with --full)
   python tools/check.py --list       what there is, and what would run now
@@ -313,6 +313,8 @@ def unpacked():
 def browser_tests(*scripts):
     """Runs all of them even when one fails: one run has to tell everything."""
     env, said, bad = unpacked(), [], []
+    if not CI:  # as the hosted computers are, without a graphics card: what fails there is to fail here first
+        env |= {"SLOW": os.environ.get("SLOW", "1"), "FLAGS": os.environ.get("FLAGS", "--disable-gpu --disable-accelerated-video-encode")}
     for s in scripts:
         try:
             said.append(f"== {s}\n" + run("node", f"extension/test/{s.split()[0]}", *s.split()[1:], env=env))
@@ -325,7 +327,7 @@ def browser_tests(*scripts):
 
 
 def extension_smoke():
-    return browser_tests("browser.mjs plain modes", "insert.mjs")
+    return browser_tests("browser.mjs plain modes")
 
 
 def extension_recorder():
@@ -333,7 +335,7 @@ def extension_recorder():
 
 
 def extension_pages():
-    return browser_tests("insert.mjs", "panel.mjs", "button.mjs", "again.mjs", "remake.mjs app 14 0.6")
+    return browser_tests("insert.mjs", "panel.mjs", "onpage.mjs", "button.mjs", "again.mjs", "remake.mjs app 14 0.6", "edits.mjs")
 
 
 def site_builds():
@@ -493,7 +495,7 @@ CHECKS = {
     "extension-package": (["extension"], False, True, extension_package),
     "extension-smoke": (["extension"], False, True, extension_smoke),
     "extension-recorder": (["extension"], True, True, extension_recorder),
-    "extension-pages": (["extension"], True, True, extension_pages),
+    "extension-pages": (["extension"], False, True, extension_pages),
     "desktop-format": (["desktop"], False, False, desktop_format),
     "desktop-lint": (["desktop"], False, True, desktop_lint),
     "desktop-tests": (["desktop"], True, True, desktop_tests),

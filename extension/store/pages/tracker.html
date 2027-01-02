@@ -1,0 +1,10 @@
+<!doctype html><title>New report</title><style>
+*{box-sizing:border-box}body{margin:0;font:17px/1.5 "Segoe UI",system-ui,sans-serif;color:#1c2230;background:#fbfbfd}
+nav{display:flex;gap:28px;align-items:center;padding:16px 34px;border-bottom:1px solid #1c223018;font-weight:600}nav i{width:26px;height:26px;border-radius:7px;background:#3d5afe;transform:rotate(45deg) scale(.75)}nav span{font-weight:400;color:#5a6274}
+main{padding:30px 34px;max-width:900px}h1{font-size:26px;margin:0 0 18px}input,textarea,#drop{width:100%;font:inherit;border:1px solid #1c223033;border-radius:10px;padding:13px 15px;background:#fff;margin-bottom:16px;display:block}
+textarea{height:130px;resize:none}#drop{padding:0;overflow:hidden;color:#5a6274}#drop p{margin:0;padding:12px 15px;font-size:15px}video{width:100%;display:block}
+</style><nav><i></i>Harbor <span>Shop / Reports / New</span></nav><main><h1>New report</h1><input id=t value="Pay button jumps when a coupon has ended"><textarea id=d>1. Put anything into the basket
+2. Enter the coupon SPRING-26
+The button moves away from under the mouse. It took me three tries to pay. Video:</textarea><div id=drop><p>Files can be dropped into the text</p></div></main>
+<script>const take=f=>{const v=document.createElement('video');v.src=URL.createObjectURL(f);v.muted=true;v.currentTime=1;const p=document.createElement('p');p.textContent=f.name+', '+Math.round(f.size/1000)+' KB';document.querySelector('#drop').replaceChildren(v,p)};
+const d=document.querySelector('#d');d.ondragover=e=>e.preventDefault();d.ondrop=e=>{e.preventDefault();take(e.dataTransfer.files[0])};d.focus();d.setSelectionRange(999,999)</script>

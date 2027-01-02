@@ -1,0 +1,16 @@
+<!doctype html><title>webcam</title><canvas id="c" width="1280" height="720"></canvas><script type="module">
+// A webcam picture without a person: a head that moves and speaks, drawn, with the noise of a small sensor in ordinary light.
+const x = c.getContext('2d', { willReadFrequently: true });
+globalThis.frame = i => {
+  const g = x.createLinearGradient(0, 0, 1280, 720); g.addColorStop(0, '#8b97a0'); g.addColorStop(0.6, '#5d6a74'); g.addColorStop(1, '#3f4850'); x.fillStyle = g; x.fillRect(0, 0, 1280, 720);
+  for (let k = 0; k < 9; k++) { x.fillStyle = ['#6a4a3a', '#3d5a6c', '#8a7a4e'][k % 3]; x.fillRect(80 + k * 34, 90, 26, 190 + (k * 37) % 60); }
+  const t = i / 180 * 2 * Math.PI, dx = 26 * Math.sin(t) + 9 * Math.sin(3 * t), dy = 12 * Math.sin(2 * t), X = 640 + dx, Y = 330 + dy;
+  x.fillStyle = '#2d3f63'; x.beginPath(); x.ellipse(640 + dx * .5, 760, 330, 230, 0, 0, 7); x.fill();
+  const f = x.createRadialGradient(X - 40, Y - 70, 20, X, Y, 210); f.addColorStop(0, '#ecc3a4'); f.addColorStop(1, '#a06f52'); x.fillStyle = f; x.beginPath(); x.ellipse(X, Y, 130, 172, 0, 0, 7); x.fill();
+  x.fillStyle = '#33231a'; x.beginPath(); x.ellipse(X, Y - 92, 138, 96, 0, Math.PI, 0); x.fill(); for (const s of [-50, 50]) { x.fillStyle = '#fff'; x.beginPath(); x.ellipse(X + s, Y - 20, 20, i % 90 < 4 ? 2 : 10, 0, 0, 7); x.fill(); x.fillStyle = '#2a2a2a'; x.beginPath(); x.arc(X + s, Y - 20, i % 90 < 4 ? 1 : 8, 0, 7); x.fill(); }
+  x.fillStyle = '#7d2f33'; x.beginPath(); x.ellipse(X, Y + 80, 42, 4 + 16 * Math.abs(Math.sin(i / 2.6)) * (Math.sin(i / 17) > -.3 ? 1 : .1), 0, 0, 7); x.fill();
+  const im = x.getImageData(0, 0, 1280, 720), d = im.data; let s = (i * 7919 + 13) | 0; const n = () => { s = Math.imul(s, 1664525) + 1013904223 | 0; return ((s >>> 24) + (s >>> 16 & 255) + (s >>> 8 & 255) - 382) / 48; };
+  for (let k = 0; k < d.length; k += 4) { const y = n(); d[k] += y + n() * .5; d[k + 1] += y; d[k + 2] += y + n() * .7; }
+  x.putImageData(im, 0, 0); return c.toDataURL('image/jpeg', .97);
+};
+</script>

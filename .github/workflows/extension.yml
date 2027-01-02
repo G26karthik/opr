@@ -1,0 +1,82 @@
+# The browser extension in real browsers on hosted Windows, Mac and Linux computers. Everything recorded is synthetic.
+# One package is built, and that very file is tested everywhere: what is green here is what a store may get.
+name: Extension
+
+on:
+  pull_request:
+    paths: ['extension/**', 'tools/check.py', '.github/actions/**', '.github/workflows/extension.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }} # the commit itself, not its merge: that is what can be named afterwards
+      - run: python3 tools/check.py --only extension-syntax extension-contents extension-unit extension-package
+      - id: build
+        run: |
+          sha=$(python3 -c "import json; print(json.load(open('extension/dist/BUILD.json'))['sha256'])")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          { echo '### The package'; echo '```'; cat extension/dist/BUILD.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: |
+            extension/dist/opr-*.zip
+            extension/dist/BUILD.json
+          if-no-files-found: error
+
+  test:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26, ubuntu-26.04]
+        part: [recorder, pages]
+    env:
+      SLOW: 1 # no graphics card: what is right must hold, how fast it is has lower bounds
+      SHA256: ${{ needs.package.outputs.sha256 }}
+      PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: ./.github/actions/ffmpeg
+      - name: The package, on this computer
+        run: |
+          export OPR_PACKAGE=$(ls "$PWD"/package/opr-*.zip)
+          python3 -c "import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest() != sys.argv[2])" "$OPR_PACKAGE" "$SHA256"
+          python3 tools/check.py --only "extension-$PART"
+      - name: Everything the tests said
+        if: "!cancelled()"
+        run: cat target/check/extension-*.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: ${{ matrix.part }}-${{ matrix.os }}
+          path: extension/test/out
+          retention-days: 7
