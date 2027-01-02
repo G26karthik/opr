@@ -63,6 +63,7 @@ class Recording {
       // In the middle of that, a picture can come whose seal is out of place; the next one is right.
       if (s !== size || this.unsealed) { size = s; since = now(); }
     }
+    if (this.unsealed) this.trouble('no sealed picture of ' + this.unsealed.displayWidth + ' x ' + this.unsealed.displayHeight);
     await this.frame();
     if (this.share) this.upload = new Uploader({ ...this.share, title: this.title }, (at, size) => { const b = new Uint8Array(size); this.file.read(b, { at }); return b; });
     postMessage({ type: 'ready', w: this.w, h: this.h, encoder: this.encoder.kind, sound: this.sound?.config.codec ?? null, avoid: this.avoid });
