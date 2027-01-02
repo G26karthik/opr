@@ -7,9 +7,9 @@ description: How to install OPR on Windows, macOS and Linux, get past the first 
 <p>Most questions are about the first start. If yours isn't here, <a href="{{repo}}/issues/new/choose">open an issue</a>. You don't need to know anything about programming to do that.</p>
 <h2>Getting it running</h2>
 <h3>Windows</h3>
-<p>Unzip the file and double-click <code>opr.exe</code>. There is no installer. To remove OPR, delete the file, and the folder <code>%APPDATA%\OPR</code> if you want your settings gone too. Windows shows "Windows protected your PC" the first time. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+<p>Unzip the file and double-click <code>opr.exe</code>. There is no installer. To remove OPR, delete the file, and the folder <code>%APPDATA%\OPR</code> if you want your settings gone too. The first time, Windows shows "Windows protected your PC", because the file isn't signed. <a href="{{root}}#first-start">Check the file</a>, then click <b>More info</b> and <b>Run anyway</b>.</p>
 <h3>macOS</h3>
-<p>Open the disk image and drag OPR into Applications. The first start fails on purpose, because Apple hasn't checked the file. Go to <b>System Settings</b>, <b>Privacy &amp; Security</b>, scroll to the message about OPR and click <b>Open Anyway</b>. The button is there for about an hour after the failed start. Then allow <b>Screen Recording</b>. After each new version macOS asks for that again.</p>
+<p><a href="{{root}}#first-start">Check the file</a>, open the disk image and drag OPR into Applications. The first start fails on purpose, because Apple hasn't checked the file. Go to <b>System Settings</b>, <b>Privacy &amp; Security</b>, scroll to the message about OPR and click <b>Open Anyway</b>. The button is there for about an hour after the failed start. Then allow <b>Screen Recording</b>. After each new version macOS asks for that again.</p>
 <h3>Linux</h3>
 <p><code>chmod +x OPR-*.AppImage</code>, then start it. No FUSE? <code>./OPR-*.AppImage --appimage-extract-and-run</code> works too. OPR may offer to download Cisco's OpenH264 library once: it needs it to record on a computer without a video encoder, and to cut at the exact frame.</p>
 <h2>Using it</h2>
@@ -19,7 +19,7 @@ description: How to install OPR on Windows, macOS and Linux, get past the first 
 <ul><li>Start and stop: Ctrl+Alt+R</li><li>Pause: Ctrl+Alt+P</li><li>Camera on or off: Ctrl+Alt+C</li><li>Save the last 30 seconds, once you've turned that on: Ctrl+Alt+S</li></ul>
 <p>On a Mac it's Control and Option instead of Ctrl and Alt. All of them can be changed. On Wayland you have to allow them in Settings first, and your desktop has to support that. Nobody has tried it on a real Wayland computer yet, so tell us.</p>
 <h3>Cutting the start and the end</h3>
-<p>Press Cut on the page after a recording and drag the two handles. OPR writes the first picture anew and every later one comes out bit for bit as recorded, so nothing gets softer; the original stays. If you picked AV1 instead of the usual H.264, the cut goes to a key frame, and OPR tells you which.</p>
+<p>Press Cut on the page after a recording and drag the two handles. The video isn't compressed again, so nothing gets softer, and the original stays. The cut starts at the picture you chose. If you picked AV1 instead of the usual H.264, it starts at the next key frame, which can be seconds later, and OPR tells you where. On Linux, cutting at the chosen picture needs Cisco's OpenH264.</p>
 <h3>Can I send the file as it is?</h3>
 <p>Yes. It's an MP4 with H.264 video, which practically everything plays. On Windows, the page after a recording can also make a copy of at most 10, 25 or 50 MB, for a chat or a mail with a size limit. Recordings made on Linux carry Opus sound; if a website refuses one, that is why.</p>
 <h2>When something is off</h2>
@@ -32,7 +32,7 @@ description: How to install OPR on Windows, macOS and Linux, get past the first 
 <h3>The recording is black</h3>
 <p>Films and streaming services protect their windows from being recorded, and OPR doesn't get around that. On a Mac, check that Screen Recording is allowed for OPR.</p>
 <h3>OPR, or the computer, stopped in the middle</h3>
-<p>Start OPR again before you touch the file. It repairs what was cut off and shows it to you.</p>
+<p>Start OPR again before you touch the file. It finishes the recording and shows it to you. OPR writes to the file about once a second, so if only OPR stopped, about the last second is missing; after a power cut it can be the last ten or so. If it stopped in the first moment, there may be nothing to save.</p>
 <h3>Is there an update?</h3>
 <p>OPR doesn't look for one, because that would mean contacting a server. Watch the <a href="{{repo}}/releases">releases on GitHub</a>, or come back here now and then. Settings, About tells you which version you have; this site has {{version}}.</p>
 </article>

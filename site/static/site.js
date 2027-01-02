@@ -17,10 +17,13 @@ const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [..
   if (!row) return;
   row.closest('li').classList.add('mine'); $('details[data-os=' + key.replace('arm', '') + ']').open = true;
   button.href = row.href; button.firstChild.textContent = 'Download for ' + { win: 'Windows', winarm: 'Windows on ARM', mac: 'Mac', appimage: 'Linux', appimagearm: 'Linux on ARM' }[key]; $('small', button).textContent = row.dataset.mb + ' MB, version ' + button.dataset.version;
-  $('#getnote').innerHTML = { win: 'Unzip it and double-click opr.exe. Windows will <a href="#first-start">ask you once</a> whether you trust it.', mac: 'For Apple silicon. An older Mac needs the <a href="' + $('[data-file=macintel]').href + '">Intel version</a>. macOS will <a href="#first-start">ask you once</a> whether you trust it.', appimage: 'An AppImage, about 6 MB: make it executable and start it.' }[key.replace('arm', '')];
+  $('#getnote').innerHTML = { win: 'Unzip it and double-click opr.exe. Windows will warn you: <a href="#first-start">check the file first</a>.', mac: 'For Apple silicon. An older Mac needs the <a href="' + $('[data-file=macintel]').href + '">Intel version</a>. macOS will warn you: <a href="#first-start">check the file first</a>.', appimage: 'An AppImage, ' + row.dataset.mb + ' MB: make it executable and start it.' }[key.replace('arm', '')];
 })();
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const seen = new IntersectionObserver(all => all.forEach(({ target, isIntersecting }) => { if (isIntersecting && !calm) target.play().catch(() => {}); else target.pause(); }), { threshold: .4 });
+let still = calm;
+const seen = new IntersectionObserver(all => all.forEach(({ target, isIntersecting }) => { if (isIntersecting && !still) target.play().catch(() => {}); else target.pause(); }), { threshold: .4 });
+const stop = $('.still'); if (stop && !calm) { stop.hidden = false; stop.addEventListener('click', () => { still = !still; stop.setAttribute('aria-pressed', still); $$('video.clip').forEach(v => { seen.unobserve(v); seen.observe(v); }); }); }
 $$('video.clip').forEach(v => { if (calm && !v.matches('.hero-clip')) v.controls = true; seen.observe(v); });
-const film = $('#film'); if (film) { const v = $('video', film), start = () => { if (v.controls) return; film.classList.add('on'); v.controls = true; v.play().catch(() => {}); v.focus(); }; [v, $('.play', film)].forEach(e => e.addEventListener('click', start)); }
+$$('video[data-tall]').forEach(v => { if (matchMedia('(max-width: 600px) and (orientation: portrait)').matches) v.poster = v.dataset.tall; }); // the same query as the sources in index.html
+$$('.film').forEach(film => { const v = $('video', film), start = () => { if (v.controls) return; film.classList.add('on'); v.controls = true; v.play().catch(() => {}); v.focus(); }; [v, $('.play', film)].forEach(e => e.addEventListener('click', start)); });
 $$('.scroll').forEach(box => { const names = $$('thead th', box).map(h => h.textContent); $$('tbody tr', box).forEach(r => $$('td', r).forEach((c, i) => { c.dataset.h = names[i]; const all = document.createElement('span'); all.append(...c.childNodes); c.append(all); })); box.classList.add('labelled'); });
