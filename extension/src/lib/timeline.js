@@ -5,6 +5,8 @@ export class Timeline {
   spans = [];
   start(now) { this.spans.push({ from: now, to: Infinity, base: this.length(now) }); }
   stop(now) { if (this.running) this.spans.at(-1).to = now; }
+  /** Media time at which the running part begins. */
+  get base() { return this.spans.at(-1).base; }
   get running() { return this.spans.at(-1)?.to === Infinity; }
   /** Media time of an arrival time, or null when nothing was being recorded then. */
   at(time) {

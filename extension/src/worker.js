@@ -214,7 +214,8 @@ class Recording {
     this.asked = null;
     this.fresh.screen = this.fresh.camera = this.force = false;
     this.fresh.layout = !!this.moving; // goes on until the camera has arrived
-    this.lastTs = Math.max(this.lastTs + 1000, shot ?? at);
+    // Taken before the recording began or went on, it stands there. At its arrival it would push aside those that were taken since.
+    this.lastTs = Math.max(this.lastTs + 1000, shot ?? this.timeline.base);
     if (shot !== null) this.timing.pictureMoved = Math.max(this.timing.pictureMoved, (this.lastTs - shot) / 1000);
     this.stats.pictures++;
     const same = this.screen.displayWidth === this.w && this.screen.displayHeight === this.h;
