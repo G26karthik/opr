@@ -4,7 +4,7 @@ description: Who leads in size, price, privacy, editing, polish, sharing and pla
 
 <article class="text">
 <h1>Who does what best</h1>
-<p><b>Documented</b> means the maker's own page, with the date we read it. <b>Measured</b> means our own runs, with the computer and the date. The first table was read on 2 January 2027, the other two on 25 December 2026. If something is wrong or out of date, <a href="{{repo}}/issues/new/choose">tell us</a> and it gets fixed.</p>
+<p><b>Documented</b> means the maker's own page, with the date we read it. <b>Measured</b> means our own runs, with the computer and the date. The first table was read on 2 January 2027, the other two on 25 December 2026. OPR's own size and version here are those of release {{version}}, released on {{released}}. If something is wrong or out of date, <a href="{{repo}}/issues/new/choose">tell us</a> and it gets fixed.</p>
 </article>
 <div class="wide">
 <div class="scroll" tabindex="0" role="region" aria-label="Who leads each point"><table>
@@ -50,9 +50,8 @@ description: Who leads in size, price, privacy, editing, polish, sharing and pla
 </div>
 <article class="text" style="padding-top:60px">
 <h2 id="sizes">Download sizes</h2>
-<p>Windows x64 installer or package, 1 MB = 1,000,000 bytes, read from release pages and file headers on 25 December 2026. Nothing was rounded in anybody's favour.</p>
-<ul class="bars" style="--max:666.1" aria-label="Download size in megabytes">
-<li style="--mb:666.1"><a class="who" href="https://screen.studio/download">Screen Studio 4.2.1 (Mac only)</a><span class="bar" aria-hidden="true"><i></i></span><b>666.1 <small>MB</small></b></li>
+<p>What a Windows x64 computer downloads, installer or package, 1 MB = 1,000,000 bytes. The other makers' files were read from their release pages and file headers on 25 December 2026, and may have changed since. OPR {{version}} was released on {{released}}. Nothing was rounded in anybody's favour.</p>
+<ul class="bars" style="--max:435.3" aria-label="Download size for Windows in megabytes">
 <li style="--mb:435.3"><a class="who" href="https://www.techsmith.com/snagit/">Snagit</a><span class="bar" aria-hidden="true"><i></i></span><b>435.3 <small>MB</small></b></li>
 <li style="--mb:334.5"><a class="who" href="https://www.techsmith.com/camtasia/">Camtasia</a><span class="bar" aria-hidden="true"><i></i></span><b>334.5 <small>MB</small></b></li>
 <li style="--mb:193.8"><a class="who" href="https://github.com/obsproject/obs-studio/releases/tag/33.0.3">OBS Studio 33.0.3</a><span class="bar" aria-hidden="true"><i></i></span><b>193.8 <small>MB</small></b></li>
@@ -62,6 +61,7 @@ description: Who leads in size, price, privacy, editing, polish, sharing and pla
 <li style="--mb:63.4"><a class="who" href="https://www.bandicam.com/downloads/">Bandicam 27.0.7</a><span class="bar" aria-hidden="true"><i></i></span><b>63.4 <small>MB</small></b></li>
 <li class="us" style="--mb:4.1"><a class="who" href="{{repo}}/releases">OPR {{version}}</a><span class="bar" aria-hidden="true"><i></i></span><b>{{win_mb}} <small>MB</small></b></li>
 </ul>
+<p class="quiet">Not in this chart, as it runs only on a Mac: <a href="https://screen.studio/download">Screen Studio 4.2.1</a>, 666.1 MB (read on 25 December 2026).</p>
 <p>Why is OPR so small? It uses the video encoder that Windows, macOS or your graphics chip already has, and draws its own window, with no browser inside. On a Linux computer whose graphics chip can't encode, it needs Cisco's OpenH264, which it downloads only if you say yes.</p>
 {{measured}}
 <h2>Measured against OBS Studio</h2>
