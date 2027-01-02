@@ -10,7 +10,14 @@ onmessage = async ({ data: { id, to, find, spans, stop: halt, ...options } }) =>
   try {
     root = await navigator.storage.getDirectory();
     const read = async name => (await root.getFileHandle(name + '.mp4')).getFile();
-    const write = async name => (await root.getFileHandle(name + '.mp4', { create: true })).createSyncAccessHandle();
+    // A job that was just stopped holds on to its file for a moment.
+    const write = async name => {
+      const file = await root.getFileHandle(name + '.mp4', { create: true });
+      for (let tries = 0; ; tries++) try { return await file.createSyncAccessHandle(); } catch (e) {
+        if (tries >= 20) throw e;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    };
     const t = performance.now(), done = made => postMessage({ made: { ...made, ms: performance.now() - t } });
     if (find) return done({ cuts: await waiting(await read(id), { ...options, onProgress, stopped }) });
     let file = await read(id), made;

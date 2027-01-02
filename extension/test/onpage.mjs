@@ -138,7 +138,7 @@ try {
   const on = (mode, more) => p.page.run('await chrome.runtime.sendMessage(' + JSON.stringify({ to: 'background', type: 'onpage', mode, ...more }) + ')');
   const mouse = (type, x, y) => page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
   const click = async (x, y) => { await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y); };
-  const seen = () => page.run("const c = document.getElementById('__opr'); return { covered: getComputedStyle(document.getElementById('secret')).filter === 'contrast(0)', hash: location.hash, pointer: c && getComputedStyle(c).pointerEvents, popover: c?.parentNode.matches(':popover-open') }");
+  const seen = () => page.run("const c = document.getElementById('__opr-ink'); return { covered: getComputedStyle(document.getElementById('secret')).filter === 'contrast(0)', hash: location.hash, pointer: c && getComputedStyle(c).pointerEvents, popover: c?.parentNode.matches(':popover-open') }");
 
   await on('hide', { tab });
   await click(150, 120);
@@ -160,7 +160,7 @@ try {
   let ring = 0;
   await when('a ring', async () => {
     await click(150, 120);
-    ring = await page.run("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.getElementById('__opr'), k = devicePixelRatio, d = c.getContext('2d').getImageData(110 * k, 80 * k, 80 * k, 80 * k).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n");
+    ring = await page.run("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.getElementById('__opr-ink'), k = devicePixelRatio, d = c.getContext('2d').getImageData(110 * k, 80 * k, 80 * k, 80 * k).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n");
     return ring > 100;
   }, 20000).catch(() => {});
   check('a click rings, and reaches the page', ring > 100 && (await seen()).hash === '#gone', { ring, hash: (await seen()).hash });

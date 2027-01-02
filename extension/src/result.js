@@ -7,13 +7,15 @@ import { say } from './lib/talk.js';
 import { between, kept, total } from './lib/spans.js';
 import { here, keep, options, show, sizeChoice, target, tell } from './panel.js';
 
-let editor;
-/** Runs one job of the editor worker; `share` gets the progress. */
+let editor, drop = () => {};
+/** Runs one job of the editor worker; `share` gets the progress. A job that is still running is stopped, and fails without a word. */
 function edit(job, share) {
   editor?.terminate();
+  drop();
   editor = new Worker('editor.js', { type: 'module' });
   editor.postMessage(job);
   return new Promise((yes, no) => {
+    drop = () => no(null);
     editor.onmessage = ({ data }) => { if (data.made) yes(data.made); else if (data.error) no(new Error(data.error)); else share(data.share); };
     editor.onerror = e => no(new Error(e.message ?? 'The copy could not be made.'));
   });
@@ -44,12 +46,31 @@ export function result(take, why) {
   const hint = el('p.soft.small', {}, 'Drag the ends to cut the recording.'), title = el('p.soft.small.cut'), whither = el('p.soft.small');
   /** About how many bytes the part that is sent has. */
   const length = () => take.bytes * seconds() / take.seconds;
-  /** Says before the press what it does: a smaller copy, and who gets it. */
+  /** The copy that was made last, or is being made: {key, file, bytes}. */
+  let made = {};
+  const keyOf = (spans, limit) => JSON.stringify([spans, limit]);
+  /** What the page beside the panel has taken, so that nobody puts it there twice without knowing. */
+  let given = null;
+  /** Says before the press what it does: a smaller copy, and who gets it. After it, who has it. */
   const drawWhere = () => {
-    const page = here(), limit = target();
+    const page = here(), limit = target(), had = given && given.tab === page?.id && given.host === page?.host;
     title.textContent = page?.own ? '' : page?.title ?? '';
-    whither.textContent = (limit && length() > limit ? 'OPR makes a copy that fits ' + size(limit) + '. ' : '') + (page?.own ? 'For practice: nothing leaves this computer.' : page?.host ? 'This hands the video to ' + page.name + ', which uploads it as if you had attached it yourself.' : NO_PAGE);
+    send.lastChild.textContent = page?.host ? 'Put into ' + page.name + (had ? ' again' : '') : 'Put into a page';
+    const at = limit && length() > limit && made.key === keyOf(parts(), limit) ? made : {};
+    const copy = !limit || length() <= limit || at.tooBig ? '' : at.bytes ? 'A copy of ' + size(at.bytes) + ' is ready. ' : 'OPR makes a copy that fits ' + size(limit) + '. ';
+    whither.textContent = had ? given.text : copy + (page?.own ? 'For practice: nothing leaves this computer.' : page?.host ? 'This hands the video to ' + page.name + ', which uploads it as if you had attached it yourself.' : NO_PAGE);
   };
+  let waits;
+  /** What is too large is made to fit at once: Put then does not wait, and what cannot fit is said before the press. */
+  function soon() {
+    clearTimeout(waits);
+    waits = setTimeout(() => {
+      const limit = target(), key = keyOf(parts(), limit);
+      if (working || given || !here()?.host || !limit || length() <= limit || made.key === key) return;
+      const meant = () => key === keyOf(parts(), target()) && !working;
+      prepare(limit).then(() => { if (meant()) drawWhere(); }, e => { if (e instanceof TooBig && meant()) offer(e.fits); });
+    }, 800);
+  }
   const pct = t => t / take.seconds * 100 + '%';
   const place = (g, t) => { g.style.left = pct(t); g.setAttribute('aria-valuenow', t.toFixed(1)); g.setAttribute('aria-valuetext', time(t)); };
   const undo = el('button.pill', { onclick: () => { cuts = []; drawCuts(); tell('Nothing is cut out of the middle now'); addCut.focus(); } });
@@ -83,11 +104,14 @@ export function result(take, why) {
     rail.querySelectorAll('.gone').forEach((m, i) => { m.style.left = pct(cuts[i][0]); m.style.width = pct(cuts[i][1] - cuts[i][0]); });
     for (const g of trim.querySelectorAll('.grip.inner')) place(g, cuts[g.dataset.cut][g.dataset.side]);
     const shorter = seconds() < take.seconds - 0.01;
-    facts.textContent = time(seconds()) + (shorter ? ' of ' + time(take.seconds) : '') + ', ' + size(length()) + ', ' + take.w + ' x ' + take.h;
+    // A cut copy is not made yet: its size is a guess, and said as one.
+    facts.textContent = time(seconds()) + (shorter ? ' of ' + time(take.seconds) + ', about ' : ', ') + size(length()) + ', ' + take.w + ' x ' + take.h;
     hint.hidden = shorter;
     undo.hidden = !cuts.length;
     undo.textContent = 'Undo ' + (cuts.length === 1 ? 'the cut part' : cuts.length + ' cut parts');
+    given = null;
     drawWhere();
+    soon();
   };
   /** After a handle has moved: show the picture at that place. */
   const moved = t => {
@@ -147,7 +171,6 @@ export function result(take, why) {
     beat = requestAnimationFrame(tick);
   };
   tick();
-  drawTrim();
 
   // Where copies of this recording are, so that nobody has to guess what has left the computer.
   const drawPlaces = () => { places.textContent = take.sent?.length ? 'On this computer, and given to ' + take.sent.join(', ') : 'Only on this computer'; };
@@ -156,22 +179,27 @@ export function result(take, why) {
   drawPlaces();
 
   /** The file that is sent: the recording itself where possible, otherwise a cut or smaller copy, which is kept until something changes. */
-  let made = { key: null, file: null };
   async function prepare(limit, spans = parts()) {
     if (isWhole(spans) && (!limit || take.bytes <= limit)) return takeFile(take.id, take.title);
-    const key = JSON.stringify([spans, limit]);
-    if (made.key !== key) {
-      progress.hidden = false;
-      progress.value = 0;
-      try {
-        const m = await edit({ id: take.id, to: 'x-' + take.id, spans, target: limit || undefined }, share => { progress.value = share; });
-        if (m.tooBig) throw new TooBig(m);
-        // Kept in memory: the next copy is written to the same place.
-        made = { key, file: new Blob([await (await takeFile('x-' + take.id)).arrayBuffer()]), how: m };
-        await removeTake('x-' + take.id);
-      } finally { progress.hidden = true; }
+    const key = keyOf(spans, limit);
+    let mine = made;
+    if (mine.key !== key) {
+      mine = made = { key };
+      // That it cannot fit is kept too, and said again without another try.
+      mine.file = copyOf(limit, spans).then(f => { mine.bytes = f.size; return f; }, e => { if (e instanceof TooBig) mine.tooBig = true; else if (made === mine) made = {}; throw e; });
     }
-    return new File([made.file], fileName(take.title), { type: 'video/mp4' });
+    return new File([await mine.file], fileName(take.title), { type: 'video/mp4' });
+  }
+  async function copyOf(limit, spans) {
+    progress.value = 0;
+    progress.hidden = false;
+    // Unhidden with every step: the end of a job that was stopped may come after the next one has begun.
+    const m = await edit({ id: take.id, to: 'x-' + take.id, spans, target: limit || undefined }, share => { progress.hidden = false; progress.value = share; }).finally(() => { progress.hidden = true; });
+    if (m.tooBig) throw new TooBig(m);
+    // Kept in memory: the next copy is written to the same place.
+    const file = new Blob([await (await takeFile('x-' + take.id)).arrayBuffer()]);
+    await removeTake('x-' + take.id);
+    return file;
   }
 
   let working = false;
@@ -182,8 +210,10 @@ export function result(take, why) {
     try { await work(); } catch (e) {
       if (e instanceof TooBig) offer(e.fits);
       else if (e) { note.replaceChildren(el('p.note', {}, e.message)); note.hidden = false; }
-    } finally { busy(working = false); }
+    } finally { busy(working = false); drawWhere(); if (note.hidden) soon(); }
   };
+  /** Keeps what the page has just taken under the button. */
+  const taken = (page, what) => { if (!page.own) given = { tab: page.id, host: page.host, text: page.name + ' has taken ' + what + '. Look at it there before you post.' }; };
 
   /** It would only fit blurred. Rather than do that, say what does work. */
   function offer(fits) {
@@ -252,10 +282,11 @@ export function result(take, why) {
       count = files.length;
       return files.map((f, i) => new File([f], fileName(take.title + ' (' + (i + 1) + ' of ' + count + ')'), { type: f.type }));
     });
+    taken(page, count + ' parts');
     tell(count + ' parts given to ' + page.name);
   }
 
-  const send = el('button.pill.main.wide', { onclick: act(async () => { let file; const page = await give(async () => [file = await prepare(target())]); tell(size(file.size) + ' given to ' + page.name); }) }, icon('put'), el('span.cut'));
+  const send = el('button.pill.main.wide', { onclick: act(async () => { let file; const page = await give(async () => [file = await prepare(target())]); taken(page, size(file.size)); tell(size(file.size) + ' given to ' + page.name); }) }, icon('put'), el('span.cut'));
   async function saveFile() {
     const file = await prepare(options.target === 'auto' ? 0 : target()), href = URL.createObjectURL(file);
     el('a', { href, download: file.name }).click();
@@ -293,18 +324,21 @@ export function result(take, why) {
   }) }, icon('link'), 'Upload, copy link');
   let sure;
   const bin = el('button.danger', { onclick: async () => { if (!sure) { sure = true; bin.lastChild.textContent = 'Really?'; setTimeout(() => { sure = false; bin.lastChild.textContent = 'Delete'; }, 3000); return; } for (const l of new Set([take.link, ...(take.links ?? [])])) if (l && options.server && l.startsWith(options.server.url)) await removeLink(options.server, l).catch(() => tell('The copy on your server could not be removed.')); await removeTake(take.id); show('home'); } }, icon('bin'), 'Delete');
-  const buttons = [send, save, link, bin], chosen = sizeChoice(() => { note.hidden = true; drawWhere(); });
+  const buttons = [send, save, link, bin], chosen = sizeChoice(() => { note.hidden = true; given = null; drawWhere(); soon(); });
   if (why) { note.replaceChildren(el('p.note', {}, why)); note.hidden = false; }
+  drawTrim();
 
   return {
     root: [el('div', {}, name, el('div.row', {}, facts, el('button.pill.icon', { 'aria-label': 'All recordings', title: 'All recordings', onclick: () => show('list') }, icon('list'))), places), stage,
-      el('div.row', {}, play, el('div.grow', {}, trim, hint)), el('div.cuts', {}, addCut, pauses, undo), chosen.field, note, progress, send, title, whither, el('div.actions', {}, save, link, bin), el('button.pill.wide', { onclick: () => show('home') }, 'New recording')],
+      el('div.row', {}, play, el('div.grow', {}, trim, hint)), el('div.cuts', {}, addCut, pauses, undo), chosen.field,
+      // In sight however low the panel is: the button, and what OPR asks or says about it.
+      el('div.dock', {}, note, progress, send, title, whither), el('div.actions', {}, save, link, bin), el('button.pill.wide', { onclick: () => show('home') }, 'New recording')],
     first: play,
-    page(p) { send.lastChild.textContent = p?.host ? 'Put into ' + p.name : 'Put into a page'; chosen.name(); drawWhere(); busy(working); },
+    page() { chosen.name(); drawWhere(); busy(working); soon(); },
     link({ id, url, error }) {
       if (id !== take.id) return;
       if (url) { take.link = url; shared = { key: JSON.stringify(whole), url }; gone(new URL(url).host); copy(url); } else { note.replaceChildren(el('p.note', {}, 'No link yet: ' + error + '. The recording is safe on this computer.')); note.hidden = false; }
     },
-    leave() { unwait?.(); cancelAnimationFrame(beat); if (editor) { editor.terminate(); editor = null; removeCopy(take.id); } video.removeAttribute('src'); if (url.now) URL.revokeObjectURL(url.now); },
+    leave() { clearTimeout(waits); unwait?.(); cancelAnimationFrame(beat); if (editor) { editor.terminate(); editor = null; removeCopy(take.id); } video.removeAttribute('src'); if (url.now) URL.revokeObjectURL(url.now); },
   };
 }

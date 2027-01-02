@@ -20,7 +20,8 @@ export function overlay(want) {
   const o = globalThis.__oprPage ??= (() => {
     const sheet = document.createElement('div'), canvas = document.createElement('canvas'), pen = canvas.getContext('2d'), marks = [], RING = 500, LINE = 4000;
     const o = { mode: null, rings: false };
-    canvas.id = '__opr';
+    // Not '__opr': an element with that id answers to globalThis.__opr, which is how the page's world finds the tools of lib/insert.js.
+    canvas.id = '__opr-ink';
     // Only there while there is something on it: an empty one over a page that is being captured has been seen to turn white.
     canvas.style.cssText = 'display:none;width:100%;height:100%';
     sheet.id = '__opr-sheet';

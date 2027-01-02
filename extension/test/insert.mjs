@@ -63,6 +63,11 @@ try {
     const parts = await panel('const a = await insert(t, f()), b = await insert(t, f(5e6)); await leave(t); return [a, b];');
     check('typing on, and two parts', parts.join() === 'drop,drop' && (await got()).length === 2, { parts });
 
+    // OPR has drawn on this page, as it does on a page while it records it: what is left of that may not stand in the way.
+    await open('stopper');
+    const after = await panel("const { overlay } = await import('./lib/onpage.js'); for (const mode of ['draw', '']) await chrome.scripting.executeScript({ target: { tabId: t }, func: overlay, args: [{ mode }] }); const sure = await aim(t), how = sure && await insert(t, f()); await leave(t); return [sure, how];");
+    check('after OPR has drawn on the page', after.join() === 'true,paste' && (await got()).length === 1 && await page.run("return !!document.getElementById('__opr-sheet')"), after);
+
     // Another site in the same tab: OPR has no right there, and nothing is handed over.
     await open('chat');
     await panel('return aim(t);');

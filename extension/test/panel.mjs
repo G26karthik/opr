@@ -85,6 +85,13 @@ try {
   check('the result shows', w.includes('127.0.0.1'), w);
   await sleep(900);
   await shot('result');
+  // On a small laptop the panel is low and narrow: the button that sends is in sight all the same.
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 560, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  const low = await p.run("const r = document.querySelector('.pill.main').getBoundingClientRect(); return [r.top, r.bottom, innerHeight, document.documentElement.scrollHeight]");
+  check('the button that sends is in sight', low[0] >= 0 && low[1] <= low[2] && low[3] > low[2], low);
+  await shot('result-low');
+  await p.send('Emulation.clearDeviceMetricsOverride');
   for (const where of ['drop', 'rich', 'subject']) {
     await page.run(`document.getElementById('${where}').focus()`);
     const n = await page.run('return got.length');
@@ -93,6 +100,7 @@ try {
     const g = await page.run('return got.at(-1)');
     check('handed over by ' + where, g && g.plays.startsWith('1920 x 1080') && g.type === 'video/mp4', g);
   }
+  check('it stays said who has it', await when('the words', async () => /has taken [\d.]+ .B/.test(await words()) && (await words()).includes('again')), await words());
   // Cut the start with the keyboard: one second, then send.
   await p.run("const g = document.querySelector('.grip'); for (let i = 0; i < 2; i++) g.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));");
   await sleep(400);
@@ -137,6 +145,16 @@ try {
   check('sent in parts, each within the size', parts.length > 1 && parts.length === count && parts.every((g, i) => g.size <= small && g.name.includes(`(${i + 1} of ${parts.length})`)), parts.map(g => [g.name, g.size, g.plays]));
   await p.run("(await import('./panel.js')).options.target = 'auto';");
   check('the parts are asked for once', !(await words()).includes('Click into'));
+  // Too large for the place: the copy is made before anybody asks for it.
+  const most = Math.round(all[0].size * 0.9), had = await page.run('return got.length');
+  await p.run(`const m = await import('./panel.js'); m.options.target = ${most}; m.show('result', (await (await import('./lib/library.js')).listTakes())[0]);`);
+  await until('is ready');
+  await shot('ready');
+  await press('Put into');
+  await gets(had + 1);
+  const fitted = await page.run('return got.at(-1)');
+  check('a copy that fits is made ahead, and is the one that is sent', fitted.size <= most && fitted.size < all[0].size, [most, fitted]);
+  await p.run("(await import('./panel.js')).options.target = 'auto';");
   // A page that only takes files through its own button.
   await visit('button');
   await press('Put into');

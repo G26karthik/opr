@@ -315,7 +315,7 @@ const SCREENS = {
         bar.style.width = Math.min(100, bytes / (limit || 1) * 100) + '%';
         meter.classList.toggle('over', limit > 0 && bytes > limit);
         const more = (limit - bytes) / rate;
-        left.textContent = size(bytes) + (!limit || s.seconds < 10 || !rate ? '' : bytes > limit * OUTGROWN ? '. Too long for ' + size(limit) + ' in one piece; it can go in parts.' : bytes > limit ? '. OPR will make it fit ' + size(limit) + '.' : more < 3600 ? ' of ' + size(limit) + ', about ' + (more < 90 ? Math.round(more / 10) * 10 + ' s' : Math.round(more / 60) + ' min') + ' left' : ' of ' + size(limit));
+        left.textContent = size(bytes) + (!limit ? '' : s.seconds < 10 || !rate ? ' of ' + size(limit) : bytes > limit * OUTGROWN ? '. Too long for ' + size(limit) + ' in one piece; it can go in parts.' : bytes > limit ? '. OPR will make it fit ' + size(limit) + '.' : more < 3600 ? ' of ' + size(limit) + ', about ' + (more < 90 ? Math.round(more / 10) * 10 + ' s' : Math.round(more / 60) + ' min') + ' left' : ' of ' + size(limit));
         bare.hidden = !s.still;
         const told = s.still ? 'The picture stands still, the sound goes on: what you have hidden could be seen now. The page was loaded anew, or another one is shown. Hide it again and press Esc, go back, or record it as it is.' : s.warning ?? '';
         warn.hidden = !told;
