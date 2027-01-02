@@ -10,6 +10,7 @@ const SIGHT = 20000; // how long the first picture of a camera is waited for, op
 let state = { phase: 'idle' };
 let worker, streams = [], options, starting, uploads = 0, run = 0;
 let guard = false; // something is hidden in the page that is recorded
+let watch = false; // something is hidden in some tab, which may be the one that is recorded or that the user changes to
 let avoid = []; // encoders that did not work on this computer
 const fastest = {}; // the smallest delay of pictures seen so far, by kind of source: on a busy computer a take may have no quick one
 
@@ -151,9 +152,10 @@ const orders = {
     const mine = ++run;
     try {
       if (!again) {
-        const { count, lost } = only ? {} : await chrome.runtime.sendMessage({ to: 'background', type: 'hidden?' });
+        const { count, lost, any = true } = only ? {} : await chrome.runtime.sendMessage({ to: 'background', type: 'hidden?' });
         if (lost) throw new Error('The page was loaded anew, so what you had hidden in it can be seen again. Hide it again, or press Record once more to record the page as it is.');
         guard = count > 0;
+        watch = any;
       }
       // A press on Cancel needs no words; a refusal of the computer (a Mac that has not allowed the browser) does.
       const screen = only ? null : again ? display : await openScreen().catch(e => { throw e.name !== 'NotAllowedError' ? e : /system/i.test(e.message) ? new Error('This computer does not let the browser record the screen. Allow it in the system settings, then start the browser again.') : null; });
@@ -173,7 +175,7 @@ const orders = {
       if (only && !camera) throw new Error('The camera did not start: ' + missing.join());
       const video = picture ? readable(picture) : null;
       const { id, title, fps, look, layout, share, target } = options, surface = only ? 'camera' : picture.getSettings().displaySurface;
-      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, tab: surface === 'browser', guard: guard && surface === 'browser', known: fastest[surface] }, video, sound: !!(sound || mic) }, video ? [video] : []);
+      worker.postMessage({ type: 'open', options: { id, title, fps, look, layout, share, target, avoid, watch: watch && surface === 'browser', guard: guard && surface === 'browser', known: fastest[surface] }, video, sound: !!(sound || mic) }, video ? [video] : []);
       for (const [name, stream] of [['tab', sound && readable(sound)], ['mic', mic]]) if (stream) worker.postMessage({ type: 'sound', name, stream }, [stream]);
       if (camera) worker.postMessage({ type: 'camera', stream: camera }, [camera]);
       set({ phase: 'countdown', surface, mode: layout.mode, hasMic: !!mic, hasCamera: !!camera, sending: share ? new URL(share.url).host : null, missing: missing.length ? 'Recording without ' + missing.join(' and ') : null });
@@ -229,6 +231,7 @@ const orders = {
     if (running() && state.hasCamera && state.surface !== 'camera') orders.layout({ layout: { ...options.layout, mode: modes[(modes.indexOf(mode) + 1) % 3] } });
   },
   guard({ on }) { guard = on; if (open() && state.surface === 'browser') worker.postMessage({ type: 'guard', on }); },
+  watch() { watch = true; if (open() && state.surface === 'browser') worker.postMessage({ type: 'watch' }); },
   peek() { if (running()) worker.postMessage({ type: 'peek' }); },
   /** Throws a running recording away. */
   async discard() {

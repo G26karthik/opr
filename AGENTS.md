@@ -58,7 +58,7 @@ Commits carry the no-reply address of the repository and no line about the tool 
 | Change in | Quick | With `--full` | On GitHub |
 |---|---|---|---|
 | `crates/`, `vendor/`, `Cargo.*` | format, clippy | tests, benchmark crate, licences, security notices | clippy and tests on Windows, macOS, Linux |
-| `extension/` | syntax, rights against the store text, unit tests, package, two cases in a real browser | all browser cases | the same package in browsers on Windows, macOS, Linux |
+| `extension/` | syntax, rights against the store text, unit tests, package, and in a real browser without a graphics card two recordings and every page and panel case | all browser cases | the same package in browsers on Windows, macOS, Linux |
 | `site/` | builds, its links, its downloads | | the same |
 | `packaging/`, `.github/`, scripts | parse, versions agree, actionlint, pinned actions | | the same |
 | `*.md`, `docs/` | links | | the same |

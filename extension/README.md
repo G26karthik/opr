@@ -46,7 +46,7 @@ Rules that came from faults seen in running code:
 ## Tests
 
 ```text
-python tools/check.py             from the root, before every push: syntax, rights, unit tests, package, two cases in a browser
+python tools/check.py             from the root, before every push: syntax, rights, unit tests, package, two recordings and every page and panel case in a browser
 python tools/check.py --full      every case in a browser, on the package as users get it
 npm test                          rules and file format, in Node
 npm run browser                   the cases that lose recordings elsewhere, in a real Chrome

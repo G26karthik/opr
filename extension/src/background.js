@@ -49,7 +49,9 @@ chrome.runtime.onMessage.addListener((m, sender, answer) => {
     if (m.type === 'hidden?') {
       const tab = await home(), now = tab ? await note(tab, await onPage(tab, {})) : {};
       if (now.lost) await chrome.storage.session.remove('hidden' + tab);
-      return now;
+      // Another tab may be chosen than this one.
+      const any = Object.entries(await chrome.storage.session.get()).some(([key, of]) => key.startsWith('hidden') && of.count);
+      return { ...now, any };
     }
     // The user wants the page recorded as it is now.
     if (m.type === 'uncover') { const tab = await home(); if (tab) await chrome.storage.session.remove('hidden' + tab); say('recorder', { type: 'guard', on: false }); }
@@ -88,6 +90,7 @@ function note(tab, now, by) {
     const key = 'hidden' + tab, { [key]: was } = await chrome.storage.session.get(key), count = now?.count ?? 0;
     const next = { count, wider: !!now?.wider, lost: by !== 'user' && !now?.sealed && !!(was?.lost || now?.hold || was?.count && !count && !by) };
     await chrome.storage.session.set({ [key]: next });
+    if (count) say('recorder', { type: 'watch' });
     if (tab === await home() && !next.lost && (count || by)) say('recorder', { type: 'guard', on: count > 0 });
     return next;
   });

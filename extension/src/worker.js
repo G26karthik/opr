@@ -112,8 +112,8 @@ class Recording {
 
   onScreen(frame) {
     this.shot = this.taken(frame, 'screen');
-    // The tab that was chosen, or changed to, may be another one than OPR knows of.
-    if (this.tab && !this.guard && now() - this.looked > 1e6) {
+    // The tab that was chosen, or changed to, may be another one than OPR knows of. Looking costs time, so only when something is hidden in some tab.
+    if (this.watch && !this.guard && now() - this.looked > 1e6) {
       this.looked = now();
       const clean = unseal(frame);
       if (clean) { clean.close(); this.guard = true; postMessage({ type: 'guarded' }); }
@@ -367,6 +367,7 @@ const orders = {
   camera({ stream }) { recording?.setCamera(stream); },
   layout({ layout, at }) { recording?.arrange(layout, at); },
   guard({ on }) { recording?.setGuard(on); },
+  watch() { if (recording) recording.watch = true; },
   async peek() { await recording?.peek(); },
   mute({ name, on }) { if (recording) recording.mixer.source(name).muted = on; },
   async go() { await recording.go(); },
