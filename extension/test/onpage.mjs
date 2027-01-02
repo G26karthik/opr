@@ -18,7 +18,7 @@ const look = (file, w = 640, h = 360) => new Promise(done => {
       n = 0;
       let secret = 0;
       for (let i = 0; i < one.length; i += 3) if (one[i] > one[i + 1] + 60 && one[i + 2] > one[i + 1] + 60) secret++;
-      const b = (w * (h - 8) + w - 8) * 3;
+      const b = (w * 8 + w - 12) * 3;
       all.push({ secret, beat: one[b + 2] > 128 ? 'cyan' : one[b] > 180 ? 'yellow' : 'other' });
     }
   });
@@ -174,11 +174,11 @@ try {
   const { take } = await p.until('idle');
   const file = await p.save(take.id, 'onpage.mp4', s);
   // One row of the last picture but half a second, across the line.
-  const at = Math.round(600 * info.w / w), row = Math.round(400 * info.h / h);
+  const at = Math.round(600 * info.w / w), row = Math.round(400 * info.w / w); // Chrome's bar may open after the size was chosen, and leave a strip below
   const strip = execFileSync('ffmpeg', ['-v', 'error', '-ss', String(Math.max(0, take.seconds - 0.5)), '-i', file, '-frames:v', '1', '-vf', 'crop=2:24:' + at + ':' + (row - 12), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
   let red = 0;
   for (let i = 0; i < strip.length; i += 3) if (strip[i] > 150 && strip[i + 1] < 100 && strip[i + 2] < 100) red++;
-  check('the line is in the recording', red >= 2, { red, seconds: take.seconds, recorded: [info.w, info.h], page: [w, h], trouble: (await p.state()).log });
+  check('the line is in the recording', red >= 2, { red, seconds: take.seconds, recorded: [info.w, info.h], page: [w, h] });
   await when('drawing has ended with the recording', async () => (await seen()).pointer === 'none');
   await on('hide', { tab });
   await on(null, { tab });

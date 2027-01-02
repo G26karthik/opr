@@ -185,8 +185,6 @@ export function overlay(want) {
     // What opens later in the top layer would lie over the seal.
     on('beforetoggle', e => { if (sealed() && e.target !== sheet && e.newState === 'open') queueMicrotask(raise); });
     on('fullscreenchange', () => { if (sealed()) raise(); });
-    // The first picture after that can be the old one, squeezed into the new size and so without a seal in its place. A page that stands still would send no other.
-    on('resize', () => { if (sealed()) for (const ms of [50, 300, 900]) setTimeout(() => { sheet.style.opacity = sheet.style.opacity ? '' : '0.999'; }, ms); });
     o.set = ({ mode, rings, clear, hold: wait, seal }) => {
       o.seal = seal;
       if (wait && !count()) hold = true;
